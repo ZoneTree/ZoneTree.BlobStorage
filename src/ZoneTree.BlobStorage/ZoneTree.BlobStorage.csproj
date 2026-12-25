@@ -1,0 +1,10 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <Description>Shared contracts for ZoneTree blob storage.</Description>
+    <GenerateDocumentationFile>true</GenerateDocumentationFile>
+  </PropertyGroup>
+  <ItemGroup>
+    <PackageReference Include="ZoneTree" />
+    <InternalsVisibleTo Include="ZoneTree.BlobStorage.Server" />
+  </ItemGroup>
+</Project>

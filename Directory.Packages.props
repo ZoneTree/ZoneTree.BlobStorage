@@ -1,0 +1,11 @@
+<Project>
+  <PropertyGroup>
+    <ManagePackageVersionsCentrally>true</ManagePackageVersionsCentrally>
+    <CentralPackageTransitivePinningEnabled>true</CentralPackageTransitivePinningEnabled>
+  </PropertyGroup>
+  <ItemGroup>
+    <PackageVersion Include="ZoneTree" Version="2.2.7" />
+    <PackageVersion Include="System.IO.Hashing" Version="11.0.1" />
+    <PackageVersion Include="ZstdSharp.Port" Version="0.9.1" />
+  </ItemGroup>
+</Project>

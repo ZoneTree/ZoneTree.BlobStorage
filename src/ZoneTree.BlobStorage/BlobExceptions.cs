@@ -1,0 +1,24 @@
+using ZoneTree.Exceptions;
+
+namespace ZoneTree.BlobStorage;
+
+/// <summary>No container has the name, or the container was deleted.</summary>
+public sealed class BlobContainerNotFoundException(string message = null) : ZoneTreeException(message);
+
+/// <summary>A container has the name already.</summary>
+public sealed class BlobContainerAlreadyExistsException(string message = null) : ZoneTreeException(message);
+
+/// <summary>No blob has the name in the container.</summary>
+public sealed class BlobNotFoundException(string message = null) : ZoneTreeException(message);
+
+/// <summary>The conditions of a request do not hold for the blob as it is.</summary>
+public sealed class BlobConditionFailedException(string message = null) : ZoneTreeException(message);
+
+/// <summary>Stored bytes of a blob fail their checksums, or an upload's bytes fail the checksum it gave.</summary>
+public sealed class BlobCorruptionException(string message = null) : ZoneTreeException(message);
+
+/// <summary>No upload in parts has the id: it never began, completed, or was aborted.</summary>
+public sealed class BlobUploadNotFoundException(string message = null) : ZoneTreeException(message);
+
+/// <summary>A write would take a container past a bound of its quota; it changed no blob.</summary>
+public sealed class BlobQuotaExceededException(string message = null) : ZoneTreeException(message);

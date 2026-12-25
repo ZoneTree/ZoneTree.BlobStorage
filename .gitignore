@@ -1,0 +1,8 @@
+.tmp/
+bin/
+obj/
+artifacts/
+TestResults/
+*.user
+.idea/
+.vs/

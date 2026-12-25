@@ -1,0 +1,27 @@
+name: Linux Native AOT
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-dotnet@v6
+        with:
+          dotnet-version: 11.0.x
+      - run: dotnet build -c Release -warnaserror
+      - name: Check for newer stable packages
+        run: |
+          dotnet package list --outdated --include-transitive --no-restore --format json > "$RUNNER_TEMP/packages.json"
+          jq -e '[.projects[].frameworks[]? | .topLevelPackages[]?, .transitivePackages[]?] | if length == 0 then true else error(tostring) end' "$RUNNER_TEMP/packages.json"
+      - name: Publish and run native tests
+        run: |
+          dotnet publish tests/ZoneTree.BlobStorage.NativeTests -c Release -r linux-x64 -warnaserror -o "$RUNNER_TEMP/native"
+          "$RUNNER_TEMP/native/ZoneTree.BlobStorage.NativeTests"

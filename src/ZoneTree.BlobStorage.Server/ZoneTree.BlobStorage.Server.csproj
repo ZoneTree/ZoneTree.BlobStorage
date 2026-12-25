@@ -1,0 +1,12 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <Description>Single-server blob storage for Linux.</Description>
+  </PropertyGroup>
+  <ItemGroup>
+    <ProjectReference Include="../ZoneTree.BlobStorage/ZoneTree.BlobStorage.csproj" />
+    <PackageReference Include="ZoneTree" />
+    <PackageReference Include="System.IO.Hashing" />
+    <Compile Include="../Protocol/**/*.cs" Link="Protocol/%(RecursiveDir)%(Filename)%(Extension)" />
+    <InternalsVisibleTo Include="ZoneTree.BlobStorage.NativeTests" />
+  </ItemGroup>
+</Project>

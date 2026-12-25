@@ -1,0 +1,111 @@
+namespace ZoneTree.BlobStorage;
+
+/// <summary>The properties of a version of a blob.</summary>
+/// <param name="Container">The container's name.</param>
+/// <param name="Name">The blob's name; null for a blob that has a <see cref="Reference"/> in its place.</param>
+/// <param name="Size">The blob's length in bytes.</param>
+/// <param name="VersionTag">A tag that each upload of the blob changes, for conditional requests.</param>
+/// <param name="ContentType">The content type the upload gave; null when it gave none.</param>
+/// <param name="Checksum">
+/// The checksum of the blob's bytes, as 16 hexadecimal digits; for a blob an upload committed from parts, the
+/// checksum of its parts' checksums, a hyphen, and the count of its parts.
+/// </param>
+/// <param name="CreatedAt">When the blob was first uploaded under its name; an overwrite keeps it.</param>
+/// <param name="LastModified">When this version was uploaded.</param>
+/// <param name="Metadata">The metadata the upload gave; empty when it gave none.</param>
+public sealed record BlobProperties(
+    string Container, string Name, long Size, string VersionTag, string ContentType, string Checksum,
+    DateTimeOffset CreatedAt, DateTimeOffset LastModified, IReadOnlyDictionary<string, string> Metadata)
+{
+  /// <summary>The reference of a staged blob, which has no name; null for a blob with a name.</summary>
+  public BlobReference Reference { get; init; }
+
+  /// <summary>Whether the blob is an append blob, whose bytes its appends add to.</summary>
+  public bool IsAppendBlob { get; init; }
+}
+
+/// <summary>
+/// The conditions a request holds to: with <see cref="IfMatch"/>, the blob exists with that version
+/// tag, or exists at all for <c>*</c>; with <see cref="IfNoneMatch"/>, the blob does not exist with that
+/// version tag, or does not exist at all for <c>*</c>.
+/// </summary>
+public sealed record BlobConditions(string IfMatch = null, string IfNoneMatch = null)
+{
+  /// <summary>The tag that stands for any version.</summary>
+  public const string AnyVersion = "*";
+
+  /// <summary>Holds while no blob has the name, for an upload that only creates.</summary>
+  public static BlobConditions CreateOnly { get; } = new(IfNoneMatch: AnyVersion);
+
+  /// <summary>Holds while the blob has the version tag, for an update that replaces only what it read.</summary>
+  public static BlobConditions IfVersion(string versionTag)
+  {
+    ArgumentNullException.ThrowIfNull(versionTag);
+    return new(IfMatch: versionTag);
+  }
+}
+
+/// <summary>How a container is created.</summary>
+public sealed class BlobContainerOptions
+{
+  /// <summary>Whether backups leave the container out, as for blobs that can be made again.</summary>
+  public bool ExcludedFromBackups { get; init; }
+
+  /// <summary>
+  /// Whether the container keeps the versions an overwrite or a delete replaces, as earlier versions of the blob that
+  /// read, restore and are deleted one by one; a delete keeps a delete marker after the version it removed.
+  /// </summary>
+  public bool Versioning { get; init; }
+
+  /// <summary>The bounds on what the container holds; null for none.</summary>
+  public BlobContainerQuota Quota { get; init; }
+
+  /// <summary>Who may do what with the container; null for its creator alone.</summary>
+  public ObjectPermissions Permissions { get; init; }
+}
+
+/// <summary>
+/// Bounds on what a container holds. A write that would take the container past one fails with a
+/// <see cref="BlobQuotaExceededException"/>, and changes no blob; a write that adds nothing a bound counts, and every
+/// delete, goes on. Each bound holds exactly, however many writes run at once.
+/// </summary>
+public sealed record BlobContainerQuota
+{
+  /// <summary>
+  /// The most bytes the container holds: those of its blobs, staged ones among them, of their earlier versions, and of
+  /// the parts of its uploads that have not completed or been aborted. Null for no bound.
+  /// </summary>
+  public long? MaximumBytes { get; init; }
+
+  /// <summary>The most blobs the container holds, staged ones among them, without their earlier versions. Null for no bound.</summary>
+  public long? MaximumBlobs { get; init; }
+
+  /// <summary>Checks the bounds.</summary>
+  /// <exception cref="ArgumentOutOfRangeException">A bound is negative.</exception>
+  public void Validate()
+  {
+    if (MaximumBytes is < 0)
+      throw new ArgumentOutOfRangeException(nameof(MaximumBytes), MaximumBytes, "A container holds zero bytes or more.");
+    if (MaximumBlobs is < 0)
+      throw new ArgumentOutOfRangeException(nameof(MaximumBlobs), MaximumBlobs, "A container holds zero blobs or more.");
+  }
+}
+
+/// <summary>A container and its settings.</summary>
+/// <param name="Name">The container's name.</param>
+/// <param name="ExcludedFromBackups">Whether backups leave it out.</param>
+/// <param name="Versioning">Whether it keeps the versions an overwrite or a delete replaces.</param>
+/// <param name="Quota">The bounds on what it holds; null for none.</param>
+public sealed record BlobContainerProperties(string Name, bool ExcludedFromBackups, bool Versioning,
+    BlobContainerQuota Quota);
+
+/// <summary>A version of a blob, as a listing of versions names it.</summary>
+/// <param name="Name">The blob's name.</param>
+/// <param name="VersionTag">The version's tag, which reads, restores and deletes it.</param>
+/// <param name="Size">The version's length in bytes; zero for a delete marker.</param>
+/// <param name="ContentType">The content type its upload gave; null for none, and for a delete marker.</param>
+/// <param name="LastModified">When the version was uploaded, or for a delete marker, when the blob was deleted.</param>
+/// <param name="IsCurrent">Whether it is the blob's current version.</param>
+/// <param name="IsDeleteMarker">Whether it is a delete marker, which stands for a delete and holds no bytes.</param>
+public sealed record BlobVersionItem(string Name, string VersionTag, long Size, string ContentType, DateTimeOffset LastModified,
+    bool IsCurrent, bool IsDeleteMarker);

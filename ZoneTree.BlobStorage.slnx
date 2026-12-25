@@ -1,0 +1,5 @@
+<Solution>
+  <Project Path="src/ZoneTree.BlobStorage/ZoneTree.BlobStorage.csproj" />
+  <Project Path="src/ZoneTree.BlobStorage.Server/ZoneTree.BlobStorage.Server.csproj" />
+  <Project Path="tests/ZoneTree.BlobStorage.NativeTests/ZoneTree.BlobStorage.NativeTests.csproj" />
+</Solution>
