@@ -243,7 +243,7 @@ internal sealed class BlobAppendWriter : BlobPieceWriter
   internal BlobUploadOptions Creation { get; }
 
   /// <summary>
-  /// Commits the append: its bytes become the blob's next append, and its properties come back once the change is durable.
+  /// Commits the next append and returns the updated blob properties.
   /// </summary>
   /// <exception cref="BlobCorruptionException">The bytes have another length or checksum than the client's.</exception>
   /// <exception cref="BlobConditionFailedException">The blob changed since the append began.</exception>

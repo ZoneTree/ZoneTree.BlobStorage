@@ -66,5 +66,5 @@ public sealed record BlobReference
   }
 }
 
-/// <summary>A durable blob that can be read by reference until it expires.</summary>
+/// <summary>A staged blob that can be read by reference until it expires.</summary>
 public sealed record BlobStage(BlobReference Reference, BlobProperties Properties, DateTimeOffset ExpiresAt);

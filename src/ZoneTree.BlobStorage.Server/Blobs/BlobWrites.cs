@@ -26,9 +26,8 @@ internal readonly record struct BlobRecordValues(BlobUploadOptions Options, Guid
 }
 
 /// <summary>
-/// The writes of blobs: a blob's bytes become durable on disk before its record does, and the record replaces
-/// the blob at once, under its stripe's lock, where conditions are checked against the blob as it is; the version it
-/// replaces or deletes is kept as an earlier one while the container keeps them. Listing reads the blobs in name order.
+/// Flushes volume bytes before publishing the blob record. Inline bytes travel with the record.
+/// Checks conditions and replaces the record under the key lock, retaining history when versioning is enabled.
 /// </summary>
 internal sealed class BlobWrites(BlobStoreCore core, BlobVersions versions) : BlobStorePart(core)
 {
@@ -44,7 +43,7 @@ internal sealed class BlobWrites(BlobStoreCore core, BlobVersions versions) : Bl
     return (await StoreAsync(key, options, checksum, content, link: null, cancellationToken).ConfigureAwait(false)).Properties(Name, key);
   }
 
-  /// <summary>Stores the bytes of a blob under a key, and its record once they are durable; returns the record.</summary>
+  /// <summary>Stores a blob and returns its record.</summary>
   internal async Task<BlobRecord> StoreAsync(byte[] key, BlobUploadOptions options, string checksum, ReadOnlyMemory<byte> content, BlobLink? link,
       CancellationToken cancellationToken)
   {
@@ -72,8 +71,7 @@ internal sealed class BlobWrites(BlobStoreCore core, BlobVersions versions) : Bl
   }
 
   /// <summary>
-  /// Replaces the blob under a key with a version whose bytes are durable, if the conditions hold for the blob as it
-  /// is, and returns the version's record once it is durable too.
+  /// Replaces the current blob if the conditions hold and returns the new record.
   /// </summary>
   internal async Task<BlobRecord> CommitAsync(byte[] key, BlobConditions conditions, BlobRecordValues values, CancellationToken cancellationToken)
   {
@@ -86,7 +84,7 @@ internal sealed class BlobWrites(BlobStoreCore core, BlobVersions versions) : Bl
       stored = values.Build(existing);
       Core.Apply(versions.Replace(new BlobChanges(), key, existing, stored, stored.ModifiedTicks));
     }
-    await Records.SyncWalAsync(cancellationToken).ConfigureAwait(false);
+    await SyncIfFullAsync(cancellationToken).ConfigureAwait(false);
     Counts.Uploaded(stored.Size);
     return stored;
   }
@@ -99,8 +97,8 @@ internal sealed class BlobWrites(BlobStoreCore core, BlobVersions versions) : Bl
   }
 
   /// <summary>
-  /// Deletes a blob, if the conditions hold for it, and returns once the delete is durable; false if no blob has the
-  /// name. While the container keeps earlier versions, the version deleted is kept, with a delete marker after it.
+  /// Deletes a blob if the conditions hold. Returns false if the name is absent.
+  /// While the container keeps earlier versions, the version deleted is kept, with a delete marker after it.
   /// </summary>
   internal async Task<bool> DeleteAsync(string name, BlobConditions conditions, CancellationToken cancellationToken)
   {
@@ -121,7 +119,7 @@ internal sealed class BlobWrites(BlobStoreCore core, BlobVersions versions) : Bl
         BlobVersions.MarkDeleted(changes, name, now);
       Core.Apply(changes);
     }
-    await Records.SyncWalAsync(cancellationToken).ConfigureAwait(false);
+    await SyncIfFullAsync(cancellationToken).ConfigureAwait(false);
     Counts.Deleted();
     return true;
   }

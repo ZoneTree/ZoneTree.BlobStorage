@@ -28,7 +28,7 @@ internal sealed class BlobStages : BlobStorePart
     Expirations[id] = link;
   }
 
-  /// <summary>Stages a blob from bytes the request carries, and returns once it is durable.</summary>
+  /// <summary>Stages a blob from bytes the request carries.</summary>
   internal async Task<BlobStage> StageAsync(BlobUploadOptions options, string checksum, ReadOnlyMemory<byte> content,
       CancellationToken cancellationToken)
   {

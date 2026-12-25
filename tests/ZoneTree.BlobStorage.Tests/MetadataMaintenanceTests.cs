@@ -22,6 +22,9 @@ public sealed class MetadataMaintenanceTests
     Assert.That(options.LockStripeCount, Is.EqualTo(1024));
     Assert.That(options.MutableSegmentMaxItemCount, Is.EqualTo(1_000_000));
     Assert.That(options.DiskSegmentMaxItemCount, Is.EqualTo(20_000_000));
+    Assert.That(host.Database.Options.Synchronous, Is.EqualTo(SynchronousMode.Normal));
+    Assert.That(options.WriteAheadLogOptions.EnableSyncJob, Is.True);
+    Assert.That(options.WriteAheadLogOptions.SyncJobInterval, Is.EqualTo(TimeSpan.FromMilliseconds(500)));
     Assert.That(options.WriteAheadLogOptions.Mode, Is.EqualTo(WriteAheadLogMode.Shared));
     Assert.That(options.WriteAheadLogOptions.CompressionMethod, Is.EqualTo(CompressionMethod.None));
     Assert.That(options.DiskSegmentOptions.CompressionMethod, Is.EqualTo(CompressionMethod.Zstd));

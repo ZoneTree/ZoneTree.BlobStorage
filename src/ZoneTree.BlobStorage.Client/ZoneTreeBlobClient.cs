@@ -93,6 +93,10 @@ public sealed partial class ZoneTreeBlobClient
     return call.ReadReply(reply.Payload);
   }
 
+  /// <inheritdoc/>
+  public Task SyncWalAsync(CancellationToken cancellationToken = default)
+      => CallAsync(WireBlobCalls.SyncWal, WireTarget.None, default, cancellationToken);
+
   /// <summary>Controls metadata maintenance on the connected server. Requires administrator access.</summary>
   public BlobMaintenance Maintenance { get; }
 

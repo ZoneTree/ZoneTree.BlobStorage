@@ -95,7 +95,7 @@ internal sealed class BlobVersions(BlobStoreCore core) : BlobStorePart(core)
 
   /// <summary>
   /// Makes an earlier version of a blob its current one again, if the conditions hold for the blob as it is: the
-  /// version it replaces is kept as an earlier one when the container keeps them. Returns once the change is durable.
+  /// version it replaces is kept as an earlier one when the container keeps them.
   /// </summary>
   /// <exception cref="BlobNotFoundException">The blob has no earlier version with the tag.</exception>
   /// <exception cref="ArgumentException">The version is a delete marker.</exception>
@@ -117,12 +117,12 @@ internal sealed class BlobVersions(BlobStoreCore core) : BlobStorePart(core)
       restored = version.MovedTo(archived, key);
       Core.Apply(Replace(new BlobChanges(), key, existing, restored, DateTime.UtcNow.Ticks).Delete(archived));
     }
-    await Records.SyncWalAsync(cancellationToken).ConfigureAwait(false);
+    await SyncIfFullAsync(cancellationToken).ConfigureAwait(false);
     return restored.Properties(Name, key);
   }
 
   /// <summary>
-  /// Deletes an earlier version of a blob, or a delete marker, for good, and returns once the delete is durable; its
+  /// Deletes an earlier version of a blob, or a delete marker, for good. Its
   /// bytes go once no download reads them. False if the blob has no earlier version with the tag.
   /// </summary>
   /// <exception cref="ArgumentException">The tag is the blob's current version's, which a delete of the blob removes.</exception>
@@ -140,7 +140,7 @@ internal sealed class BlobVersions(BlobStoreCore core) : BlobStorePart(core)
         return false;
       Core.Apply(new BlobChanges().Delete(found.Key));
     }
-    await Records.SyncWalAsync(cancellationToken).ConfigureAwait(false);
+    await SyncIfFullAsync(cancellationToken).ConfigureAwait(false);
     return true;
   }
 

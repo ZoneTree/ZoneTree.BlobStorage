@@ -23,6 +23,7 @@ public sealed class ConfigTests
     {
       "ZTBLOBD_DATA_ROOT" => root.Root,
       "ZTBLOBD_ADMIN_PASSWORD" => "example",
+      "ZTBLOBD_STORAGE_SYNCHRONOUS" => "normal",
       "ZTBLOBD_STORAGE_INLINE_SIZE" => "1KiB",
       "ZTBLOBD_STORAGE_DISK_SEGMENT_OPTIONS_MODE" => "SingleDiskSegment",
       "ZTBLOBD_STORAGE_MAINTAINER_OPTIONS_MERGE_THRESHOLD" => "200",
@@ -30,7 +31,7 @@ public sealed class ConfigTests
       "ZTBLOBD_LISTEN" => "127.0.0.1:2345",
       _ => null
     };
-    var result = await Cli.RunAsync(["init", "--storage-inline-size", "2KiB",
+    var result = await Cli.RunAsync(["init", "--storage-synchronous", "full", "--storage-inline-size", "2KiB",
         "--storage-maintainer-options-merge-threshold", "150", "--listen", "localhost:7801",
         "--listen", "[::1]:7802"], EnvironmentValue, default);
     Assert.That(result, Is.Zero);
@@ -38,6 +39,8 @@ public sealed class ConfigTests
     Assert.That(config.Schema, Is.EqualTo(DaemonConfig.SchemaUrl));
     Assert.That(config.Storage.MaintainerOptions.MergeThreshold, Is.EqualTo(150));
     Assert.That(config.Storage.DiskSegmentOptions.Mode, Is.EqualTo(Options.DiskSegmentMode.SingleDiskSegment));
+    Assert.That(config.Storage.Synchronous, Is.EqualTo(SynchronousMode.Full));
+    Assert.That(Cli.StorageSettings(config.Storage, _ => null).Synchronous, Is.EqualTo(SynchronousMode.Full));
     Assert.That(config.Storage.InlineSize, Is.EqualTo(2048));
     Assert.That(config.Storage.VolumeSize, Is.EqualTo(64L << 20));
     Assert.That(config.Addresses(root.Root).Take(2), Is.EqualTo(new[] { "127.0.0.1:7801", "[::1]:7802" }));
@@ -78,9 +81,19 @@ public sealed class ConfigTests
     Assert.That(storage.WriteAheadLogOptions.CompressionBlockSize, Is.EqualTo(64 << 10));
     Assert.That(storage.WriteAheadLogOptions.CompressionMethod, Is.EqualTo(Options.CompressionMethod.Zstd));
     Assert.That(storage.WriteAheadLogOptions.MaximumChunkSize, Is.EqualTo(16 << 20));
+    Assert.That(storage.Synchronous, Is.EqualTo(SynchronousMode.Normal));
     Assert.That(storage.InlineSize, Is.EqualTo(1024));
     Assert.That(storage.VolumeSize, Is.EqualTo(64L << 20));
     File.WriteAllText(root.ConfigFile, """{"Storage":{"MaintainerOptions":{"unknown":true}}}""");
+    Assert.Throws<JsonException>(() => root.ReadConfig());
+  }
+
+  [TestCase("1")]
+  [TestCase("\"off\"")]
+  public void InvalidSyncModesAreRejectedInConfiguration(string value)
+  {
+    var root = new DataRoot(directory.FullName);
+    File.WriteAllText(root.ConfigFile, $$$"""{"Storage":{"Synchronous":{{{value}}}}}""");
     Assert.Throws<JsonException>(() => root.ReadConfig());
   }
 
@@ -105,6 +118,8 @@ public sealed class ConfigTests
   [TestCase("--storage-write-ahead-log-options-mode", "None")]
   [TestCase("--listen", "*:7800")]
   [TestCase("--storage-volume-size", "7MiB")]
+  [TestCase("--storage-synchronous", "off")]
+  [TestCase("--storage-synchronous", "1")]
   [TestCase("--storage-inline-size", "65KiB")]
   [TestCase("--storage-compaction-interval", "invalid")]
   public async Task InvalidSettingsLeaveNoConfiguration(string flag, string value)

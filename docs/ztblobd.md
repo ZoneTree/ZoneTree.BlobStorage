@@ -244,6 +244,7 @@ from the standalone archive.
   "MaxConnections": 1024,
   "MaxUploadsPerConnection": 128,
   "Storage": {
+    "Synchronous": "normal",
     "VolumeSize": 1073741824,
     "InlineSize": 4096,
     "CompactionThreshold": 0.5,
@@ -284,6 +285,23 @@ such as `--storage-disk-segment-options-key-cache-size 4096` and
 `ZTBLOBD_STORAGE_DISK_SEGMENT_OPTIONS_KEY_CACHE_SIZE=4096`. Flags take precedence
 over environment variables, then file settings. `init` and `restore` save their
 settings. Overrides on `run` last for that process.
+
+### Write durability
+
+The default `normal` policy syncs the shared WAL in the background. Recent
+writes can be lost on power failure. Set `Storage.Synchronous` to `"full"`,
+pass `--storage-synchronous full`, or set `ZTBLOBD_STORAGE_SYNCHRONOUS=full`
+to wait for a disk sync on each blob write.
+
+To sync all completed writes on a running server, use any authenticated
+login. Supply the login with `--admin` (defaults to `admin`).
+
+```sh
+ztblobd sync-wal --data "$HOME/ztblob"
+```
+
+This command uses the same [durability guarantee](storage.md#write-durability)
+as `SyncWalAsync()` and leaves the current metadata segment open.
 
 ### Metadata maintenance
 

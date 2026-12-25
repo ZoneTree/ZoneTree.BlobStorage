@@ -20,9 +20,10 @@ data directory. Clients connect over TCP or a Unix socket.
 | Maintain logs | Append to a blob and read a consistent snapshot while writers continue. |
 | Organize objects | Browse prefixes with delimiters and continuation tokens. Rename within a container or copy across containers on the same server. |
 | Recover previous content | Enable versioning per container. List history, read or restore older versions, and remove delete markers. |
-| Handle temporary data | Stage unnamed blobs, share durable references with authorized clients, and expire them automatically. |
+| Handle temporary data | Stage unnamed blobs, share references with authorized clients, and expire them automatically. |
 | Control access and usage | SCRAM-SHA-256 logins, TLS, per-container grants, byte and object quotas, and usage statistics. |
 | Manage accounts online | Create, list, disable and delete logins, rotate passwords, change server grants and disconnect sessions from the CLI, client or embedded host. |
+| Control durability | Sync the shared write-ahead log after a batch, or enable automatic sync on every blob write. |
 | Maintain metadata | Configure ZoneTree disk segments, caches and automatic checkpoints. Inspect and control merges from the CLI, client or embedded host. |
 | Reclaim space | Inline small objects, verify checksums on reads, and compact sealed volumes while readers hold leases. |
 | Operate a server | Named systemd services, installation previews, startup controls, logs, socket activation and executable upgrades with rollback. |
@@ -101,6 +102,10 @@ await files.UploadAsync("notes/hello.txt", "Hello, ZoneTree!"u8.ToArray());
 await using var download = await files.DownloadAsync("notes/hello.txt");
 await download.Content.CopyToAsync(Console.OpenStandardOutput());
 ```
+
+The default `Normal` mode allows recent writes to be lost on power failure.
+Call `await client.SyncWalAsync();` after a batch, or set `Storage.Synchronous`
+to `"full"` to wait for disk sync on every write.
 
 See the [client examples](https://github.com/ZoneTree/ZoneTree.BlobStorage/blob/main/docs/client.md)
 for resumable uploads, ranges, append, version recovery, permissions and quotas.

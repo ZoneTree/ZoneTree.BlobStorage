@@ -69,6 +69,26 @@ properties with `GetPropertiesAsync` before deciding whether to merge or retry.
 An upload replaces the metadata too. A version tag identifies a write and
 the checksum describes the content or its parts.
 
+## Make a batch durable
+
+In the default `Normal` mode, successful writes are visible immediately and
+survive a server process crash. Power loss can undo recent writes. Await the
+writes you care about, then sync once before reporting the batch as durable.
+
+```csharp
+await Task.WhenAll(
+    files.UploadAsync("batch/a", "first"u8.ToArray()),
+    files.UploadAsync("batch/b", "second"u8.ToArray()));
+await client.SyncWalAsync();
+```
+
+Any authenticated client can sync. The embedded host can also call
+`await server.SyncWalAsync();`. Both calls cover completed writes from all
+connections and containers. Writes still in progress may miss the sync.
+Each write remains independent, so a failed batch can leave some writes
+visible. If the sync fails or is cancelled, retry the sync before relying on
+durability. The server can also [sync every write](storage.md#write-durability).
+
 ## Resume a multipart upload
 
 ```csharp

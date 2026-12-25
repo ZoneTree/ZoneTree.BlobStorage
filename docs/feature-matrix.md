@@ -23,6 +23,7 @@ Each column shows the **direct entry point**. A dash means that interface has no
 | [Create an online backup](#backup-and-restore) | `BackupAsync` | Via client | `backup` |
 | [Restore into a new directory](#backup-and-restore) | — | `RestoreAsync` | `restore` |
 | [Configure storage](storage.md#metadata-engine-settings) | — | `BlobStorageOptions` | `Storage`, `--storage-*`, `ZTBLOBD_STORAGE_*` |
+| [Sync completed writes](storage.md#write-durability) | `client.SyncWalAsync()` | `server.SyncWalAsync()` | `sync-wal` |
 | [Metadata maintenance](storage.md#metadata-maintenance) | `client.Maintenance` | `server.Maintenance` | `checkpoint`, `compact`, `maintenance` |
 | [Install, operate and upgrade services](#linux-services-and-cli) | — | — | Named systemd instances |
 | [Packages and release verification](#packages-and-releases) | Client library | Server library | Native tool and archive |
@@ -90,7 +91,7 @@ Each column shows the **direct entry point**. A dash means that interface has no
 
 | Feature | Method or option | Access and behavior |
 | --- | --- | --- |
-| Begin a durable upload | `BeginUploadAsync` | Write. Saves an upload ID and checks conditions at start and completion. The previous blob stays visible until commit. |
+| Begin a resumable upload | `BeginUploadAsync` | Write. Saves an upload ID and checks conditions at start and completion. The previous blob stays visible until commit. |
 | Resume or discover uploads | `ResumeUploadAsync`, `EnumerateUploadsAsync` | Write. Resume by ID after reconnect, restart or a client change. Filter unfinished uploads by prefix. |
 | Upload or replace parts | `UploadPartAsync` | Write. Send numbered streams or memory buffers concurrently in any order. Reusing a number replaces that part. |
 | Inspect parts | `GetPartsAsync` | Write. Returns part numbers, sizes and checksums in number order. |
@@ -98,7 +99,7 @@ Each column shows the **direct entry point**. A dash means that interface has no
 | Abandon an upload | `AbortAsync` | Write. Discards pending parts. Repeating an abort is safe. |
 | Append records | `AppendAsync`, `ExpectedSize` | Write. The first call creates an append blob. Appends serialize per blob. Adding bytes changes the version tag. Check the expected byte offset to detect competing writes. |
 | Append restrictions | `BlobProperties.IsAppendBlob` | Blobs created by ordinary uploads cannot be appended to. An upload can replace an append blob. Later appends keep the original content type and metadata. |
-| Stage unnamed content | `StageAsync` | Write. Accepts a stream or memory. Returns a durable reference, properties and expiry time. Staging takes no write conditions. |
+| Stage unnamed content | `StageAsync` | Write. Accepts a stream or memory. Returns a reference, properties and expiry time. Staging takes no write conditions. |
 | Share and read a stage | `BlobReference.ToString`, `Parse`, `TryParse`, `GetPropertiesAsync`, `DownloadAsync` | Read on the referenced container. A reference identifies the stage and conveys no access rights. Range reads are supported. |
 
 ## Version history
@@ -166,7 +167,9 @@ Both `ZoneTreeBlobClient` and `ZoneTreeBlobServer` implement [`IBlobUserManageme
 | Metadata checkpoints | Rotate the mutable segment and merge frozen records to limit replay. | Hourly by default. `checkpoint --wait` waits for completion. |
 | Metadata merges | Start a merge, combine bottom segments, wait for completion or request cancellation. | [Maintenance operations](storage.md#metadata-maintenance) |
 | Engine tuning | Set segment limits, disk layout, compression, caches and maintainer timers across all containers. | [Metadata settings](storage.md#metadata-engine-settings) apply at open. |
-| Durable writes | Flush new volume data before publishing references. Sync the WAL before acknowledging durable writes. | Automatic on writes. |
+| Blob write durability | `normal` appends to the WAL before replying. Power loss can undo recent writes. `full` waits for disk sync on every write. | `Storage.Synchronous` defaults to `normal`. Both modes flush new volume data before publishing references. |
+| Explicit WAL sync | Make all previously completed writes durable across containers without starting a checkpoint. | Any authenticated client or the embedded host. |
+| Catalog and account durability | Container settings, permissions and stored logins always wait for WAL sync. | Independent of the blob write policy. |
 | Crash recovery | Replay unfinished multi-key changes, recover volumes and rebuild usage counts. | Automatic on opening the store. |
 | Inline storage | Small payloads can live with their metadata. | `InlineSize` defaults to 4 KiB. Zero disables inlining. Maximum 64 KiB. |
 | Volume storage | Larger payloads occupy checksummed extents in per-container files. | `VolumeSize` targets 1 GiB per file by default. Minimum 8 MiB. |
@@ -230,4 +233,4 @@ Commands below follow `ztblobd`. Use `--name <instance>` for a managed system se
 | Deployment | Linux x64 and Arm64. The project provides no Windows, macOS or Docker deployment package. |
 | Availability | One owner per storage directory. No cluster membership, replica placement, replication or automatic failover. |
 | Protocol | Clients use the ZoneTree blob protocol over TCP or Unix sockets. No S3 or HTTP REST endpoint. |
-| Transactions | Durable multi-key blob operations use internal recovery intents. There is no public cross-store transaction or transactional linking of staged blobs to database rows. |
+| Transactions | Multi-key blob operations use internal recovery intents. There is no public cross-store transaction or transactional linking of staged blobs to database rows. |

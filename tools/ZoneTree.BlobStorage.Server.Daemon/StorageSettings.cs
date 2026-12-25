@@ -32,6 +32,7 @@ internal partial class ConfigJson
               property.CustomConverter = property.PropertyType == typeof(int) ? new ByteSize<int>() : new ByteSize<long>();
       })
     };
+    options.Converters.Add(new JsonStringEnumConverter<SynchronousMode>(JsonNamingPolicy.CamelCase, allowIntegerValues: false));
     options.Converters.Add(new JsonStringEnumConverter<DiskSegmentMode>(allowIntegerValues: false));
     options.Converters.Add(new JsonStringEnumConverter<CompressionMethod>(allowIntegerValues: false));
     options.MakeReadOnly();
@@ -57,7 +58,7 @@ internal partial class ConfigJson
 
 internal static partial class Cli
 {
-  static readonly string[] StorageFlags = ["volume-size", "inline-size", "compaction-threshold", "compaction-interval",
+  static readonly string[] StorageFlags = ["synchronous", "volume-size", "inline-size", "compaction-threshold", "compaction-interval",
       "download-lease", "stage-lifetime", "stage-sweep-interval", "mutable-segment-max-item-count", "disk-segment-max-item-count"];
 
   // One list of source-generated settings drives flag parsing, environment overrides and help.
@@ -87,11 +88,11 @@ internal static partial class Cli
     if (type == typeof(CompressionMethod)) return Named<CompressionMethod>(text);
     if (type == typeof(DiskSegmentMode)) return Named<DiskSegmentMode>(text);
     throw new InvalidOperationException($"Unknown setting {property.Name}.");
-
-    static T Named<T>(string text) where T : struct, Enum =>
-        Enum.GetNames<T>().Contains(text, StringComparer.OrdinalIgnoreCase) ? Enum.Parse<T>(text, true)
-            : throw new FormatException($"Choose one of {string.Join(", ", Enum.GetNames<T>())}.");
   }
+
+  static T Named<T>(string text) where T : struct, Enum =>
+      Enum.GetNames<T>().Contains(text, StringComparer.OrdinalIgnoreCase) ? Enum.Parse<T>(text, true)
+          : throw new FormatException($"Choose one of {string.Join(", ", Enum.GetNames<T>())}.");
 
   internal static BlobStorageOptions StorageSettings(BlobStorageOptions current, Func<string, string> setting)
   {
@@ -101,6 +102,7 @@ internal static partial class Cli
     TimeSpan Duration(string name, TimeSpan fallback) => setting("storage-" + name) is { } value ? Time(value) : fallback;
     var options = new BlobStorageOptions
     {
+      Synchronous = setting("storage-synchronous") is { } sync ? Named<SynchronousMode>(sync) : current.Synchronous,
       VolumeSize = Size("volume-size", current.VolumeSize),
       InlineSize = checked((int)Size("inline-size", current.InlineSize)),
       CompactionThreshold = setting("storage-compaction-threshold") is { } threshold ?

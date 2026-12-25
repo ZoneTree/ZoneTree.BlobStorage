@@ -58,7 +58,7 @@ internal sealed class BlobAppends(BlobStoreCore core) : BlobStorePart(core)
     }
   }
 
-  /// <summary>Appends bytes a request carries to a blob, and returns its properties once the append is durable.</summary>
+  /// <summary>Appends bytes a request carries to a blob, and returns its properties.</summary>
   internal async Task<BlobProperties> AppendAsync(string name, BlobUploadOptions options, long expectedSize, string checksum, ReadOnlyMemory<byte> content,
       CancellationToken cancellationToken)
   {
@@ -71,7 +71,7 @@ internal sealed class BlobAppends(BlobStoreCore core) : BlobStorePart(core)
 
   /// <summary>
   /// Commits an append whose bytes are durable on disk, as the blob's next append, and returns the blob's
-  /// properties once the change is durable; an empty append creates a blob that does not exist, and changes nothing else.
+  /// properties. An empty append creates a blob that does not exist, and changes nothing else.
   /// </summary>
   /// <exception cref="BlobConditionFailedException">The blob changed since the append began.</exception>
   /// <exception cref="InvalidOperationException">A volume the append's extents are in was retired.</exception>
@@ -91,7 +91,7 @@ internal sealed class BlobAppends(BlobStoreCore core) : BlobStorePart(core)
       stored = change.Stored;
       Core.Apply(change.Changes);
     }
-    await Records.SyncWalAsync(cancellationToken).ConfigureAwait(false);
+    await SyncIfFullAsync(cancellationToken).ConfigureAwait(false);
     Counts.Uploaded(part.Size);
     return stored.Properties(Name, key);
   }

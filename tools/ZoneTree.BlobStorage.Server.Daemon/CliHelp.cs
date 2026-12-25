@@ -114,6 +114,7 @@ sealed partial class CliTerminal
         Item("user", "Manage live accounts and recover passwords offline.");
         Item("checkpoint", "Move metadata to disk. Add --wait to wait for completion.");
         Item("compact", "Checkpoint metadata and merge bottom segments.");
+        Item("sync-wal", "Flush completed writes to disk.");
         Item("maintenance", "Inspect and manage ZoneTree merges.");
         Item("backup", "Back up a running server.");
         Item("restore", "Restore a backup into a new data directory.");
@@ -188,6 +189,16 @@ sealed partial class CliTerminal
         Example($"{exe} user --data ./data --user alice --create-containers");
         Detail("Stop the server first. This form creates or resets a login. --admin-password-file supplies that account's new password.");
         Item("--user <name>", "Account to create or update.", 27);
+        break;
+
+      case "sync-wal":
+        Title("Sync the shared write-ahead log");
+        Example($"{exe} sync-wal --data ./data");
+        Detail("Wait for completed writes across all containers to reach disk. Any authenticated login can sync.");
+        Item("--data <dir>", "Data root [ZTBLOBD_DATA_ROOT]", 27);
+        Item("--config <file>", "Configuration file [ZTBLOBD_CONFIG]", 27);
+        Item("--admin <name>", "Login [admin]", 27);
+        PasswordHelp();
         break;
 
       case "checkpoint" or "compact" or "maintenance":
@@ -368,6 +379,7 @@ sealed partial class CliTerminal
       Item("--tls-pfx <file>", "PKCS#12 certificate. Use ZTBLOBD_TLS_PASSWORD for the password.", 27);
       Section("Storage");
       Item("--storage-volume-size", "Volume target [1GiB, minimum 8MiB]", 33);
+      Item("--storage-synchronous", "WAL sync policy [normal] or full for every blob write", 33);
       Item("--storage-inline-size", "Largest inline object [4KiB, maximum 64KiB]", 33);
       Item("--storage-compaction-threshold", "Unused fraction required to compact [0.5]", 33);
       Item("--storage-compaction-interval", "Compaction interval [00:01:00]", 33);

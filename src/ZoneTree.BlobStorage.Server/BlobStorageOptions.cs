@@ -2,6 +2,15 @@ using ZoneTree.Options;
 
 namespace ZoneTree.BlobStorage.Server;
 
+/// <summary>When blob writes wait for the shared write-ahead log to reach disk.</summary>
+public enum SynchronousMode : byte
+{
+  /// <summary>Append before replying and sync in the background. Power loss can undo recent writes.</summary>
+  Normal,
+  /// <summary>Wait for the log to reach disk before replying to each write.</summary>
+  Full
+}
+
 /// <summary>Storage and background maintenance settings shared by all containers.</summary>
 public sealed class BlobStorageOptions
 {
@@ -10,6 +19,9 @@ public sealed class BlobStorageOptions
 
   /// <summary>The largest blob stored with its properties.</summary>
   public const int MaximumInlineSize = 64 * 1024;
+
+  /// <summary>Defaults to <see cref="SynchronousMode.Normal"/>. Volume data is flushed before publication in both modes.</summary>
+  public SynchronousMode Synchronous { get; init; } = SynchronousMode.Normal;
 
   /// <summary>Target size in bytes of each volume. Defaults to 1 GiB.</summary>
   public long VolumeSize { get; init; } = 1024L * 1024 * 1024;
@@ -73,6 +85,8 @@ public sealed class BlobStorageOptions
   /// <exception cref="ArgumentOutOfRangeException">A setting is out of its range.</exception>
   internal void Validate()
   {
+    if (!Enum.IsDefined(Synchronous))
+      throw new ArgumentOutOfRangeException(nameof(Synchronous));
     ArgumentOutOfRangeException.ThrowIfLessThan(VolumeSize, MinimumVolumeSize, nameof(VolumeSize));
     ArgumentOutOfRangeException.ThrowIfNegative(InlineSize, nameof(InlineSize));
     ArgumentOutOfRangeException.ThrowIfGreaterThan(InlineSize, MaximumInlineSize, nameof(InlineSize));
@@ -98,7 +112,7 @@ public sealed class BlobStorageOptions
   }
 }
 
-/// <summary>Settings for the shared write-ahead log. Durable writes always wait for synchronization.</summary>
+/// <summary>Settings for the shared write-ahead log.</summary>
 public sealed class BlobWriteAheadLogOptions
 {
   /// <summary>Journal block compression. Defaults to uncompressed as in ZoneTree.Sql.</summary>

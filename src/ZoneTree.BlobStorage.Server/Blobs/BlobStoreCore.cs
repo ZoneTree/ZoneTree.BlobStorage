@@ -158,7 +158,7 @@ internal sealed class BlobStoreCore
   /// writes it, one of several writes an intent first. A change that adds to what the container's quota bounds is
   /// admitted first, so it changes nothing if the quota refuses it. The extents of the new records count in before
   /// anything is written, those of the old ones out once the change applied, and the parts of a version no record
-  /// holds any more go once no download reads them. The caller makes the change durable.
+  /// holds any more go once no download reads them. The caller applies the WAL sync policy.
   /// </summary>
   /// <exception cref="BlobQuotaExceededException">The change would take the container past a bound of its quota.</exception>
   /// <exception cref="InvalidOperationException">A volume the new records' extents are in was retired, or the store has an unfinished change.</exception>

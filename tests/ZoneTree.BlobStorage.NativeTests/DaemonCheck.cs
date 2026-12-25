@@ -13,6 +13,7 @@ internal sealed class DaemonCheck(string executable)
     var data = Path.Combine(directory, "data");
     var restored = Path.Combine(directory, "restored");
     await CommandAsync(true, "init", "--data", data, "--port", "0", "--unix", "s",
+        "--storage-synchronous", "full",
         "--storage-disk-segment-options-default-sparse-array-step-size", "128",
         "--storage-maintainer-options-periodic-compaction-interval", "00:30:00",
         "--storage-write-ahead-log-options-maximum-chunk-size", "32MiB");
@@ -34,6 +35,7 @@ internal sealed class DaemonCheck(string executable)
       await using var reader = await ZoneTreeBlobClient.ConnectAsync(new() { UserName = "reader", Password = Password, Port = port });
       await using var admin = await ZoneTreeBlobClient.ConnectAsync(new() { UserName = "admin", Password = Password, Port = port });
       await admin.CreateContainerAsync("docs");
+      await server.SyncWalAsync();
     }
 
     var content = new byte[65537];
@@ -58,6 +60,8 @@ internal sealed class DaemonCheck(string executable)
         throw new InvalidDataException("Deleted account is still listed.");
       var container = await client.GetContainerAsync("docs");
       await container.UploadAsync("sample", content);
+      await client.SyncWalAsync();
+      await CommandAsync(true, "sync-wal", "--data", data);
       await CommandAsync(true, "maintenance", "status", "--data", data);
       await CommandAsync(true, "checkpoint", "--wait", "--data", data);
       if ((await client.Maintenance.GetStatusAsync()).DiskSegmentRecordCount == 0)
@@ -76,11 +80,18 @@ internal sealed class DaemonCheck(string executable)
       await opened.Content.CopyToAsync(memory);
       if (!content.AsSpan().SequenceEqual(memory.ToArray()))
         throw new InvalidDataException("Restored data differs from the original backup.");
+      // The restored instance uses Normal. Kill it without an explicit sync.
       await container.UploadAsync("before-crash", content);
+      await container.UploadAsync("inline", "last"u8.ToArray());
     }, crash: true);
     await ServeAsync(restored, async client =>
     {
       var container = await client.GetContainerAsync("docs");
+      await using var inline = await container.DownloadAsync("inline");
+      var bytes = new byte[4];
+      await inline.Content.ReadExactlyAsync(bytes);
+      if (!bytes.AsSpan().SequenceEqual("last"u8))
+        throw new InvalidDataException("An acknowledged inline write changed after an abrupt shutdown.");
       await using var opened = await container.DownloadAsync("before-crash");
       using var memory = new MemoryStream();
       await opened.Content.CopyToAsync(memory);

@@ -31,10 +31,32 @@ volumes and recovery intents all start with that ID. A container scan stops at
 its prefix boundary, even when another container has identical blob names.
 
 `WriteAheadLogMode.Shared` keeps journal entries ordered across memory
-segments. The server flushes new extents before publishing references to them
-and syncs the WAL before acknowledging durable writes. A multi-key change
-records an intent first. Recovery finishes any remaining intents before
-rebuilding usage and quota counts.
+segments. A multi-key change records an intent first. Recovery finishes
+any remaining intents before rebuilding usage and quota counts.
+
+### Write durability
+
+| `Storage.Synchronous` | When a blob write succeeds | After a power failure |
+| --- | --- | --- |
+| `normal` (default) | ZoneTree has appended the write to the shared WAL. It survives a server process crash. | Recent writes since the last disk sync can be lost. |
+| `full` | The WAL has reached disk. Concurrent writes can share a sync. | Acknowledged writes survive. |
+
+ZoneTree checks for pending writes every 500 ms by default. Scheduling and disk
+latency can extend that interval. For a guaranteed boundary, await a batch of
+writes and then [call `SyncWalAsync()`](client.md#make-a-batch-durable). A
+successful sync covers all writes completed before the call, across containers.
+It leaves the mutable segment open and does not start a checkpoint.
+
+The policy covers uploads, multipart operations, appends, copies, renames,
+staging, version changes and deletes. Inline bytes use the WAL with their
+metadata. For volume-backed writes, both modes flush each new extent before
+publishing its reference. Concurrent writes to the same volume can share a
+flush. A power failure in `normal` mode can still lose the metadata pointing
+to those bytes.
+
+Catalog changes, including permissions and container deletion, and changes to
+stored accounts always wait for a sync. Compaction syncs replacement references
+before retiring old storage. These syncs can also make earlier blob writes durable.
 
 ### Concurrency and deletion
 
@@ -83,6 +105,7 @@ The embedded server uses [BlobStorageOptions](../src/ZoneTree.BlobStorage.Server
 
 | Setting | Default | Behavior |
 | --- | --- | --- |
+| `Synchronous` | `normal` | Use `full` to wait for the WAL to reach disk on every blob write. In an embedded host use `SynchronousMode.Full`. |
 | `VolumeSize` | 1 GiB | Target per volume, minimum 8 MiB. Sealed volumes are eligible for compaction. |
 | `InlineSize` | 4 KiB | Store small blobs with metadata. Set to 0 for volumes or up to 64 KiB. |
 | `CompactionThreshold` | 0.5 | Consider a sealed volume once this fraction is unused. Range 0.05 through 1. |
@@ -150,10 +173,9 @@ var storage = new BlobStorageOptions
 | `CompressionBlockSize` | 256 KiB | Journal block size, from 1 KiB to 16 MiB. |
 | `MaximumChunkSize` | 64 MiB | Target uncompressed journal chunk size. A larger record stays together. |
 
-The journal always uses ordered shared mode. Acknowledged writes still wait
-for synchronization. Checkpointing transfers records to disk segments so
-ZoneTree can reclaim obsolete journal chunks. Heavy overwrites can generate
-a long journal even with few distinct keys.
+The journal always uses ordered shared mode. Checkpointing transfers records
+to disk segments so ZoneTree can reclaim obsolete journal chunks. Heavy
+overwrites can generate a long journal even with few distinct keys.
 
 ### Metadata maintenance
 

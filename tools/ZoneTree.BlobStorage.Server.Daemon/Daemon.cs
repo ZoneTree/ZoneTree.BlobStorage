@@ -9,7 +9,7 @@ namespace ZoneTree.BlobStorage.Server.Daemon;
 internal static partial class Cli
 {
   static bool Online(string command, string action) =>
-      command is "backup" or "checkpoint" or "compact" or "maintenance" || command == "user" && action != null;
+      command is "backup" or "sync-wal" or "checkpoint" or "compact" or "maintenance" || command == "user" && action != null;
 
   static IEnumerable<(string Flag, bool IsSwitch, bool IsList)> LocalOptions(string command, string action)
   {
@@ -125,6 +125,12 @@ internal static partial class Cli
           UserName = admin,
           Password = Password(admin)
         }, token);
+        if (command == "sync-wal")
+        {
+          await client.SyncWalAsync(token);
+          ui.Done("Synced the shared write-ahead log");
+          return 0;
+        }
         if (command is "maintenance" or "checkpoint" or "compact")
         {
           await ManageMetadataAsync(client.Maintenance, command == "maintenance" ? action : command, Get, ui, token);

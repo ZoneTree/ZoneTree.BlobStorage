@@ -49,6 +49,7 @@
       "additionalProperties": false,
       "properties": {
         "VolumeSize": { "oneOf": [{ "type": "integer", "minimum": 8388608 }, { "$ref": "#/definitions/sizeString" }], "default": 1073741824, "description": "Target volume size in bytes." },
+        "Synchronous": { "type": "string", "enum": ["normal", "full"], "default": "normal", "description": "Sync the WAL in the background (normal) or before acknowledging every blob write (full)." },
         "InlineSize": { "oneOf": [{ "type": "integer", "minimum": 0, "maximum": 65536 }, { "$ref": "#/definitions/sizeString" }], "default": 4096, "description": "Maximum inline size in bytes." },
         "CompactionThreshold": { "type": "number", "minimum": 0.05, "maximum": 1, "default": 0.5 },
         "CompactionInterval": { "allOf": [{ "$ref": "#/definitions/timeSpan" }], "default": "00:01:00" },

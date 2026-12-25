@@ -65,6 +65,11 @@ public sealed partial class ZoneTreeBlobServer : IAsyncDisposable
   public IReadOnlyList<EndPoint> LocalEndPoints => listeners.Select(l => l.LocalEndPoint).ToArray();
   internal BlobDatabase Database => database;
 
+  /// <summary>Waits for the shared write-ahead log to reach disk for all writes completed before this call.</summary>
+  /// <remarks>Await the writes first. This covers all containers and does not make the writes atomic.</remarks>
+  public Task SyncWalAsync(CancellationToken cancellationToken = default)
+      => database.Maintenance.SyncWalAsync(cancellationToken);
+
   /// <summary>Controls checkpoints and merges of the shared metadata tree.</summary>
   public BlobMaintenance Maintenance { get; }
 

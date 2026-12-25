@@ -29,7 +29,7 @@ internal sealed class BlobUploads(BlobStoreCore core, BlobVersions versions) : B
     Core.ThrowUnlessRoomFor(() => versions.PlanReplacing(target, new BlobRecordValues(options, writeId, 1, 0, DateTime.UtcNow.Ticks)));
     var record = new BlobUploadRecord(name, options ?? new BlobUploadOptions(), DateTime.UtcNow.Ticks, ephemeral);
     Core.Apply(new BlobChanges().Put(BlobKeys.OfUpload(writeId), record.Encode()));
-    await Records.SyncWalAsync(cancellationToken).ConfigureAwait(false);
+    await SyncIfFullAsync(cancellationToken).ConfigureAwait(false);
     return (writeId, record.StartedTicks);
   }
 
@@ -56,13 +56,13 @@ internal sealed class BlobUploads(BlobStoreCore core, BlobVersions versions) : B
   }
 
   /// <summary>
-  /// Records a part whose bytes are durable on disk, in place of one the upload holds under its number,
-  /// and returns once the record is durable. The part counts toward the container's quota until the upload ends.
+  /// Records a flushed part in place of any previous part with the same number.
+  /// The part counts toward the container's quota until the upload ends.
   /// </summary>
   /// <param name="writeId">Identifier of the upload.</param>
   /// <param name="target">The key of the blob the upload creates, which the part's extents name.</param>
   /// <param name="number">Part number.</param>
-  /// <param name="part">Durable part metadata.</param>
+  /// <param name="part">Metadata for the flushed part.</param>
   /// <param name="cancellationToken">Cancels the operation.</param>
   /// <exception cref="BlobUploadNotFoundException">No upload has the id.</exception>
   /// <exception cref="ArgumentException">The upload creates another blob.</exception>
@@ -78,13 +78,13 @@ internal sealed class BlobUploads(BlobStoreCore core, BlobVersions versions) : B
         throw new ArgumentException($"Upload '{BlobKeys.UploadId(writeId)}' creates another blob.", nameof(target));
       Core.Apply(new BlobChanges().Put(BlobKeys.OfPart(writeId, number), part));
     }
-    await Records.SyncWalAsync(cancellationToken).ConfigureAwait(false);
+    await SyncIfFullAsync(cancellationToken).ConfigureAwait(false);
   }
 
   /// <summary>
   /// Completes an upload: its blob is replaced at once by a version made of the parts named, in order, if the upload's
   /// conditions hold for the blob as it is, or a blob is staged under the upload's id; the parts not named go. Returns
-  /// the blob's record, and its key, once the record is durable.
+  /// the blob's record and its key.
   /// </summary>
   /// <exception cref="BlobUploadNotFoundException">No upload has the id.</exception>
   /// <exception cref="ArgumentException">The numbers are not ascending, or name a part the upload does not hold.</exception>
@@ -123,7 +123,7 @@ internal sealed class BlobUploads(BlobStoreCore core, BlobVersions versions) : B
         changes.Delete(BlobKeys.OfPart(writeId, number));
       Core.Apply(changes);
     }
-    await Records.SyncWalAsync(cancellationToken).ConfigureAwait(false);
+    await SyncIfFullAsync(cancellationToken).ConfigureAwait(false);
     Counts.Uploaded(stored.Size);
     return (stored, target);
   }
@@ -140,7 +140,7 @@ internal sealed class BlobUploads(BlobStoreCore core, BlobVersions versions) : B
       Core.Apply(new BlobChanges().Delete(key));
       Core.QueueOrphan(writeId);
     }
-    await Records.SyncWalAsync(cancellationToken).ConfigureAwait(false);
+    await SyncIfFullAsync(cancellationToken).ConfigureAwait(false);
   }
 
   internal async Task DiscardEndedAsync(Guid writeId)

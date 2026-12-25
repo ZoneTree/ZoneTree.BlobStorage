@@ -9,7 +9,7 @@ internal sealed class BlobMoves(BlobStoreCore core, BlobVersions versions) : Blo
   /// <summary>
   /// Renames a blob, if the conditions hold for it and the destination's for the blob the new name has, which the
   /// rename replaces, kept as an earlier version while the container keeps them. Returns the blob's properties under its
-  /// new name once the rename is durable. The earlier versions of the old name stay under it, and while the container
+  /// new name. The earlier versions of the old name stay under it, and while the container
   /// keeps them, a delete marker follows them there, as a delete's does.
   /// </summary>
   /// <exception cref="BlobNotFoundException">No blob has the name.</exception>
@@ -39,7 +39,7 @@ internal sealed class BlobMoves(BlobStoreCore core, BlobVersions versions) : Blo
         BlobVersions.MarkDeleted(changes, name, now);
       Core.Apply(changes);
     }
-    await Records.SyncWalAsync(cancellationToken).ConfigureAwait(false);
+    await SyncIfFullAsync(cancellationToken).ConfigureAwait(false);
     return moved.Properties(Name, to);
   }
 }

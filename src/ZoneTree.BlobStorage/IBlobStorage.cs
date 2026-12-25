@@ -16,6 +16,10 @@ namespace ZoneTree.BlobStorage;
 /// </remarks>
 public interface IBlobStorage
 {
+  /// <summary>Waits for the shared write-ahead log to reach disk for all writes completed before this call.</summary>
+  /// <remarks>Await the writes first. This covers all containers and does not make the writes atomic.</remarks>
+  Task SyncWalAsync(CancellationToken cancellationToken = default);
+
   /// <summary>Creates a container.</summary>
   /// <exception cref="ArgumentException">The name is empty or blank, too long, has control characters, or is not well-formed text.</exception>
   /// <exception cref="BlobContainerAlreadyExistsException">A container has the name.</exception>
@@ -74,7 +78,8 @@ public interface IBlobStorage
 /// <summary>
 /// A container of blobs. A blob is a name with its bytes and properties. A write is visible to
 /// every read and listing that follows it, and a blob is seen whole or not at all: an upload that
-/// does not complete leaves the blob as it was. An upload is durable once it returns. Each request needs a
+/// does not complete leaves the blob as it was. By default, power loss can undo recent writes.
+/// Await <see cref="IBlobStorage.SyncWalAsync"/> after a batch to make it durable. Each request needs a
 /// permission on the container, <see cref="BlobPermissions.Read"/> or <see cref="BlobPermissions.Write"/>, and one
 /// the principal does not hold fails with <see cref="UnauthorizedAccessException"/>, also on a container it opened before.
 /// </summary>
@@ -108,7 +113,7 @@ public interface IBlobContainer
   Task<BlobDownload> DownloadAsync(string name, BlobDownloadOptions options = null, CancellationToken cancellationToken = default);
 
   /// <summary>
-  /// Appends bytes to an append blob, and returns its properties once the append is durable. The first append creates
+  /// Appends bytes to an append blob, and returns its properties. The first append creates
   /// the blob. Appends to one blob take turns, each read whole after the ones before it, and a download reads the blob
   /// as it was when the download opened. Each append changes the blob's version tag. A blob an upload stored takes no
   /// appends; an upload replaces an append blob.
@@ -132,7 +137,7 @@ public interface IBlobContainer
 
   /// <summary>
   /// Copies a blob of this container, or of another the options name, to a blob of this container, and returns the
-  /// copy's properties once it is durable. The server copies the bytes locally. The copy
+  /// copy's properties. The server copies the bytes locally. The copy
   /// is a new version, made of parts or appends as its source is, with the source's content type and metadata unless the
   /// options give others; the blob it replaces is kept as an earlier version while the container keeps them.
   /// </summary>
