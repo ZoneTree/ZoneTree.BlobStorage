@@ -4,11 +4,10 @@ using ZoneTree.Composite;
 namespace ZoneTree.BlobStorage.Server;
 
 /// <summary>
-/// The keys of a container's records column, composite keys that each start with the kind of what they hold, so a
-/// blob's name never meets a key of the container's own: <c>b</c> and a blob's name, <c>o</c> and an earlier version
-/// of a blob, <c>p</c> and an upload's id and a part's number, <c>s</c> and a staged blob's id, <c>u</c> and
-/// an upload's id, <c>v</c> and a volume's number, and <c>x</c> and the number of an intent, a change of several keys
-/// that has not finished. Blobs come first, in the order of their names.
+/// Builds container-local composite keys. <see cref="BlobRecords"/> prefixes each key with
+/// the container ID in the shared tree. The first local component identifies a named blob
+/// (<c>b</c>), earlier version (<c>o</c>), part (<c>p</c>), stage (<c>s</c>), upload
+/// (<c>u</c>), volume (<c>v</c>) or recovery intent (<c>x</c>). Blobs sort first by name.
 /// </summary>
 /// <remarks>
 /// A blob's record is under its key: <c>b</c> and its name, or <c>s</c> and its id. The extents of its bytes name

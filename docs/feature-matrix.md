@@ -224,4 +224,3 @@ Commands below follow `ztblobd`. Use `--name <instance>` for a managed system se
 | Availability | One owner per storage directory. No cluster membership, replica placement, replication or automatic failover. |
 | Protocol | Clients use the ZoneTree blob protocol over TCP or Unix sockets. No S3 or HTTP REST endpoint. |
 | Transactions | Durable multi-key blob operations use internal recovery intents. There is no public cross-store transaction or transactional linking of staged blobs to database rows. |
-| Data upgrades | Service upgrades replace executables. Earlier incompatible development formats have no automatic migration. |

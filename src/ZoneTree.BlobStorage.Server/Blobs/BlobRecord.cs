@@ -59,7 +59,7 @@ internal sealed record BlobRecord
   /// <summary>The key the extents of the blob's bytes name, when it is not the one the record is under; null otherwise.</summary>
   internal byte[] ExtentKey { get; init; }
 
-  /// <summary>The link of a staged blob; null for a blob with a name.</summary>
+  /// <summary>Expiration of a staged blob. Named blobs have no stage expiration.</summary>
   internal BlobLink? Link { get; init; }
 
   /// <summary>The bytes of an inline blob; empty otherwise.</summary>
@@ -200,7 +200,7 @@ internal sealed record BlobRecord
 
   /// <summary>
   /// The most bytes the record takes, the size hint of its buffer: its format, kind, flags, size, write, content type,
-  /// checksum, times, metadata, extent key, link, and the bytes, extents, parts or appends of its kind.
+  /// checksum, times, metadata, extent key, stage expiration, and the bytes, extents, parts or appends of its kind.
   /// </summary>
   internal long MostBytes()
       => 3 + FormatBytes.MostLongBytes + 16 + FormatBytes.MostBytes(ContentType) + sizeof(ulong) + 2 * FormatBytes.MostLongBytes +

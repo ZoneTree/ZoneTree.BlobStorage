@@ -49,9 +49,9 @@ runs manually. Pushing a commit starts ordinary CI only.
    ref and leave **publish** off. Check both architectures and download
    `packages-ubuntu-24.04` and `packages-ubuntu-24.04-arm` to inspect the
    results. This run skips NuGet authentication, package pushes and tagging.
-3. Before the first public release, configure a NuGet.org trusted publishing
-   policy for GitHub owner `ZoneTree`, repository `ZoneTree.BlobStorage` and
-   workflow file `publish-nuget.yml` under the publishing account. The login
+3. Verify that the publishing account has a NuGet.org trusted publishing
+   policy for GitHub owner `ZoneTree`, repository `ZoneTree.BlobStorage`
+   and workflow file `publish-nuget.yml`. Create it if needed. The login
    step uses `koculu`. Adjust the workflow and package metadata for a different
    owner. The account must be able to publish all six package IDs. The job
    requests an OIDC token and write access to repository contents.

@@ -40,9 +40,6 @@ Deleting a container records its removal and retires its ID. Once outstanding
 requests drain, background cleanup reclaims its volumes and keys. Startup
 retries unfinished cleanup. Recreating the same name assigns a new ID.
 
-This layout requires a fresh root. Earlier development data directories and
-backups use an incompatible format. There is no automatic conversion.
-
 ## Storage settings
 
 The [daemon configuration](ztblobd.md#configuration) shows the default values.

@@ -9,11 +9,9 @@ internal readonly record struct BlobUsage(long Bytes, long Blobs)
 }
 
 /// <summary>
-/// What a container's store counts: its blobs and their bytes, staged and linked ones among them, its earlier versions
-/// and their bytes, the bytes of the parts of its uploads that have not ended, the bytes its records hold themselves,
-/// and its traffic since the store opened. Records count in and out as their changes apply, by the kind of their key,
-/// so no operation counts by hand. The counts admit each change that adds to what the container's quota bounds,
-/// exactly, however many changes apply at once.
+/// Tracks named and staged blobs, retained versions, pending upload parts, inline bytes
+/// and traffic since startup. Quota checks include concurrent writes that have reserved
+/// capacity but have yet to update the counts.
 /// </summary>
 internal sealed class BlobCounts
 {

@@ -41,7 +41,7 @@ public sealed class ConfigTests
   }
 
   [Test]
-  public void LegacyListenerAndLocalSchemaAreReadWithoutNetworkAccess()
+  public void AddressAndPortLoadWithoutFetchingTheEditorSchema()
   {
     var root = new DataRoot(directory.FullName);
     File.WriteAllText(root.ConfigFile, """{"$schema":"missing.json","Address":"127.0.0.1","Port":8150}""");

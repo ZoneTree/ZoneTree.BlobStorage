@@ -5,13 +5,10 @@ using ZoneTree.Logging;
 namespace ZoneTree.BlobStorage.Server;
 
 /// <summary>
-/// What the parts of a container's store share: its records column, the locks of its blobs' stripes, its volumes,
-/// the downloads' leases, its counts, and the one way its records change, a <see cref="BlobChanges"/> applied whole.
-/// A change of several keys writes an intent first, the commit point, then each key, then deletes the intent; a store
-/// that opens finishes every intent it finds before it reads anything, so a change that stopped part way completes,
-/// and the counts never hold half of one. A store whose change failed after its intent takes no more changes, and the
-/// next startup opens the store again, which finishes the change. What a change counts, the bytes its records use in their volumes, and the parts its versions leave behind,
-/// the core works out from the records the keys held before and hold after.
+/// Coordinates a container's records, locks, volumes, download leases and usage counts.
+/// For a multi-key change, the core writes a recovery intent, applies the records and
+/// then removes the intent. If a change fails after the intent is written, the container
+/// stops accepting writes. Startup replays pending intents before rebuilding counts.
 /// </summary>
 internal sealed class BlobStoreCore : IDisposable
 {
@@ -50,7 +47,7 @@ internal sealed class BlobStoreCore : IDisposable
 
   internal string Name { get; }
 
-  /// <summary>The records column, which the parts read; they change it only through <see cref="ApplyAsync"/>, and the volumes' registry its volumes' records.</summary>
+  /// <summary>The container's view of the shared tree. Blob changes go through <see cref="ApplyAsync"/>. The volume registry manages volume records.</summary>
   internal BlobRecords Records { get; }
 
   internal BlobVolumeRegistry Volumes { get; }

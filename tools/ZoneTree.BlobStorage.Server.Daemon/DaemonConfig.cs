@@ -19,7 +19,7 @@ internal sealed record DaemonConfig
   internal const int DefaultPort = 7800;
   internal const string DefaultListen = "127.0.0.1:7800";
   public List<string> Listen { get; init; }
-  // Existing roots can still use the original single-address settings.
+  // Address, Port and UnixSocket apply when Listen is omitted.
   public string Address { get; init; } = "127.0.0.1";
   public int Port { get; init; } = 7800;
   public string UnixSocket { get; init; }

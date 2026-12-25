@@ -157,7 +157,7 @@ internal sealed class BlobContainerStore : IDisposable
   /// <summary>Ends the store of a deleted container: its requests fail.</summary>
   internal void Delete() => Core.Delete();
 
-  /// <summary>Closes the store, as its records column stops being open here: its upkeep ends after the round that runs.</summary>
+  /// <summary>Stops container maintenance after the current round. The database owns the shared tree.</summary>
   public void Dispose()
   {
     Core.Dispose();

@@ -4,8 +4,10 @@
 
 ## Install the command
 
-Use a standalone Linux archive from [Releases](https://github.com/ZoneTree/ZoneTree.BlobStorage/releases)
-or install the published native tool with the .NET 11 SDK.
+[Build the daemon from source](../README.md#start-a-server). For a published
+version, download the standalone Linux archive from
+[Releases](https://github.com/ZoneTree/ZoneTree.BlobStorage/releases)
+or install the native tool with the .NET 11 SDK.
 
 ```sh
 dotnet tool install --global ZoneTree.BlobStorage.Server.Daemon --framework net11.0
@@ -15,8 +17,7 @@ ztblobd help install
 ztblobd upgrade --help
 ```
 
-The [source build instructions](../README.md#start-a-server) also work before the
-first release. The native executable runs without a shared .NET runtime.
+The native executable runs without a shared .NET runtime.
 Use `--no-color` or set `NO_COLOR` for plain output. Usage errors generally
 return 2 and operational failures return 1. Status returns zero for a running
 instance.
@@ -89,8 +90,8 @@ a dash.
 
 ### Offline recovery
 
-If you lose the administrator password, stop the host and run the original
-form as the owner of the data. Use the existing administrator's name.
+If you lose the administrator password, stop the host and run the offline
+command as the owner of the data. Use the existing administrator's name.
 
 ```sh
 ztblobd user --data ./data --user admin
@@ -153,7 +154,7 @@ sudo "$(command -v ztblobd)" start --name reports
 
 ### Reuse existing data
 
-Back up the data and stop the old process. Choose a service account with
+Back up the data and stop the running server. Choose a service account with
 access to the storage tree. Pass `--data` and omit administrator, TLS and
 listener options. The installer keeps existing logins and configuration.
 
@@ -213,10 +214,10 @@ Keep a backup for data recovery. Use `--non-interactive` for unattended upgrades
 For a per-user service, initialize a directory first, then use
 `ztblobd install --user-service --data ./data --name local`.
 Use `--user-service` on `start`, `stop`, `restart`, `status` and `uninstall`
-for that registration. This also selects user units created by earlier builds.
-These units reference the original executable path. Keep that path available
-or reinstall the user unit after changing it. System-wide upgrade, instance
-discovery and startup controls apply to managed system units.
+for that registration. The unit references the executable path used at
+installation. Keep that path available or reinstall the unit after moving
+the executable. System-wide upgrade, instance discovery and startup controls
+apply to managed system units.
 
 For socket activation, use the manual [service](../tools/ZoneTree.BlobStorage.Server.Daemon/deploy/ztblobd.service)
 and [socket](../tools/ZoneTree.BlobStorage.Server.Daemon/deploy/ztblobd.socket)
@@ -254,7 +255,7 @@ from the standalone archive.
 }
 ```
 
-`Listen` takes precedence over legacy `Address`, `Port` and `UnixSocket`.
+`Listen` takes precedence over `Address`, `Port` and `UnixSocket`.
 Relative certificate and socket paths resolve under the data root.
 For settings such as `--storage-volume-size`, uppercase the name, replace
 hyphens with underscores and prepend `ZTBLOBD_`. For example,
