@@ -1,5 +1,6 @@
 <Project Sdk="Microsoft.NET.Sdk">
   <PropertyGroup>
+    <GenerateDocumentationFile>true</GenerateDocumentationFile>
     <Description>Client for ZoneTree blob storage.</Description>
   </PropertyGroup>
   <ItemGroup>

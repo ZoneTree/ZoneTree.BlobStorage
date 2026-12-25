@@ -82,6 +82,10 @@ internal readonly struct RawFields
 /// request and of its reply. A request for an object by what names it, its target, carries the target before its
 /// fields, as the object's kind writes it.
 /// </summary>
+/// <param name="service">Wire service identifier.</param>
+/// <param name="name">Operation name.</param>
+/// <param name="request">Request codec.</param>
+/// <param name="reply">Reply codec.</param>
 /// <param name="isLong">Whether every request of the call waits as long as its work takes with its data.</param>
 /// <param name="longFor">Which requests of the call wait as long as their work takes, for a call whose fields decide it, as an action does.</param>
 internal sealed class WireCall<TRequest, TReply>(string service, string name, WireFields<TRequest> request, WireFields<TReply> reply,

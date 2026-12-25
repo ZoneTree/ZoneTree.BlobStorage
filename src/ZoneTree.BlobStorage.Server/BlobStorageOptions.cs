@@ -1,5 +1,6 @@
 namespace ZoneTree.BlobStorage.Server;
 
+/// <summary>Storage and background maintenance settings shared by all containers.</summary>
 public sealed class BlobStorageOptions
 {
   /// <summary>The smallest volume size.</summary>
@@ -8,6 +9,7 @@ public sealed class BlobStorageOptions
   /// <summary>The largest blob stored with its properties.</summary>
   public const int MaximumInlineSize = 64 * 1024;
 
+  /// <summary>Target size in bytes of each volume. Defaults to 1 GiB.</summary>
   public long VolumeSize { get; init; } = 1024L * 1024 * 1024;
 
   /// <summary>
@@ -16,15 +18,19 @@ public sealed class BlobStorageOptions
   /// </summary>
   public int InlineSize { get; init; } = 4096;
 
+  /// <summary>Minimum unused fraction of a sealed volume before compaction, from 0.05 to 1.</summary>
   public double CompactionThreshold { get; init; } = 0.5;
 
+  /// <summary>Delay between checks for reclaimable volumes and orphan parts.</summary>
   public TimeSpan CompactionInterval { get; init; } = TimeSpan.FromMinutes(1);
 
+  /// <summary>Time a download protects its volumes and parts without renewal.</summary>
   public TimeSpan DownloadLease { get; init; } = TimeSpan.FromMinutes(1);
 
   /// <summary>How long a staged blob is retained before it becomes eligible for cleanup.</summary>
   public TimeSpan StageLifetime { get; init; } = TimeSpan.FromDays(1);
 
+  /// <summary>Delay between scans for expired staged blobs.</summary>
   public TimeSpan StageSweepInterval { get; init; } = TimeSpan.FromHours(1);
 
   /// <summary>Checks the settings.</summary>

@@ -1,0 +1,353 @@
+using System.Runtime.InteropServices;
+
+namespace ZoneTree.BlobStorage.Server.Daemon;
+
+sealed partial class CliTerminal
+{
+  int Width => !Console.IsOutputRedirected && Console.WindowWidth > 0 ? Math.Min(Console.WindowWidth, 100) : 88;
+
+  void Example(string command) => output.WriteLine($"     {Accent(command)}");
+
+  void Text(string text, int indent = 5)
+  {
+    var width = Math.Max(24, Width - indent - 1);
+    var words = text.Split(' ', StringSplitOptions.RemoveEmptyEntries);
+    var line = "";
+    foreach (var word in words)
+    {
+      if (line.Length > 0 && line.Length + 1 + word.Length > width)
+      {
+        output.WriteLine(line);
+        line = "";
+        output.Write(new string(' ', indent));
+      }
+      line = line.Length == 0 ? word : line + " " + word;
+    }
+    output.WriteLine(line);
+  }
+
+  void Detail(string text)
+  {
+    output.Write("     ");
+    Text(text);
+  }
+
+  void Item(string name, string description, int column = 22)
+  {
+    // On narrow terminals keep the flag intact and put its argument with the description.
+    var space = name.IndexOf(' ');
+    if (name.Length + 5 > Width && space > 0)
+    {
+      description = name[(space + 1)..] + " " + description;
+      name = name[..space];
+    }
+    output.Write($"     {Accent(name)}");
+    var minWidth = description.Contains(' ') ? Math.Min(description.Length, 29) : description.Length;
+    if (name.Length + 2 > column || Width < column + 6 + minWidth)
+    {
+      output.Write("\n       ");
+      Text(description, 7);
+    }
+    else
+    {
+      output.Write(new string(' ', column - name.Length));
+      Text(description, column + 5);
+    }
+  }
+
+  public void Welcome()
+  {
+    var exe = Cli.Executable;
+    Title();
+    if (Cli.IsNative)
+    {
+      if (File.Exists(new LinuxHost(ServiceInstance.Default).UnitPath))
+      {
+        Section("Manage the service");
+        Example($"{exe} status");
+        Example($"{exe} logs --follow");
+      }
+      else
+      {
+        Section("Install as a service");
+        Example($"{Cli.Elevated} install");
+      }
+    }
+    if (Cli.IsNative)
+      Example($"{exe} instances");
+    Section("Run locally");
+    if (!new DataRoot("./data").IsInitialized)
+      Example($"{exe} init --data ./data --admin admin");
+    Example($"{exe} run --data ./data");
+    Blank();
+    Command("All commands", $"{exe} --help");
+    Blank();
+  }
+
+  public void VersionInfo(string server, string engine)
+  {
+    if (Console.IsOutputRedirected)
+    {
+      output.WriteLine($"ztblobd {Cli.Version} (ZoneTree.BlobStorage.Server {server}, ZoneTree {engine})");
+      return;
+    }
+    var build = Cli.IsNative ? "Native AOT" : RuntimeInformation.FrameworkDescription;
+    Title($"ztblobd  {Muted("·")}  {RuntimeInformation.RuntimeIdentifier}  {Muted("·")}  {build}");
+    Blank();
+    Item("ZoneTree.BlobStorage.Server", server);
+    Item("ZoneTree", engine);
+    Blank();
+  }
+
+  public int Help(string topic, ServiceInstance selected = null)
+  {
+    var exe = Cli.Executable;
+    var instance = selected ?? ServiceInstance.Default;
+    const string service = "systemd service";
+    switch (topic)
+    {
+      case null or "help" or "--help" or "-h":
+        Title($"{exe} {Accent("<command>")} {Muted("[options]")}");
+        Section("Local server");
+        Item("init", "Create a blob store and its first administrator.");
+        Item("run", "Start the server in the foreground.");
+        Item("user", "Create a user or change a password while stopped.");
+        Item("backup", "Back up a running server.");
+        Item("restore", "Restore a backup into a new data directory.");
+        Section("Linux service");
+        Item("instances", "List installed instances, their status, listeners and paths.");
+        Item("install", $"Set up a {service} with the wizard or flags.");
+        Item("status", "Show the service state, startup and listeners.");
+        Item("logs [--follow]", "Read recent log entries or follow them live.");
+        Item("start, stop, restart", "Control the service.");
+        Item("autostart on|off", "Start the service at boot, or only on start.");
+        Item("disable, enable", "Block every start of the service, or allow it again.");
+        Item("upgrade", "Install a new release and restart a running server.");
+        Item("uninstall", "Remove the service and keep the data.");
+        Detail("Use --name <name> on service commands to select an instance. The default name is default.");
+        Detail("Use --user-service to manage a per-user installation.");
+        Section("Help and output");
+        Item("-h, --help", "List commands or use <command> --help for details.");
+        Item("--version", "Show daemon, server and engine versions.");
+        Item("--no-color", "Disable colors. Also honors NO_COLOR.");
+        Blank();
+        Command("Setup", $"{exe} install --help");
+        Command("Configuration", $"{exe} run --help");
+        break;
+
+      case "instances":
+        Title("Installed instances");
+        Example($"{exe} instances");
+        Detail("List running and stopped installations. Each has its own process, executable, data and listeners.");
+        break;
+
+      case "init":
+      case "restore":
+        var restore = topic == "restore";
+        Title(restore ? "Restore a backup" : "Initialize a data directory");
+        Section("Usage");
+        Example($"{exe} {topic} --data ./data --admin admin" + (restore ? " --from /backups/daily" : ""));
+        Detail("Creates ztblobd.json and users.json offline. Refuses an existing server.");
+        if (restore)
+        {
+          Detail("Use a completed backup directory. Permissions retain principal names. Recreate other logins after restore.");
+          Item("--from <dir>", "Directory containing the completed backup.", 27);
+        }
+        Item("--data <dir>", "Data root [ZTBLOBD_DATA_ROOT]", 27);
+        Item("--admin <name>", "First administrator [admin]", 27);
+        PasswordHelp();
+        ListenerHelp();
+        break;
+
+      case "user":
+        Title("Manage an account offline");
+        Example($"{exe} user --data ./data --user alice --create-containers");
+        Detail("Stop the server first. Existing users keep their permissions when you reset the password.");
+        Item("--data <dir>", "Data root [ZTBLOBD_DATA_ROOT]", 27);
+        Item("--user <name>", "Account to create or update.", 27);
+        Item("--create-containers", "Grant creation rights. Use =false to revoke them.");
+        PasswordHelp();
+        break;
+
+      case "backup":
+        Title("Back up a running instance");
+        Example($"{exe} backup --data ./data --name daily --admin admin");
+        Detail("Connect with an administrator login. The completed directory is under storage/backups. Use a new name each time.");
+        Item("--data <dir>", "Data root [ZTBLOBD_DATA_ROOT]", 27);
+        Item("--config <file>", "Configuration file [ZTBLOBD_CONFIG]", 27);
+        Item("--name <name>", "Name of the new backup.", 27);
+        Item("--admin <name>", "Administrator login [admin]", 27);
+        PasswordHelp();
+        break;
+
+      case "run":
+        RunHelp();
+        break;
+
+      case "install":
+        Title($"Install a {service}");
+        Section("Interactive setup");
+        Example($"{Cli.Elevated} install");
+        Example($"{Cli.Elevated} install --name analytics --listen 127.0.0.1:7801");
+        Blank();
+        Detail("At the service name prompt, press Enter for default or type a name. Pass --name to skip this prompt.");
+        Detail("Omit --listen to select an available loopback port automatically.");
+        Detail("Supply any settings you already know. The wizard asks for the rest and shows a plan before applying changes.");
+        Section("Service");
+        Item("--bin-dir <dir>", $"Executable directory [{instance.LinuxBin}]. Use a root-owned path without group or public write access.", 27);
+        Item("--data <dir>", $"Absolute path [{instance.LinuxData}]. The wizard asks before changing directory access.", 27);
+        Item("--service-user <user>", $"Linux service account [{ServiceUnit.LinuxUser}]. Instances may share a non-root account and its file permissions.", 27);
+        Item("--grant-data-access", "Allow changing this directory's group to the service account's primary group and granting it rwx when needed. Keeps the owner, parents and contents unchanged.", 27);
+        Item("--take-system-ownership", "Transfer the private configuration, login and lock files on reuse. Storage permissions are checked separately.", 27);
+        Item("--no-start", "Skip starting the service now.", 27);
+        Item("--no-autostart", "Start only on demand, not at boot.", 27);
+        Section("New data directory");
+        Item("--admin <name>", "First blob store administrator [admin]", 27);
+        Item("--admin-password-file <file>", "One line in a protected file. Takes precedence over ZTBLOBD_ADMIN_PASSWORD.", 27);
+        ListenerHelp(install: true);
+        Detail("A new data directory uses mode 0750. The account needs access through parent directories, read and write access to the data, and readable TLS files.");
+        Detail("To reuse existing data, omit administrator and listener options. For socket activation, use the manual systemd units.");
+        Section("Unattended setup");
+        Example($"{Cli.Elevated} install --non-interactive \\");
+        Example("  --admin-password-file /run/secrets/ztblobd");
+        break;
+
+      case "upgrade":
+        Title($"Upgrade the {service}");
+        Section("From the new release");
+        Example($"{Cli.Elevated} upgrade");
+        Blank();
+        Detail("Drain a running server, replace its executable and wait for it to report ready. A stopped service stays stopped.");
+        Detail("Back up the data first. If startup fails, rollback restores the previous executable only.");
+        break;
+
+      case "uninstall":
+        Title($"Remove the {service}");
+        Section("Keep your data");
+        Example($"{Cli.Elevated} uninstall");
+        Blank();
+        Detail("Stop the service and remove the registration and executable. Keep the service account, containers, configuration and backups.");
+        Section("Erase the data directory");
+        Example($"{Cli.Elevated} uninstall --purge");
+        Blank();
+        Note("Permanently deletes all data, including backups.");
+        Detail("Type the exact directory path to confirm. Purge refuses mounts and data the service account cannot delete.");
+        break;
+
+      case "start" or "stop" or "restart" or "status" or "logs":
+        Title(ServicePlatform);
+        Section("Usage");
+        Example($"{(topic == "status" || topic == "logs" ? exe : Cli.Elevated)} {topic}");
+        Blank();
+        Detail(topic switch
+        {
+          "start" => "Start the server and wait for it to report ready.",
+          "stop" => "Drain active sessions, close storage and stop the server.",
+          "restart" => "Stop the server gracefully, then start with the current configuration.",
+          "status" => "Show the service state, startup setting and process details. Returns zero when running.",
+          _ => "Show the last 50 journal entries for the selected systemd unit."
+        });
+        if (topic == "logs")
+        {
+          Section("Follow live");
+          Example($"{exe} logs --follow");
+          Detail("Press Ctrl+C to stop following.");
+        }
+        break;
+
+      case "autostart":
+        Title(ServicePlatform);
+        Section("Usage");
+        Example($"{Cli.Elevated} autostart on");
+        Example($"{Cli.Elevated} autostart off");
+        Blank();
+        Detail("Start the server at boot, or only on start. A running server keeps running. For a disabled service, the setting applies once it is enabled.");
+        break;
+
+      case "disable" or "enable":
+        Title(ServicePlatform);
+        Section("Usage");
+        Example($"{Cli.Elevated} {topic}");
+        Blank();
+        Detail(topic == "disable"
+            ? "Block every start until enable: at boot, by start or restart, and after a crash. A running server drains and stops as with stop. Data and settings stay."
+            : "Allow the service to start again, with the autostart setting it had. Enable starts nothing; run start next.");
+        break;
+
+      case "version" or "--version":
+        Title("Version information");
+        Blank();
+        Example($"{exe} --version");
+        Detail("Show the daemon, server and engine versions.");
+        break;
+
+      default:
+        return Failure(null, $"Unknown command '{topic}'.", 2);
+    }
+    if (topic is "install" or "upgrade" or "uninstall" or "status" or "logs" or "start" or "stop" or "restart"
+        or "autostart" or "disable" or "enable")
+    {
+      Section("Instance");
+      Item("--name <name>", "Select a service [default]. Names are case-insensitive. Use letters A-Z, digits, dots, underscores or hyphens. Start with a letter or digit.");
+      Example($"{(topic == "status" || topic == "logs" ? exe : Cli.Elevated)} {topic}{(topic == "autostart" ? " on" : "")} --name analytics");
+    }
+    if (topic is "install" or "uninstall" or "start" or "stop" or "status" or "restart")
+      Item("--user-service", "Use the per-user systemd manager. Install requires --data and uses the current binary in place.");
+    if (topic is "install" or "upgrade" or "uninstall")
+    {
+      Section("Options");
+      Item("--dry-run", "Preview without changes or passwords.");
+      Item("--non-interactive", "Use supplied options and defaults without prompts. Required to apply changes with redirected input or output.");
+      Item("--no-color", "Disable colors.");
+    }
+    Blank();
+    return 0;
+  }
+
+  void PasswordHelp() =>
+      Item("--admin-password-file <file>", "One line, or use ZTBLOBD_ADMIN_PASSWORD, redirected stdin or the hidden prompt.", 27);
+
+  void ListenerHelp(bool install = false)
+  {
+    if (!install)
+    {
+      Item("--port <port>", "Loopback port [7800]. Use zero for an available port.", 27);
+      Item("--unix <path>", "Additional socket path relative to the data root.", 27);
+      Item("--max-connections <n>", "Connections per listener [1024]", 27);
+      Item("--max-uploads-per-connection <n>", "Concurrent uploads per connection [128]", 27);
+    }
+    Item("--listen <endpoint>", install
+        ? "Repeat for multiple addresses. Omit for a free loopback port starting at 7800. Supply only unix:/absolute/path for a socket without TCP."
+        : "Repeat for multiple addresses. Use instead of --port and --unix. Run overrides replace the saved listeners.", 27);
+    Detail("Examples include 127.0.0.1:7800, [::1]:7800, *:7800 and unix:/run/ztblobd.sock.");
+    Item("--tls-certificate <pem>", "Server certificate for TCP. Required outside loopback.", 27);
+    Item("--tls-key <pem>", "Private key for the server certificate.", 27);
+    if (!install)
+    {
+      Item("--tls-pfx <file>", "PKCS#12 certificate. Use ZTBLOBD_TLS_PASSWORD for the password.", 27);
+      Section("Storage");
+      Item("--storage-volume-size", "Volume target [1GiB, minimum 8MiB]", 33);
+      Item("--storage-inline-size", "Largest inline object [4KiB, maximum 64KiB]", 33);
+      Item("--storage-compaction-threshold", "Unused fraction required to compact [0.5]", 33);
+      Item("--storage-compaction-interval", "Compaction interval [00:01:00]", 33);
+      Item("--storage-download-lease", "Reader lease [00:01:00]", 33);
+      Item("--storage-stage-lifetime", "Staged blob lifetime [1.00:00:00]", 33);
+      Item("--storage-stage-sweep-interval", "Expired stage scan interval [01:00:00]", 33);
+    }
+  }
+
+  void RunHelp()
+  {
+    Title("Run a foreground server");
+    Section("Usage");
+    Example($"{Cli.Executable} run --data ./data");
+    Example($"{Cli.Executable} --config /etc/ztblobd.json");
+    Detail("Flags override environment variables, which override the file. With a configuration, run is optional.");
+    Section("Settings");
+    Item("--config <file>", "Configuration file [ZTBLOBD_CONFIG]", 32);
+    Item("--data <dir>", "Data root [ZTBLOBD_DATA_ROOT]. Defaults to the configuration directory.", 32);
+    ListenerHelp();
+    Detail("Set ZTBLOBD_LISTEN to a comma-separated list. Other variables use ZTBLOBD_ followed by the uppercase option with underscores.");
+    Detail("SIGTERM or Ctrl+C stops the foreground server. The manual systemd socket unit can supply the listeners.");
+  }
+}

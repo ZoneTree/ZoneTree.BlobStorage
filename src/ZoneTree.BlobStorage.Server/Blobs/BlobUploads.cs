@@ -59,7 +59,11 @@ internal sealed class BlobUploads(BlobStoreCore core, BlobVersions versions) : B
   /// Records a part whose bytes are durable on disk, in place of one the upload holds under its number,
   /// and returns once the record is durable. The part counts toward the container's quota until the upload ends.
   /// </summary>
+  /// <param name="writeId">Identifier of the upload.</param>
   /// <param name="target">The key of the blob the upload creates, which the part's extents name.</param>
+  /// <param name="number">Part number.</param>
+  /// <param name="part">Durable part metadata.</param>
+  /// <param name="cancellationToken">Cancels the operation.</param>
   /// <exception cref="BlobUploadNotFoundException">No upload has the id.</exception>
   /// <exception cref="ArgumentException">The upload creates another blob.</exception>
   /// <exception cref="InvalidOperationException">A volume the part's extents are in was retired.</exception>

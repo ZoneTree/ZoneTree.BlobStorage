@@ -1,0 +1,18 @@
+# Socket activation for ztblobd.service: systemd listens on these and hands them to ztblobd when it starts (at the
+# first connection, or at boot with ztblobd.service enabled too). ztblobd then serves them in place of the listen
+# setting of ztblobd.json; TLS still applies to the TCP ones, and an address other than loopback needs it.
+[Unit]
+Description=ZoneTree.BlobStorage server sockets
+
+[Socket]
+ListenStream=127.0.0.1:7800
+ListenStream=/run/ztblobd/ztblobd.sock
+# Who may connect to the Unix socket; users still authenticate.
+SocketUser=ztblobd
+SocketGroup=ztblobd
+SocketMode=0660
+DirectoryMode=0755
+Service=ztblobd.service
+
+[Install]
+WantedBy=sockets.target

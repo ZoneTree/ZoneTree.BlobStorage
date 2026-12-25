@@ -138,6 +138,10 @@ internal sealed class BlobPartWriter : BlobPieceWriter
   readonly byte[] Target;
   readonly int PartNumber;
 
+  /// <param name="blobs">Local database.</param>
+  /// <param name="container">Container identifier.</param>
+  /// <param name="upload">Multipart upload identifier.</param>
+  /// <param name="number">Part number.</param>
   /// <param name="target">The key of the blob the upload creates, as the upload gave it.</param>
   /// <exception cref="ArgumentOutOfRangeException">The part's number is out of range.</exception>
   /// <exception cref="ArgumentException">The key is not a blob's.</exception>

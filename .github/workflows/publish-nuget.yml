@@ -1,0 +1,125 @@
+name: Publish NuGet Packages
+
+on:
+  workflow_dispatch:
+    inputs:
+      publish:
+        type: boolean
+        description: Publish to nuget.org and create a GitHub release. Leave off to test and collect artifacts only.
+        default: false
+
+permissions:
+  contents: read
+
+concurrency:
+  group: publish-nuget
+  cancel-in-progress: false
+
+env:
+  DOTNET_NOLOGO: true
+  DOTNET_CLI_TELEMETRY_OPTOUT: true
+
+jobs:
+  version:
+    runs-on: ubuntu-latest
+    outputs:
+      version: ${{ steps.check.outputs.version }}
+      packages: ${{ steps.check.outputs.packages }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+      - uses: actions/setup-dotnet@v6
+        with:
+          dotnet-version: 11.0.x
+      - name: Check release version and package IDs
+        id: check
+        shell: bash
+        env:
+          PUBLISH: ${{ inputs.publish }}
+        run: |
+          tool=ZoneTree.BlobStorage.Server.Daemon
+          project="tools/$tool/$tool.csproj"
+          version=$(dotnet msbuild "$project" -getProperty:Version)
+          [[ $version =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || { echo "::error::Use a stable major.minor.patch Version in Directory.Build.props"; exit 1; }
+          ids=(ZoneTree.BlobStorage ZoneTree.BlobStorage.Client ZoneTree.BlobStorage.Server)
+          for id in "${ids[@]}"; do
+            test "$(dotnet msbuild "src/$id/$id.csproj" -getProperty:Version)" = "$version"
+          done
+          platforms=$(dotnet msbuild "$project" -getProperty:ToolPackageRuntimeIdentifiers)
+          IFS=';' read -ra rids <<< "${platforms:?Missing tool runtime identifiers}"
+          for rid in "${rids[@]}"; do ids+=("$tool.$rid"); done
+          ids+=("$tool")
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+          echo "packages=${ids[*]}" >> "$GITHUB_OUTPUT"
+          if [[ $PUBLISH != true ]]; then exit 0; fi
+          if git show-ref --verify --quiet "refs/tags/v$version"; then
+            echo "::error::v$version already exists. Raise Version in Directory.Build.props."
+            exit 1
+          fi
+          for id in "${ids[@]}"; do
+            status=$(curl -sS --retry 3 -o "$RUNNER_TEMP/versions.json" -w '%{http_code}' "https://api.nuget.org/v3-flatcontainer/${id,,}/index.json")
+            if [[ $status == 404 ]]; then continue; fi
+            [[ $status == 200 ]] || { echo "::error::NuGet returned $status for $id"; exit 1; }
+            jq -e --arg version "$version" '.versions | type == "array" and index($version) == null' "$RUNNER_TEMP/versions.json" \
+              || { echo "::error::Cannot publish $id $version. Check existing versions."; exit 1; }
+          done
+
+  packages:
+    needs: version
+    uses: ./.github/workflows/dotnet.yml
+    with:
+      release: true
+
+  publish:
+    needs: [version, packages]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+      id-token: write
+    env:
+      VERSION: ${{ needs.version.outputs.version }}
+      PACKAGES: ${{ needs.version.outputs.packages }}
+    steps:
+      - uses: actions/setup-dotnet@v6
+        with:
+          dotnet-version: 11.0.x
+      - uses: actions/download-artifact@v8
+        with:
+          pattern: packages-*
+          merge-multiple: true
+          path: release
+      - name: Verify the complete release before pushing anything
+        working-directory: release
+        run: |
+          for id in $PACKAGES; do
+            test -s "$id.$VERSION.nupkg"
+            case "$id" in
+              ZoneTree.BlobStorage.Server.Daemon.linux-*) test -s "ztblobd-$VERSION-${id##*.}.tar.gz" ;;
+              ZoneTree.BlobStorage.Server.Daemon) ;;
+              *) test -s "$id.$VERSION.snupkg" ;;
+            esac
+          done
+          sha256sum *.tar.gz > "ztblobd-$VERSION-SHA256SUMS.txt"
+          cat "ztblobd-$VERSION-SHA256SUMS.txt" >> "$GITHUB_STEP_SUMMARY"
+      - uses: NuGet/login@v1
+        if: inputs.publish
+        id: login
+        with:
+          user: koculu
+      - name: Push libraries with symbols, then native runtimes and finally the tool selector
+        if: inputs.publish
+        working-directory: release
+        env:
+          NUGET_API_KEY: ${{ steps.login.outputs.NUGET_API_KEY }}
+        run: |
+          for id in $PACKAGES; do
+            dotnet nuget push "$id.$VERSION.nupkg" --api-key "$NUGET_API_KEY" --source https://api.nuget.org/v3/index.json
+            echo "Published $id $VERSION" >> "$GITHUB_STEP_SUMMARY"
+          done
+      - name: Tag the tested commit and attach the packages and standalone builds
+        if: inputs.publish
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: gh release create "v$VERSION" release/* --target "$GITHUB_SHA" --title "ZoneTree.BlobStorage $VERSION" --generate-notes

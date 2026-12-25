@@ -1,5 +1,6 @@
 <Project Sdk="Microsoft.NET.Sdk">
   <PropertyGroup>
+    <GenerateDocumentationFile>true</GenerateDocumentationFile>
     <Description>Single-server blob storage for Linux.</Description>
   </PropertyGroup>
   <ItemGroup>
@@ -11,5 +12,6 @@
     <Compile Include="../Protocol/**/*.cs" Link="Protocol/%(RecursiveDir)%(Filename)%(Extension)" />
     <InternalsVisibleTo Include="ZoneTree.BlobStorage.NativeTests" />
     <InternalsVisibleTo Include="ZoneTree.BlobStorage.Tests" />
+    <InternalsVisibleTo Include="ztblobd" />
   </ItemGroup>
 </Project>

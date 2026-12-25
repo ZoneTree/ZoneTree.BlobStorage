@@ -1,5 +1,4 @@
 using System.Diagnostics;
-using System.Runtime.CompilerServices;
 
 namespace ZoneTree.BlobStorage.Server.Daemon;
 
@@ -17,7 +16,7 @@ internal static class Service
     var path = Path.Combine(units, unit);
     if (action == "install")
     {
-      if (RuntimeFeature.IsDynamicCodeSupported)
+      if (!Cli.IsNative)
         throw new InvalidOperationException("Install from the published Native AOT executable.");
       var root = new DataRoot(directory);
       root.ReadConfig();
@@ -28,7 +27,7 @@ internal static class Service
           && !line.StartsWith("StateDirectory") && !line.StartsWith("Protect") && !line.StartsWith("Private")
           && !line.StartsWith("Restrict") && !line.StartsWith("LockPersonality"));
       var text = string.Join('\n', lines).Replace("multi-user.target", "default.target")
-          .Replace("/usr/local/bin/ztblobd run --data /var/lib/ztblobd", $"{Quote(Environment.ProcessPath)} run --data {Quote(root.Root)}");
+          .Replace("/usr/local/bin/ztblobd run --data /var/lib/ztblobd-manual", $"{Quote(Environment.ProcessPath)} run --data {Quote(root.Root)}");
       using (var output = new StreamWriter(new FileStream(path, FileMode.CreateNew, FileAccess.Write)))
       {
         output.WriteLine(Marker);

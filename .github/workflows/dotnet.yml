@@ -4,26 +4,48 @@ on:
   push:
     branches: [main]
   pull_request:
+  workflow_call:
+    inputs:
+      release:
+        type: boolean
+        default: false
 
 permissions:
   contents: read
 
+env:
+  DOTNET_NOLOGO: true
+  DOTNET_CLI_TELEMETRY_OPTOUT: true
+
 jobs:
   build:
-    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        os: ${{ fromJSON(inputs.release && '["ubuntu-24.04", "ubuntu-24.04-arm"]' || '["ubuntu-24.04"]') }}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 45
     steps:
       - uses: actions/checkout@v7
       - uses: actions/setup-dotnet@v6
         with:
           dotnet-version: 11.0.x
+      - run: sudo apt-get update && sudo apt-get install -y clang zlib1g-dev
       - run: dotnet build -c Release -warnaserror
       - name: Check for newer stable packages
         run: |
           dotnet package list --outdated --include-transitive --no-restore --format json > "$RUNNER_TEMP/packages.json"
           jq -e '[.projects[].frameworks[]? | .topLevelPackages[]?, .transitivePackages[]?] | if length == 0 then true else error(tostring) end' "$RUNNER_TEMP/packages.json"
-      - run: dotnet test tests/ZoneTree.BlobStorage.Tests -c Release --no-build
-      - name: Publish and test native daemon and client
-        run: |
-          dotnet publish tools/ZoneTree.BlobStorage.Server.Daemon -c Release -r linux-x64 -warnaserror -o "$RUNNER_TEMP/daemon"
-          dotnet publish tests/ZoneTree.BlobStorage.NativeTests -c Release -r linux-x64 -warnaserror -o "$RUNNER_TEMP/native"
-          "$RUNNER_TEMP/native/ZoneTree.BlobStorage.NativeTests" "$RUNNER_TEMP/daemon/ztblobd"
+      - run: dotnet test tests/ZoneTree.BlobStorage.Tests -c Release --no-build --filter TestCategory!=Systemd
+      - name: Install and test the native daemon and libraries from a local NuGet feed
+        run: bash scripts/verify-packages.sh "$RUNNER_TEMP/packages"
+      - name: Exercise two named services and an upgrade on the disposable runner
+        env:
+          ZTBLOBD_TEST_LINUX_SERVICE: ${{ runner.temp }}/packages/installed/ztblobd
+        run: dotnet test tests/ZoneTree.BlobStorage.Tests -c Release --no-build --filter TestCategory=Systemd
+      - uses: actions/upload-artifact@v7
+        if: inputs.release
+        with:
+          name: packages-${{ matrix.os }}
+          path: ${{ runner.temp }}/packages/release/
+          if-no-files-found: error

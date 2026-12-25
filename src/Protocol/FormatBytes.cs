@@ -28,6 +28,8 @@ internal static class FormatBytes
   static ArrayBufferWriter<byte> Kept;
 
   /// <summary>Writes a value into an array of exactly its bytes.</summary>
+  /// <param name="value">Value to encode.</param>
+  /// <param name="write">Writes the value to the buffer.</param>
   /// <param name="sizeHint">
   /// About how many bytes the value takes, which the buffer has room for before the write starts, so a large value grows
   /// it once; zero for a value that fits a small buffer.

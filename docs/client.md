@@ -1,0 +1,207 @@
+# Client guide
+
+[Overview](../README.md) · [Daemon](ztblobd.md) · [Storage](storage.md)
+
+The [public interfaces](../src/ZoneTree.BlobStorage/IBlobStorage.cs) define
+the storage operations. These examples use a new container on a local server.
+Run them in order in a .NET 11 console app with implicit usings enabled.
+
+## Connect once
+
+```csharp
+using ZoneTree.BlobStorage;
+using ZoneTree.BlobStorage.Client;
+
+await using var client = await ZoneTreeBlobClient.ConnectAsync(new()
+{
+    Host = "127.0.0.1",
+    Port = 7800,
+    UserName = "admin",
+    Password = Environment.GetEnvironmentVariable("ZTBLOB_PASSWORD")
+        ?? throw new InvalidOperationException("Set ZTBLOB_PASSWORD.")
+});
+var files = await client.GetOrCreateContainerAsync("manual", new() { Versioning = true });
+```
+
+Reuse the client for concurrent operations. A container handle belongs to
+that connection. After a disconnect, reconnect and reopen the container.
+`GetOrCreateContainerAsync` applies options only when creating it. Use
+`SetContainerVersioningAsync` to change an existing container.
+
+For Unix sockets, set `UnixSocket` to the absolute path. Remote TCP connections
+use TLS and validate the certificate against `Host`. Set `UseTls = true` for
+a TLS listener on loopback. Authentication still requires a user and password.
+
+## Write, read a range and update safely
+
+```csharp
+var original = await files.UploadAsync("notes/today.txt", "day one"u8.ToArray(), new()
+{
+    Conditions = BlobConditions.CreateOnly,
+    ContentType = "text/plain",
+    Metadata = new Dictionary<string, string> { ["team"] = "support" }
+});
+
+await using (var range = await files.DownloadAsync("notes/today.txt", new() { Offset = 4, Length = 3 }))
+{
+    var part = new byte[3];
+    await range.Content.ReadExactlyAsync(part);
+    Console.WriteLine(System.Text.Encoding.UTF8.GetString(part)); // one
+}
+
+var updated = await files.UploadAsync("notes/today.txt", "day two"u8.ToArray(),
+    new() { Conditions = BlobConditions.IfVersion(original.VersionTag) });
+```
+
+For large objects, pass a readable stream to `UploadAsync`. Dispose each
+download to release its read lease promptly. The range starts at a zero-based
+byte offset and is limited by the end of the selected version. An open
+download continues to read the same version across an overwrite.
+
+A failed condition throws `BlobConditionFailedException`. Read the current
+properties with `GetPropertiesAsync` before deciding whether to merge or retry.
+An upload replaces the metadata too. A version tag identifies a write and
+the checksum describes the content or its parts.
+
+## Resume a multipart upload
+
+```csharp
+var upload = await files.BeginUploadAsync("reports/weekly.csv");
+var uploadId = upload.Id;
+await upload.UploadPartAsync(1, "day,total\n"u8.ToArray());
+
+// A later process can reopen the same container and resume with the saved ID.
+var resumed = await files.ResumeUploadAsync(uploadId);
+var present = await resumed.GetPartsAsync();
+if (!present.Any(p => p.Number == 2))
+    await resumed.UploadPartAsync(2, "Monday,24\n"u8.ToArray());
+await resumed.CompleteAsync();
+```
+
+Persist the ID outside the process. Parts may arrive in parallel and out of
+order. Uploading the same number replaces that part. Completion publishes the
+blob in part-number order. Pass an ascending list of numbers to keep only
+those parts. Until completion, an existing destination stays visible.
+
+Use `EnumerateUploadsAsync` to find pending uploads and `AbortAsync` to
+discard one. Pending parts count against the byte quota. Interrupted
+ordinary stream uploads are cleaned up separately.
+
+## Append and stage
+
+```csharp
+var log = await files.AppendAsync("events/current", "started\n"u8.ToArray(),
+    new() { ExpectedSize = 0 });
+await files.AppendAsync("events/current", "finished\n"u8.ToArray(),
+    new() { ExpectedSize = log.Size });
+
+var stage = await files.StageAsync("draft"u8.ToArray());
+var saved = stage.Reference.ToString();
+await using (var draft = await files.DownloadAsync(BlobReference.Parse(saved)))
+    Console.WriteLine($"Staged {draft.Length} bytes until {stage.ExpiresAt:u}");
+```
+
+The first append creates an append blob. An ordinary uploaded blob rejects
+appends. Each append changes the version tag. Use the expected size to detect
+a concurrent writer or a repeated append.
+
+A stage is unnamed and readable by reference with container read permission.
+Cleanup runs on a schedule after expiry. Treat the expiry as the end of
+availability. Staging accepts content type and metadata without write conditions.
+
+## Copy, rename and browse
+
+```csharp
+await files.CopyAsync("notes/today.txt", "notes/copy.txt");
+await files.RenameAsync("notes/copy.txt", "notes/archive/copy.txt",
+    destinationConditions: BlobConditions.CreateOnly);
+
+string? token = null;
+do
+{
+    var page = await files.ListAsync(new()
+    {
+        Prefix = "notes/", Delimiter = "/", PageSize = 100, ContinuationToken = token
+    });
+    foreach (var prefix in page.Prefixes) Console.WriteLine(prefix);
+    foreach (var item in page.Blobs) Console.WriteLine($"{item.Name} {item.Size}");
+    token = page.ContinuationToken;
+} while (token != null);
+```
+
+A slash is part of the name. A delimiter groups prefixes for browsing.
+Keep the prefix and delimiter unchanged across pages. Use
+`EnumerateAsync("notes/")` for a flat asynchronous enumeration.
+
+Call `CopyAsync` on the destination container. Set `SourceContainer` and
+`SourceVersionTag` to copy from another container or a historical version.
+The caller needs source read and destination write permissions.
+`RenameAsync` moves the current record within a container, preserves the
+tag and leaves earlier versions under their original name.
+
+## Read and restore history
+
+```csharp
+await foreach (var version in files.EnumerateVersionsAsync("notes/today.txt"))
+    Console.WriteLine($"{version.VersionTag} current={version.IsCurrent} deleted={version.IsDeleteMarker}");
+
+await using (var previous = await files.DownloadAsync("notes/today.txt",
+    new() { VersionTag = original.VersionTag }))
+    Console.WriteLine(previous.Length);
+
+await files.RestoreVersionAsync("notes/today.txt", original.VersionTag,
+    BlobConditions.IfVersion(updated.VersionTag));
+```
+
+With versioning enabled, overwrites retain the prior version. Deletion adds
+a delete marker. Select an earlier data version to restore it.
+`DeleteVersionAsync` permanently removes an earlier version or marker.
+`DeleteAsync` removes the current blob. Turning versioning off keeps existing history.
+
+## Permissions and quotas
+
+```csharp
+await client.SetContainerPermissionsAsync("manual", new()
+{
+    Principals = new Dictionary<string, BlobPermissions>
+    {
+        ["admin"] = BlobPermissions.All,
+        ["reader"] = BlobPermissions.Read,
+        ["ingest"] = BlobPermissions.Write
+    }
+});
+await client.SetContainerQuotaAsync("manual", new()
+{
+    MaximumBlobs = 100_000,
+    MaximumBytes = 10L * 1024 * 1024 * 1024
+});
+var usage = await files.GetStatisticsAsync();
+Console.WriteLine($"Quota bytes used: {usage.Bytes + usage.VersionBytes + usage.UploadBytes}");
+```
+
+The permissions call replaces the entire grant set. Individual grants add to
+`Everyone`. Read permits listing, downloading and reading history. Write permits
+mutations including deletion. Administer controls grants, versioning, quotas
+and removal of the container. Each permission is independent. Administrators
+have server-wide access. Create the login separately with [ztblobd user](ztblobd.md).
+
+A quota breach raises `BlobQuotaExceededException`. Lowering a quota does
+not remove data. Deletes and writes that add nothing to the exceeded bound
+remain possible. Pass `null` to remove the quota.
+
+## Limits
+
+| Item | Limit |
+| --- | --- |
+| Container name | 256 UTF-16 code units, no control characters or blank names |
+| Blob name | 1,024 UTF-16 code units |
+| Content type | 8,192 UTF-16 code units |
+| Metadata | 8,192 UTF-16 code units across keys and values |
+| Listing | 1,000 entries by default, up to 5,000 including grouped prefixes |
+| Multipart upload | 10,000 parts numbered from 1, up to 5 GiB per part |
+| Append blob | 50,000 appends, up to 5 GiB each |
+
+For error handling, see the [exception types](../src/ZoneTree.BlobStorage/BlobExceptions.cs).
+A missing blob, a failed condition, a quota failure and detected corruption
+have distinct exceptions. After an interrupted completion, check the destination
+and the pending upload before resending data.

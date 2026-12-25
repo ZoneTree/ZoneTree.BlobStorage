@@ -18,6 +18,9 @@ internal sealed class BlobAppends(BlobStoreCore core) : BlobStorePart(core)
   /// it is, and a blob that does not exist is created by the append's commit with the options' content type and metadata.
   /// The container's quota is checked for the bytes the append adds, where they are known, and for the blob it creates.
   /// </summary>
+  /// <param name="name">Append blob name.</param>
+  /// <param name="options">Metadata and write conditions.</param>
+  /// <param name="cancellationToken">Cancels the append request.</param>
   /// <param name="expectedSize">The size the blob has before the append; -1 for any.</param>
   /// <param name="size">The bytes the append adds, where they are known; zero for an append in pieces, whose commit's admission decides.</param>
   /// <exception cref="BlobConditionFailedException">The conditions do not hold, or the blob has another size than the one expected.</exception>

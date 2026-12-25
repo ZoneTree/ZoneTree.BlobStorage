@@ -4,12 +4,19 @@ namespace ZoneTree.BlobStorage.Server;
 public sealed class ZoneTreeBlobUser
 {
   internal ScramCredential Credential { get; }
+  /// <summary>Case-sensitive account name used by container permissions.</summary>
   public string Name { get; }
+  /// <summary>Whether the user may administer the server and access all containers.</summary>
   public bool IsAdmin { get; }
+  /// <summary>Whether the user has an explicit grant to create containers.</summary>
   public bool CanCreate { get; }
+  /// <summary>SCRAM salt for use when persisting this account.</summary>
   public ReadOnlyMemory<byte> Salt => Credential.Salt;
+  /// <summary>Iteration count used to derive this account's SCRAM credential.</summary>
   public int Iterations => Credential.Iterations;
+  /// <summary>SCRAM verifier for client proofs. Store as sensitive account data.</summary>
   public ReadOnlyMemory<byte> StoredKey => Credential.StoredKey;
+  /// <summary>SCRAM key for server signatures. Store as sensitive account data.</summary>
   public ReadOnlyMemory<byte> ServerKey => Credential.ServerKey;
 
   ZoneTreeBlobUser(string name, ScramCredential credential, bool isAdmin, bool canCreate)
@@ -23,12 +30,14 @@ public sealed class ZoneTreeBlobUser
     CanCreate = canCreate;
   }
 
+  /// <summary>Derives a new login verifier using a fresh salt.</summary>
   public static ZoneTreeBlobUser Create(string name, string password, bool isAdmin = false, bool canCreate = false)
   {
     ArgumentException.ThrowIfNullOrEmpty(password);
     return new(name, Scram.Derive(password, Scram.NewSalt(), Scram.DefaultIterations), isAdmin, canCreate);
   }
 
+  /// <summary>Loads a previously saved verifier and its grants without needing the original password.</summary>
   public static ZoneTreeBlobUser FromCredential(string name, ReadOnlySpan<byte> salt, int iterations,
       ReadOnlySpan<byte> storedKey, ReadOnlySpan<byte> serverKey, bool isAdmin = false, bool canCreate = false)
   {

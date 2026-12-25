@@ -9,14 +9,22 @@ using ZoneTree.Logging;
 
 namespace ZoneTree.BlobStorage.Client;
 
+/// <summary>Connection and login settings for one server.</summary>
 public sealed class ZoneTreeBlobClientOptions
 {
+  /// <summary>TCP address or DNS name used for connection and TLS certificate validation.</summary>
   public string Host { get; init; } = "127.0.0.1";
+  /// <summary>TCP port, defaulting to 7800.</summary>
   public int Port { get; init; } = 7800;
+  /// <summary>Unix socket path. When supplied, it replaces the TCP endpoint.</summary>
   public string UnixSocket { get; init; }
+  /// <summary>Case-sensitive name of the server account.</summary>
   public required string UserName { get; init; }
+  /// <summary>Password used to prove the client's identity during the SCRAM handshake.</summary>
   public required string Password { get; init; }
+  /// <summary>Request TLS even on loopback. Remote TCP hosts automatically use TLS.</summary>
   public bool UseTls { get; init; }
+  /// <summary>Time allowed for the authentication handshake.</summary>
   public TimeSpan ConnectTimeout { get; init; } = TimeSpan.FromSeconds(15);
 }
 
@@ -34,6 +42,7 @@ public sealed partial class ZoneTreeBlobClient
     Peer = peer;
   }
 
+  /// <summary>Opens an authenticated connection. The caller owns the returned client.</summary>
   public static async ValueTask<ZoneTreeBlobClient> ConnectAsync(ZoneTreeBlobClientOptions options, CancellationToken cancellationToken = default)
   {
     ArgumentNullException.ThrowIfNull(options);
@@ -86,6 +95,7 @@ public sealed partial class ZoneTreeBlobClient
   public Task BackupAsync(string name, CancellationToken cancellationToken = default)
       => CallAsync(WireBlobCalls.Backup, WireTarget.None, name, cancellationToken);
 
+  /// <summary>Stops background work and closes the connection.</summary>
   public async ValueTask DisposeAsync()
   {
     if (Interlocked.Exchange(ref disposed, 1) != 0)

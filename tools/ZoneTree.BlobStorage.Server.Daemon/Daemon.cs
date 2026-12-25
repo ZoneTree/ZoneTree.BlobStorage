@@ -1,76 +1,100 @@
 using System.Net;
+using System.Net.Sockets;
 using System.Security.Cryptography.X509Certificates;
+using System.Text.Json;
 using ZoneTree.BlobStorage.Client;
 
 namespace ZoneTree.BlobStorage.Server.Daemon;
 
 internal static partial class Cli
 {
-  const string Help = """
-      ztblobd | ZoneTree Blob Storage for Linux
-
-      init     --data PATH [--admin NAME] [--port PORT] [--unix PATH]
-      run      --data PATH
-      user     --data PATH --user NAME [--create-containers]
-      backup   --data PATH --name NAME [--admin NAME]
-      restore  --from BACKUP --data NEW_PATH [--admin NAME] [--port PORT]
-      install  --data PATH [--name NAME]
-      start | stop | status | uninstall [--name NAME]
-
-      Passwords are read from the terminal or one line on stdin.
-      Stop the daemon before adding users or resetting their passwords.
-      Backup connects to the running server. Restore initializes a new server.
-      Service commands use the current user's systemd manager.
-      """;
-
-  public static async Task<int> RunAsync(string[] args, CancellationToken token)
+  static IEnumerable<(string Flag, bool IsSwitch, bool IsList)> LocalOptions(string command)
   {
-    if (args.Length == 0 || args[0] is "--help" or "-h" or "help")
+    yield return ("data", false, false);
+    yield return ("no-color", true, false);
+    if (command is "run" or "backup")
+      yield return ("config", false, false);
+    if (command != "run")
+      yield return ("admin-password-file", false, false);
+    if (command is "backup" or "init" or "restore")
+      yield return ("admin", false, false);
+    if (command is "run" or "init" or "restore")
     {
-      Console.WriteLine(Help);
-      return 0;
+      yield return ("listen", false, true);
+      foreach (var flag in StorageFlags)
+        yield return ("storage-" + flag, false, false);
+      yield return ("tls-pfx", false, false);
+      foreach (var flag in new[] { "port", "unix", "tls-certificate", "tls-key", "max-connections", "max-uploads-per-connection" })
+        yield return (flag, false, false);
     }
+    if (command == "user")
+    {
+      yield return ("user", false, false);
+      yield return ("create-containers", true, false);
+    }
+    if (command == "restore")
+      yield return ("from", false, false);
+    if (command == "backup")
+      yield return ("name", false, false);
+  }
+
+  static async Task<int> UserServiceAsync(string command, string[] args, CliTerminal ui)
+  {
+    if (command is not ("install" or "start" or "stop" or "restart" or "status" or "uninstall"))
+      return ui.Failure(command, "This operation requires a system service.", 2);
+    List<(string, bool, bool)> known = [("name", false, false), ("user-service", true, false), ("no-color", true, false)];
+    if (command == "install")
+      known.Add(("data", false, false));
+    if (!TryParseFlags(args, known, out var flags, out var error, false))
+      return ui.Failure(command, error, 2);
+    if (flags.ContainsKey("help"))
+      return ui.Help(command);
+    var data = flags.GetValueOrDefault("data")?.Single();
+    if (command == "install" && string.IsNullOrWhiteSpace(data))
+      return ui.Failure(command, "Supply --data for a user service.", 2);
+    try { return await Service.RunAsync(command, flags.GetValueOrDefault("name")?.Single() ?? "default", data); }
+    catch (Exception errorDetails) { return ui.Failure(command, errorDetails.Message); }
+  }
+
+  static async Task<int> LocalAsync(string command, Dictionary<string, List<string>> flags, Func<string, string> env,
+      CancellationToken token, CliTerminal ui)
+  {
+    string Get(string flag) => flags.GetValueOrDefault(flag)?.Single();
+    string Required(string flag) => !string.IsNullOrWhiteSpace(Get(flag)) ? Get(flag) : throw new ArgumentException($"Missing --{flag}.");
+    string Password(string user)
+    {
+      var password = Get("admin-password-file") is { } path ? File.ReadAllText(path).TrimEnd('\r', '\n')
+          : env("ZTBLOBD_ADMIN_PASSWORD") ?? (command == "backup" && !Console.IsInputRedirected ? Prompt("Password: ") : ReadPassword(user));
+      if (string.IsNullOrEmpty(password) || password.Contains('\r') || password.Contains('\n'))
+        throw new ArgumentException("Supply a single non-empty password line.");
+      return password;
+    }
+
     try
     {
-      var command = args[0];
-      string[] allowed = command switch
-      {
-        "init" => ["data", "admin", "port", "unix"],
-        "run" => ["data"],
-        "user" => ["data", "user", "create-containers"],
-        "backup" => ["data", "admin", "name"],
-        "restore" => ["data", "admin", "port", "from"],
-        "install" => ["data", "name"],
-        "start" or "stop" or "status" or "uninstall" => ["name"],
-        _ => throw new ArgumentException($"Unknown command '{command}'. Run ztblobd --help.")
-      };
-      if (!TryParseFlags(args[1..], allowed.Select(n => (n, n == "create-containers", false)), out var flags, out var error, false))
-        throw new ArgumentException(error);
-      if (flags.ContainsKey("help"))
-      {
-        Console.WriteLine(Help);
-        return 0;
-      }
-      string Get(string flag, string fallback = null) => flags.TryGetValue(flag, out var values) ? values.Single() : fallback;
-      string Required(string flag) => !string.IsNullOrWhiteSpace(Get(flag)) ? Get(flag) : throw new ArgumentException($"Missing --{flag}.");
-
-      if (command is "start" or "stop" or "status" or "install" or "uninstall")
-        return await Service.RunAsync(command, Get("name", "default"), command == "install" ? Required("data") : null);
-
-      var root = new DataRoot(Required("data"));
-      var admin = Get("admin", "admin");
+      var file = command is "run" or "backup" ? Get("config") ?? env("ZTBLOBD_CONFIG") : null;
+      var directory = Get("data") ?? env("ZTBLOBD_DATA_ROOT") ?? (file == null ? null : Path.GetDirectoryName(Path.GetFullPath(file)));
+      if (directory == null && command == "run" && File.Exists("ztblobd.json"))
+        directory = ".";
+      if (string.IsNullOrWhiteSpace(directory))
+        return ui.Failure(command, "Supply --data or set ZTBLOBD_DATA_ROOT.", 2);
+      var root = new DataRoot(directory);
+      var admin = Get("admin") ?? "admin";
       if (command == "backup")
       {
-        var config = root.ReadConfig();
         var name = Required("name");
+        var config = Configure(root, root.ReadConfig(file), flags, env);
+        var endpoints = config.EndPoints(root.Root);
+        var socket = endpoints.OfType<UnixDomainSocketEndPoint>().FirstOrDefault();
+        var tcp = endpoints.OfType<IPEndPoint>().FirstOrDefault();
         await using var client = await ZoneTreeBlobClient.ConnectAsync(new()
         {
-          Host = config.Address switch { "0.0.0.0" => "127.0.0.1", "::" => "::1", _ => config.Address },
-          Port = config.Port,
-          UnixSocket = config.UnixSocket == null ? null : Path.GetFullPath(config.UnixSocket, root.Root),
-          UseTls = config.Certificate != null && config.UnixSocket == null,
+          Host = tcp?.Address.ToString() switch { "0.0.0.0" => "127.0.0.1", "::" => "::1", var host => host },
+          Port = tcp?.Port ?? 0,
+          UnixSocket = socket?.ToString(),
+          UseTls = (config.Certificate != null || config.TlsPfx != null) && socket == null,
           UserName = admin,
-          Password = Console.IsInputRedirected ? Console.ReadLine() : Prompt("Password: ")
+          Password = Password(admin)
         }, token);
         await client.BackupAsync(name, token);
         Console.WriteLine(Path.Combine(root.Data, "backups", name));
@@ -81,13 +105,15 @@ internal static partial class Cli
       if (command is "init" or "restore")
       {
         root.RequireNew();
-        var config = new DaemonConfig { Port = int.Parse(Get("port", "7800")), UnixSocket = Get("unix") };
+        var config = Configure(root, null, flags, env);
         config.EndPoints(root.Root);
-        var administrator = Login.From(ZoneTreeBlobUser.Create(admin, ReadPassword(admin), isAdmin: true));
+        using var check = Certificate(root, config, env);
+        var administrator = Login.From(ZoneTreeBlobUser.Create(admin, Password(admin), isAdmin: true));
         if (command == "restore")
           await ZoneTreeBlobServer.RestoreAsync(Required("from"), root.Data, token);
         root.Initialize(config, administrator);
-        Console.WriteLine($"Initialized {root.Root} for {admin}.");
+        ui.Done($"Initialized {root.Root} for {admin}");
+        ui.Command("Run", $"{Executable} run --data {Quote(root.Root)}");
         return 0;
       }
       if (command == "user")
@@ -95,42 +121,155 @@ internal static partial class Cli
         var name = Required("user");
         var users = root.ReadUsers();
         var previous = users.FirstOrDefault(u => u.Name == name);
-        var login = ZoneTreeBlobUser.Create(name, ReadPassword(name), previous?.Admin == true,
-            bool.Parse(Get("create-containers", (previous?.CanCreate ?? false).ToString())));
+        var login = ZoneTreeBlobUser.Create(name, Password(name), previous?.Admin == true,
+            bool.Parse(Get("create-containers") ?? (previous?.CanCreate ?? false).ToString()));
         root.SaveUsers([.. users.Where(u => u.Name != name), Login.From(login)]);
-        Console.WriteLine($"Updated {name}.");
+        ui.Done($"Updated {name}");
         return 0;
       }
-
-      await ServeAsync(root, token);
+      var settings = Configure(root, root.ReadConfig(file), flags, env);
+      await ServeAsync(root, settings, env, ui, token);
       return 0;
     }
     catch (OperationCanceledException) when (token.IsCancellationRequested) { return 0; }
     catch (Exception error)
     {
-      Console.Error.WriteLine($"ztblobd {args[0]} failed. {error.Message}");
-      return 1;
+      return ui.Failure(command, error.Message, error is ArgumentException or FormatException or JsonException or OverflowException ? 2 : 1);
     }
   }
 
-  static async Task ServeAsync(DataRoot root, CancellationToken token)
+  static DaemonConfig Configure(DataRoot root, DaemonConfig existing, Dictionary<string, List<string>> flags, Func<string, string> env)
   {
-    var config = root.ReadConfig();
-    using var certificate = config.Certificate == null ? null : X509Certificate2.CreateFromPemFile(
-        Path.GetFullPath(config.Certificate, root.Root), Path.GetFullPath(config.PrivateKey ?? config.Certificate, root.Root));
-    await using var server = await ZoneTreeBlobServer.StartAsync(new()
+    string Setting(string name) => flags.GetValueOrDefault(name)?.Single() ?? env("ZTBLOBD_" + name.Replace('-', '_').ToUpperInvariant());
+    int Integer(string name, int fallback) => Setting(name) is { } text ? int.Parse(text) : fallback;
+    var listen = flags.GetValueOrDefault("listen") ?? env("ZTBLOBD_LISTEN")?.Split(',', StringSplitOptions.TrimEntries).ToList();
+    var pfx = Setting("tls-pfx");
+    var key = Setting("tls-key");
+    var cert = Setting("tls-certificate");
+    if (cert != null && pfx != null)
+      throw new ArgumentException("Choose a PFX or PEM certificate.");
+    if (key != null && cert == null)
+      throw new ArgumentException("--tls-key requires --tls-certificate.");
+    var config = existing ?? new DaemonConfig();
+    if (flags.ContainsKey("port") || flags.ContainsKey("unix"))
     {
-      DataDirectory = root.Data,
-      EndPoints = config.EndPoints(root.Root),
-      Users = root.ReadUsers().Select(login => login.User()).ToArray(),
-      TlsCertificate = certificate,
-      MaxConnections = config.MaxConnections,
-      MaxUploadsPerConnection = config.MaxUploadsPerConnection,
-      Storage = config.Storage
-    }, token);
-    Console.WriteLine($"ztblobd listening on {string.Join(", ", server.LocalEndPoints)}");
-    Systemd.Notify("READY=1");
-    try { await Task.Delay(Timeout.InfiniteTimeSpan, token); }
-    finally { Systemd.Notify("STOPPING=1"); }
+      if (flags.ContainsKey("listen"))
+        throw new ArgumentException("Choose --listen or --port and --unix.");
+      listen = null;
+    }
+    if (listen != null)
+    {
+      if (existing == null && pfx == null)
+        config = DaemonConfig.SampleModel(root.Root, listen, cert, key);
+      else
+        config = config with { Listen = listen, Address = null, UnixSocket = null };
+    }
+    else if (Setting("port") != null || Setting("unix") != null)
+      config = config with { Listen = null, Address = "127.0.0.1", Port = Integer("port", config.Port), UnixSocket = Setting("unix") ?? config.UnixSocket };
+    if (cert != null)
+      config = config with { Certificate = cert, PrivateKey = key, TlsPfx = null };
+    if (pfx != null)
+      config = config with { TlsPfx = pfx, Certificate = null, PrivateKey = null };
+    config = config with
+    {
+      Storage = StorageSettings(config.Storage, Setting),
+      MaxConnections = Integer("max-connections", config.MaxConnections),
+      MaxUploadsPerConnection = Integer("max-uploads-per-connection", config.MaxUploadsPerConnection)
+    };
+    ArgumentOutOfRangeException.ThrowIfNegativeOrZero(config.MaxConnections);
+    ArgumentOutOfRangeException.ThrowIfNegativeOrZero(config.MaxUploadsPerConnection);
+    return config;
+  }
+
+  static X509Certificate2 Certificate(DataRoot root, DaemonConfig config, Func<string, string> env)
+  {
+    if (config.TlsPfx != null)
+      return X509CertificateLoader.LoadPkcs12FromFile(Path.GetFullPath(config.TlsPfx, root.Root), env("ZTBLOBD_TLS_PASSWORD"));
+    return config.Tls is { } tls ?
+        X509Certificate2.CreateFromPemFile(Path.GetFullPath(tls.Certificate, root.Root), Path.GetFullPath(tls.Key, root.Root)) : null;
+  }
+
+  static async Task ServeAsync(DataRoot root, DaemonConfig config, Func<string, string> env, CliTerminal ui, CancellationToken token)
+  {
+    using var certificate = Certificate(root, config, env);
+    if (ui.Interactive)
+      Log.Terminal = ui;
+    var sockets = Systemd.ListenSockets(env);
+    try
+    {
+      var endpoints = sockets.Count == 0 ? config.EndPoints(root.Root) : [];
+      foreach (var unix in endpoints.OfType<UnixDomainSocketEndPoint>())
+        await ClaimSocketFileAsync(unix.ToString());
+      await using var server = await ZoneTreeBlobServer.StartAsync(new()
+      {
+        DataDirectory = root.Data,
+        EndPoints = endpoints,
+        ListenSockets = sockets,
+        Users = root.ReadUsers().Select(login => login.User()).ToArray(),
+        TlsCertificate = certificate,
+        MaxConnections = config.MaxConnections,
+        MaxUploadsPerConnection = config.MaxUploadsPerConnection,
+        Storage = config.Storage
+      }, token);
+      if (ui.Interactive)
+      {
+        ui.Title("Serving blobs");
+        ui.Row("Data", root.Root);
+        foreach (var endpoint in server.LocalEndPoints)
+          ui.Row("Listening", DaemonConfig.Describe(endpoint));
+        ui.Note("Press Ctrl+C to stop.");
+      }
+      else
+        Console.WriteLine($"ztblobd listening on {string.Join(", ", server.LocalEndPoints)}");
+      var addresses = string.Join(", ", server.LocalEndPoints.Select(DaemonConfig.Describe));
+      Systemd.Notify($"READY=1\nSTATUS=Serving {addresses.Replace('\n', ' ').Replace('\r', ' ')}");
+      try { await Task.Delay(Timeout.InfiniteTimeSpan, token); }
+      finally
+      {
+        Systemd.Notify("STOPPING=1\nSTATUS=Draining");
+        Log.Info("Stopping listeners and closing storage.");
+      }
+    }
+    finally
+    {
+      Log.Terminal = null;
+      foreach (var socket in sockets)
+        socket.Dispose();
+    }
+  }
+
+  /// <summary>
+  /// Readies a Unix socket's path: its directory exists, and a socket file left by a server that is gone is
+  /// removed. A server that still answers there, or a file with content, is an error.
+  /// </summary>
+  static async Task ClaimSocketFileAsync(string path)
+  {
+    Directory.CreateDirectory(Path.GetDirectoryName(path));
+    if (!File.Exists(path))
+      return;
+    using var pinned = DataDirectory.Open(path, metadataOnly: true);
+    if ((DataDirectory.Status(pinned).Mode & 0xf000) != 0xc000)
+      throw new IOException($"Refusing to replace a non-socket at {path}.");
+    using (var probe = new Socket(AddressFamily.Unix, SocketType.Stream, ProtocolType.Unspecified))
+    {
+      try
+      {
+        await probe.ConnectAsync(new UnixDomainSocketEndPoint(path)).ConfigureAwait(false);
+        throw new IOException($"Another server listens on {path}.");
+      }
+      catch (SocketException e) when (e.SocketErrorCode == SocketError.ConnectionRefused && new FileInfo(path).Length == 0)
+      {
+        // Nothing listens: a socket file a server left behind (a socket has no length; a file with content is
+        // not one, and stays).
+      }
+      catch (SocketException e)
+      {
+        throw new IOException($"Cannot listen on {path}: {e.Message}", e);
+      }
+    }
+    using var current = DataDirectory.Open(path, metadataOnly: true);
+    if (DataDirectory.Status(pinned).Inode != DataDirectory.Status(current).Inode)
+      throw new IOException($"Socket changed at {path}.");
+    File.Delete(path);
   }
 }

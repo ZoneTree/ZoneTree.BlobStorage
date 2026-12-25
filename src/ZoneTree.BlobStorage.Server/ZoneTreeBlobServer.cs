@@ -10,15 +10,26 @@ using ZoneTree.Logging;
 
 namespace ZoneTree.BlobStorage.Server;
 
+/// <summary>Storage, account and listener settings for an embedded server.</summary>
 public sealed class ZoneTreeBlobServerOptions
 {
+  /// <summary>Directory reserved for the catalog, records, volumes and backups.</summary>
   public required string DataDirectory { get; init; }
+  /// <summary>Accounts accepted by the server, keyed by case-sensitive name.</summary>
   public required IReadOnlyList<ZoneTreeBlobUser> Users { get; init; }
+  /// <summary>TCP and Unix socket listeners. A TCP port of zero selects an available port.</summary>
   public IReadOnlyList<EndPoint> EndPoints { get; init; } = [new IPEndPoint(IPAddress.Loopback, 7800)];
+  /// <summary>Already listening sockets supplied by a service manager. Replaces EndPoints when nonempty. The server closes them on shutdown.</summary>
+  public IReadOnlyList<Socket> ListenSockets { get; init; } = [];
+  /// <summary>Certificate with a private key for all TCP listeners. Required outside loopback.</summary>
   public X509Certificate2 TlsCertificate { get; init; }
+  /// <summary>Limit on concurrent connections per listener.</summary>
   public int MaxConnections { get; init; } = 1024;
+  /// <summary>Limit on active writes in pieces and on temporary uploads for each connection.</summary>
   public int MaxUploadsPerConnection { get; init; } = 128;
+  /// <summary>Volume and maintenance settings.</summary>
   public BlobStorageOptions Storage { get; init; } = new();
+  /// <summary>Receives diagnostics from the server.</summary>
   public IZoneTreeLogger Logger { get; init; } = new ConsoleLogger();
 }
 
@@ -39,15 +50,18 @@ public sealed class ZoneTreeBlobServer : IAsyncDisposable
     maintenance = database.MaintainAsync(stopping.Token);
   }
 
+  /// <summary>Bound addresses, including the actual ports selected at startup.</summary>
   public IReadOnlyList<EndPoint> LocalEndPoints => listeners.Select(l => l.LocalEndPoint).ToArray();
   internal BlobDatabase Database => database;
+  /// <summary>Number of active authenticated connections.</summary>
   public int ConnectionCount => handler.Connections.Count;
 
+  /// <summary>Opens the storage directory exclusively, recovers pending changes and starts listening.</summary>
   public static async ValueTask<ZoneTreeBlobServer> StartAsync(ZoneTreeBlobServerOptions options, CancellationToken cancellationToken = default)
   {
     ArgumentNullException.ThrowIfNull(options);
     ArgumentException.ThrowIfNullOrWhiteSpace(options.DataDirectory);
-    if (options.EndPoints.Count == 0 || options.Users.Count == 0)
+    if ((options.EndPoints.Count == 0 && options.ListenSockets.Count == 0) || options.Users.Count == 0)
       throw new ArgumentException("At least one endpoint and user are required.", nameof(options));
     ArgumentOutOfRangeException.ThrowIfNegativeOrZero(options.MaxConnections);
     ArgumentOutOfRangeException.ThrowIfNegativeOrZero(options.MaxUploadsPerConnection);
@@ -58,8 +72,11 @@ public sealed class ZoneTreeBlobServer : IAsyncDisposable
     var server = new ZoneTreeBlobServer(options, users);
     try
     {
-      foreach (var endpoint in options.EndPoints)
+      var activated = options.ListenSockets.Count != 0;
+      var count = activated ? options.ListenSockets.Count : options.EndPoints.Count;
+      for (var index = 0; index < count; ++index)
       {
+        var endpoint = activated ? options.ListenSockets[index].LocalEndPoint : options.EndPoints[index];
         var local = endpoint is UnixDomainSocketEndPoint;
         if (!local && options.TlsCertificate == null && (endpoint is not IPEndPoint ip || !IPAddress.IsLoopback(ip.Address)))
           throw new ArgumentException("TCP endpoints outside loopback require TLS.");
@@ -80,7 +97,10 @@ public sealed class ZoneTreeBlobServer : IAsyncDisposable
         };
         var listener = new SocketListener(fabric);
         server.listeners.Add(listener);
-        await listener.StartAsync(endpoint, server.handler, cancellationToken).ConfigureAwait(false);
+        if (activated)
+          await listener.StartFromListenerAsync(options.ListenSockets[index], server.handler, cancellationToken).ConfigureAwait(false);
+        else
+          await listener.StartAsync(endpoint, server.handler, cancellationToken).ConfigureAwait(false);
       }
       return server;
     }
@@ -95,6 +115,7 @@ public sealed class ZoneTreeBlobServer : IAsyncDisposable
   public static Task RestoreAsync(string backup, string dataDirectory, CancellationToken cancellationToken = default)
       => BlobDatabase.RestoreAsync(backup, dataDirectory, cancellationToken);
 
+  /// <summary>Stops the listeners, drains sessions and releases the data directory.</summary>
   public async ValueTask DisposeAsync()
   {
     if (Interlocked.Exchange(ref disposed, 1) != 0)

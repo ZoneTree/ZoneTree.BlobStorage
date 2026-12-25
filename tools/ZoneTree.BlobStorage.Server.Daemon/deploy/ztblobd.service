@@ -1,3 +1,12 @@
+# ztblobd as a systemd service.
+#
+# Install the native executable as /usr/local/bin/ztblobd, then make the user and the data root once:
+#   useradd --system --home-dir /var/lib/ztblobd-manual --shell /usr/sbin/nologin ztblobd
+#   install -d -o ztblobd -g ztblobd -m 0750 /var/lib/ztblobd-manual
+#   sudo -u ztblobd /usr/local/bin/ztblobd init --data /var/lib/ztblobd-manual --admin admin
+# init writes /var/lib/ztblobd-manual/ztblobd.json, which run reads. Then either
+#   systemctl enable --now ztblobd.service    ztblobd listens itself, as ztblobd.json says
+#   systemctl enable --now ztblobd.socket     systemd listens (ztblobd.socket) and starts ztblobd at the first connection
 [Unit]
 Description=ZoneTree.BlobStorage server
 Documentation=https://github.com/ZoneTree/ZoneTree.BlobStorage
@@ -9,12 +18,13 @@ Type=notify
 NotifyAccess=main
 User=ztblobd
 Group=ztblobd
-ExecStart=/usr/local/bin/ztblobd run --data /var/lib/ztblobd
+ExecStart=/usr/local/bin/ztblobd run --data /var/lib/ztblobd-manual
+# SIGTERM stops accepting connections and drains handlers before closing storage.
 KillSignal=SIGTERM
 KillMode=mixed
 TimeoutStopSec=90
 Restart=on-failure
-StateDirectory=ztblobd
+StateDirectory=ztblobd-manual
 StateDirectoryMode=0750
 LimitNOFILE=65536
 

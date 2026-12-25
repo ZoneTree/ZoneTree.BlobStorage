@@ -4,8 +4,12 @@
     <IsPackable>false</IsPackable>
     <PublishAot>true</PublishAot>
   </PropertyGroup>
-  <ItemGroup>
+  <ItemGroup Condition="'$(TestPackages)' != 'true'">
     <ProjectReference Include="../../src/ZoneTree.BlobStorage.Server/ZoneTree.BlobStorage.Server.csproj" />
     <ProjectReference Include="../../src/ZoneTree.BlobStorage.Client/ZoneTree.BlobStorage.Client.csproj" />
+  </ItemGroup>
+  <ItemGroup Condition="'$(TestPackages)' == 'true'">
+    <PackageReference Include="ZoneTree.BlobStorage.Client" VersionOverride="[$(Version)]" />
+    <PackageReference Include="ZoneTree.BlobStorage.Server" VersionOverride="[$(Version)]" />
   </ItemGroup>
 </Project>

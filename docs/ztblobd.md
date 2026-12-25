@@ -1,0 +1,238 @@
+# Operating ztblobd on Linux
+
+[Overview](../README.md) · [Client guide](client.md) · [Storage and backups](storage.md) · [Publishing](releasing.md)
+
+## Install the command
+
+Use a standalone Linux archive from [Releases](https://github.com/ZoneTree/ZoneTree.BlobStorage/releases)
+or install the published native tool with the .NET 11 SDK.
+
+```sh
+dotnet tool install --global ZoneTree.BlobStorage.Server.Daemon --framework net11.0
+ztblobd --version
+ztblobd --help
+ztblobd help install
+ztblobd upgrade --help
+```
+
+The [source build instructions](../README.md#start-a-server) also work before the
+first release. The native executable runs without a shared .NET runtime.
+Use `--no-color` or set `NO_COLOR` for plain output. Usage errors generally
+return 2 and operational failures return 1. Status returns zero for a running
+instance.
+
+## Start in the foreground
+
+```sh
+ztblobd init --data ./data --admin admin
+ztblobd run --data ./data
+```
+
+The default is loopback TCP on port 7800. Starting a second process against
+the same storage directory fails. Press Ctrl+C or send SIGTERM to stop it.
+Use a different directory and port to run a second independent server.
+
+```sh
+ztblobd init --data ./media --port 7801 --unix media.sock
+ztblobd run --data ./media
+```
+
+The socket path above is relative to the data root. For a socket-only server,
+use `--listen unix:/absolute/path`. Repeated `--listen` flags accept IPv4,
+bracketed IPv6, `localhost`, `*` and Unix sockets. When you initialize with
+`--listen` and only TCP addresses, the daemon adds a local `ztblobd.sock`
+if the path fits. Run-time listener overrides replace the saved list.
+Port zero lets the kernel choose a port. Use a fixed port or local socket for
+a client such as the backup command that reads the configuration from disk.
+
+## Accounts
+
+`init` stores SCRAM-SHA-256 verifiers in `users.json`. Keep the data root
+and credentials private. To add an account or reset its password, stop the
+daemon and run the command as the owner of the data.
+
+```sh
+ztblobd user --data ./data --user reader
+ztblobd user --data ./data --user writer --create-containers
+ztblobd user --data ./data --user writer --create-containers=false
+```
+
+Every invocation sets a password. Omitting `--create-containers` preserves
+the existing grant. Container access is a separate
+[permission setting](client.md#permissions-and-quotas).
+
+Local commands accept `--admin-password-file`, then `ZTBLOBD_ADMIN_PASSWORD`,
+then one redirected input line or a hidden terminal prompt. The option also
+supplies the selected user's password for `user`. Protect password files with
+mode 0600. The installer uses a password file, the environment or an
+interactive prompt. It does not read a password from redirected stdin.
+
+## Install a system service
+
+The native installer creates a systemd unit, copies the executable, and
+initializes a new data root under the service account. Run a preview without
+root first. The interactive wizard shows the plan before applying it.
+
+```sh
+ztblobd install --name media --dry-run --non-interactive
+sudo "$(command -v ztblobd)" install --name media --listen 127.0.0.1:7801
+ztblobd instances
+ztblobd status --name media
+ztblobd logs --name media --follow
+```
+
+Omit `--name` for `default`. The installer suggests an available loopback
+port starting at 7800. It checks listeners and data paths against installed
+instances. Names are case-insensitive. Use letters, digits, underscores,
+hyphens and dots, starting with a letter or digit.
+
+| Setting | Default for the media instance |
+| --- | --- |
+| Unit | `ztblobd-media.service` in `/etc/systemd/system` |
+| Executable | `/usr/local/lib/ztblobd/media/ztblobd` |
+| Data | `/var/lib/ztblobd/media` |
+| Linux account | `ztblobd` |
+| Start now and on boot | Both enabled |
+
+Specify `--bin-dir`, `--data` and `--service-user` to change those defaults.
+Use an absolute, root-owned executable path outside the data directory.
+The installer refuses symlinked data paths and edited or unrecognized units.
+Use distinct service accounts for instances that need filesystem isolation.
+
+For unattended setup on a new root, supply an administrator password file.
+The following example leaves the service stopped and starts it only on demand.
+
+```sh
+sudo "$(command -v ztblobd)" install --name reports --non-interactive \
+  --admin admin --admin-password-file /run/secrets/ztblobd \
+  --listen 127.0.0.1:7802 --no-start --no-autostart
+sudo "$(command -v ztblobd)" start --name reports
+```
+
+### Reuse existing data
+
+Back up the data and stop the old process. Choose a service account with
+access to the storage tree. Pass `--data` and omit administrator, TLS and
+listener options. The installer keeps existing logins and configuration.
+
+- `--grant-data-access` permits a group change and group read, write and
+  traversal on the root directory. It leaves storage files unchanged.
+- `--take-system-ownership` permits transfer of `users.json`, `ztblobd.json`
+  and `.ztblobd.lock` to the service account with private permissions.
+- Use `--dry-run` to inspect proposed changes first. Existing blob files
+  must already be readable and writable by the selected account.
+
+### Control a named instance
+
+Run service changes with `sudo "$(command -v ztblobd)"` followed by the
+command and `--name media`. For read operations use `ztblobd` directly
+when your account can read the service metadata and journal.
+
+| Command | Effect |
+| --- | --- |
+| `instances` | List all managed instances, PIDs, startup modes, versions, endpoints and paths. |
+| `status` | Inspect the selected instance and compare its version to the tool. |
+| `logs`, `logs --follow` | Show the last 50 journal entries or follow new entries. |
+| `start`, `stop`, `restart` | Start, shut down, or reopen with current settings. |
+| `autostart on`, `autostart off` | Change boot behavior without interrupting the current process. |
+| `disable` | Stop a running service and block subsequent starts, retaining the boot preference. |
+| `enable` | Remove the block. Use `start` when you want the server running again. |
+| `upgrade` | Replace the installed executable with the invoking release. |
+| `uninstall` | Remove the service and its installed executable. Keep the account, configuration, blobs and backups. |
+
+`uninstall --purge` permanently erases the selected data root, including
+local backups. It requires a terminal and exact directory confirmation.
+The installer refuses mounted data and checks deletion permissions before stopping.
+
+### Upgrade
+
+First [back up](storage.md#online-backup) each instance and copy the backup
+off the server. Update the command or unpack the new archive to a separate path.
+Each system service keeps its own executable until you upgrade that instance.
+
+```sh
+dotnet tool update --global ZoneTree.BlobStorage.Server.Daemon --framework net11.0
+ztblobd --version
+ztblobd instances
+ztblobd upgrade --name media --dry-run
+sudo "$(command -v ztblobd)" upgrade --name media
+ztblobd status --name media
+```
+
+The upgrade stages the new executable in the installation directory. For an
+active server it stops the service, replaces the binary and waits for readiness.
+On startup failure it attempts to restore the previous executable and restart
+it. A stopped service stays stopped. Rollback covers the executable only.
+Keep a backup for data recovery. Use `--non-interactive` for unattended upgrades.
+
+### User services and socket activation
+
+For a per-user service, initialize a directory first, then use
+`ztblobd install --user-service --data ./data --name local`.
+Use `--user-service` on `start`, `stop`, `restart`, `status` and `uninstall`
+for that registration. This also selects user units created by earlier builds.
+These units reference the original executable path. Keep that path available
+or reinstall the user unit after changing it. System-wide upgrade, instance
+discovery and startup controls apply to managed system units.
+
+For socket activation, use the manual [service](../tools/ZoneTree.BlobStorage.Server.Daemon/deploy/ztblobd.service)
+and [socket](../tools/ZoneTree.BlobStorage.Server.Daemon/deploy/ztblobd.socket)
+templates. Follow the setup comments in the service file. When systemd passes
+listening descriptors, they replace the configured listeners. Authentication
+and TCP certificate requirements still apply. The daemon reports readiness
+and shutdown through the systemd notification socket.
+
+## Configuration
+
+`run --data ./data` reads `./data/ztblobd.json`. Use `--config` or
+`ZTBLOBD_CONFIG` for another file. The data root defaults to its directory
+unless supplied through `--data` or `ZTBLOBD_DATA_ROOT`. The command
+`run` is optional when invoking the daemon with these flags. Flags take
+precedence over environment variables and then JSON. Changes take effect
+on restart. The server rejects unknown JSON properties.
+New configurations reference the [editor schema](../schemas/ztblobd.schema.json).
+The daemon never fetches it. For offline editing, set `$schema` to the file
+from the standalone archive.
+
+```json
+{
+  "Listen": ["127.0.0.1:7800", "unix:ztblobd.sock"],
+  "MaxConnections": 1024,
+  "MaxUploadsPerConnection": 128,
+  "Storage": {
+    "VolumeSize": 1073741824,
+    "InlineSize": 4096,
+    "CompactionThreshold": 0.5,
+    "CompactionInterval": "00:01:00",
+    "DownloadLease": "00:01:00",
+    "StageLifetime": "1.00:00:00",
+    "StageSweepInterval": "01:00:00"
+  }
+}
+```
+
+`Listen` takes precedence over legacy `Address`, `Port` and `UnixSocket`.
+Relative certificate and socket paths resolve under the data root.
+For settings such as `--storage-volume-size`, uppercase the name, replace
+hyphens with underscores and prepend `ZTBLOBD_`. For example,
+`ZTBLOBD_STORAGE_VOLUME_SIZE=512MiB` sets the target size. A comma-separated
+`ZTBLOBD_LISTEN` sets multiple endpoints. Run `ztblobd run --help` for limits.
+
+### TLS
+
+TCP outside loopback requires TLS. For PEM files set `Certificate` and
+`PrivateKey` in the configuration, or pass `--tls-certificate` and
+`--tls-key`. Use absolute PEM paths during service installation and grant
+read access to the service account. For PKCS#12 use `TlsPfx` or
+`--tls-pfx` with `ZTBLOBD_TLS_PASSWORD` if needed. Keep passwords outside
+the configuration. Use the certificate's hostname in the client.
+
+### Troubleshooting
+
+- If the listener is busy, inspect `ztblobd instances` and `ss -ltn`.
+- For missing permissions, check the Linux account, every parent directory,
+  the private files and the journal. Run account changes as that service user.
+- When a service fails to start after configuration changes, check
+  `ztblobd logs --name media` and compare the file with the example above.
+- When an installation shows an older version, run the updated tool's
+  `upgrade` for that name. Changing the global tool leaves system units pinned.
