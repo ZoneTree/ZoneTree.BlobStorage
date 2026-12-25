@@ -29,7 +29,7 @@ internal static partial class Cli
       foreach (var option in EngineSettings(new()))
         yield return ("storage-" + option.Flag, false, false);
       yield return ("tls-pfx", false, false);
-      foreach (var flag in new[] { "port", "unix", "tls-certificate", "tls-key", "max-connections", "max-uploads-per-connection" })
+      foreach (var flag in new[] { "port", "unix", "tls-certificate", "tls-key", "max-connections", "max-concurrent-handlers", "max-uploads-per-connection" })
         yield return (flag, false, false);
     }
     if (command == "user")
@@ -222,9 +222,11 @@ internal static partial class Cli
     {
       Storage = StorageSettings(config.Storage, Setting),
       MaxConnections = Integer("max-connections", config.MaxConnections),
+      MaxConcurrentHandlers = Integer("max-concurrent-handlers", config.MaxConcurrentHandlers),
       MaxUploadsPerConnection = Integer("max-uploads-per-connection", config.MaxUploadsPerConnection)
     };
     ArgumentOutOfRangeException.ThrowIfNegativeOrZero(config.MaxConnections);
+    ZoneTreeBlobServer.ValidateHandlerCount(config.MaxConcurrentHandlers);
     ArgumentOutOfRangeException.ThrowIfNegativeOrZero(config.MaxUploadsPerConnection);
     return config;
   }
@@ -255,6 +257,7 @@ internal static partial class Cli
         ListenSockets = sockets,
         TlsCertificate = certificate,
         MaxConnections = config.MaxConnections,
+        MaxConcurrentHandlers = config.MaxConcurrentHandlers,
         MaxUploadsPerConnection = config.MaxUploadsPerConnection,
         Storage = config.Storage
       }, token);

@@ -19,9 +19,9 @@ internal sealed class WireCodec : ISocketMessageCodec
 
   public void Serialize<T>(T value, IBufferWriter<byte> output)
   {
-    if (value is not IWireMessage)
+    if (value is not IWireMessage message)
       throw new NotSupportedException($"{typeof(T)} is not a blob message.");
-    ((IWireMessage)value).Write(new FormatWriter(output));
+    WireOutput.WriteRequest(message, output);
   }
 
   public T Deserialize<T>(ReadOnlySequence<byte> payload)

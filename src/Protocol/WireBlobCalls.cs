@@ -194,7 +194,7 @@ internal static class WireBlobCalls
 
   /// <summary>Renews a download's lease on the versions and volumes it reads.</summary>
   internal static readonly WireCall<(Guid Lease, IReadOnlyList<Guid> Versions, IReadOnlyList<long> Volumes), ValueTuple> LeaseDownload = new(
-      Service, WireBlobs.LeaseDownload,
+      WireBlobs.ControlService, WireBlobs.LeaseDownload,
       new WireFields<(Guid Lease, IReadOnlyList<Guid> Versions, IReadOnlyList<long> Volumes)>(static (writer, lease) =>
       {
         writer.WriteGuid(lease.Lease);
@@ -207,7 +207,7 @@ internal static class WireBlobCalls
         return (lease, versions, reader.ReadLongs());
       }), Fields.None);
 
-  internal static readonly WireCall<Guid, ValueTuple> ReleaseDownload = new(Service, WireBlobs.ReleaseDownload, Fields.Guid, Fields.None);
+  internal static readonly WireCall<Guid, ValueTuple> ReleaseDownload = new(WireBlobs.ControlService, WireBlobs.ReleaseDownload, Fields.Guid, Fields.None);
 
   internal static readonly WireCall<(BlobUploadOptions Options, string Checksum, ReadOnlyMemory<byte> Content), BlobStage> Stage = new(Service,
       WireBlobs.Stage,

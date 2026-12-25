@@ -5,12 +5,12 @@ namespace ZoneTree.BlobStorage.Server;
 
 internal enum BlobTarget { None, Named, Store, Write }
 
-internal sealed record BlobRequest(BlobSession Session, string Name, BlobContainerStore Store, (long Id, BlobPieceWriter Writer) Write);
+internal readonly record struct BlobRequest(BlobSession Session, string Name, BlobContainerStore Store, (long Id, BlobPieceWriter Writer) Write);
 
 internal sealed class BlobService
 {
   readonly BlobDatabase database;
-  readonly Dictionary<string, Func<BlobSession, ReadOnlyMemory<byte>, CancellationToken, Task<SocketResponse>>> operations = new();
+  readonly Dictionary<(string Service, string Name), Func<BlobSession, SocketRequest, CancellationToken, ValueTask<SocketResponse>>> operations = new();
 
   internal BlobService(BlobDatabase database, BlobUsers users)
   {
@@ -162,10 +162,10 @@ internal sealed class BlobService
 
   }
 
-  internal Task<SocketResponse> InvokeAsync(BlobSession session, SocketRequest request, CancellationToken token)
-      => request.Service == WireBlobs.Service && operations.TryGetValue(request.Operation, out var operation)
-          ? operation(session, request.Payload, token)
-          : Task.FromResult(SocketResponse.Failed(SocketProtocolError.UnsupportedOperation, "Unknown blob request."));
+  internal ValueTask<SocketResponse> InvokeAsync(BlobSession session, SocketRequest request, CancellationToken token)
+      => operations.TryGetValue((request.Service, request.Operation), out var operation)
+          ? operation(session, request, token)
+          : ValueTask.FromResult(SocketResponse.Failed(SocketProtocolError.UnsupportedOperation, "Unknown blob request."));
 
   internal SocketStreamResponse ReadExtent(BlobSession session, SocketStreamRequest request)
   {
@@ -181,10 +181,13 @@ internal sealed class BlobService
   }
 
   void Serve<T, R>(WireCall<T, R> call, BlobTarget target, BlobPermissions? required, Func<BlobRequest, T, CancellationToken, Task<R>> handler)
+      => Register(call, target, required, (request, fields, token) => new ValueTask<R>(handler(request, fields, token)));
+
+  void Register<T, R>(WireCall<T, R> call, BlobTarget target, BlobPermissions? required, Func<BlobRequest, T, CancellationToken, ValueTask<R>> handler)
   {
-    operations.Add(call.Name, async (session, payload, token) =>
+    operations.Add((call.Service, call.Name), async (session, request, token) =>
     {
-      var reader = new FormatReader(payload);
+      var reader = new FormatReader(request.Payload);
       var name = target == BlobTarget.Named ? reader.ReadString() : null;
       var id = target is BlobTarget.Store or BlobTarget.Write ? reader.ReadLong() : 0;
       var writer = target == BlobTarget.Write ? session.Writer(id) : null;
@@ -199,15 +202,15 @@ internal sealed class BlobService
       var fields = call.Request.Read(ref reader);
       reader.EnsureEnd();
       var reply = await handler(new BlobRequest(session, name, store, (id, writer)), fields, token).ConfigureAwait(false);
-      return SocketResponse.Success(WireCodec.Shared, new WireMessage<R>(reply, call.Reply.Write));
+      return WireOutput.Reply(request, call.Reply, reply);
     });
   }
 
   void ServeNow<T, R>(WireCall<T, R> call, BlobTarget target, BlobPermissions? required, Func<BlobRequest, T, R> handler)
-      => Serve(call, target, required, (request, fields, _) => Task.FromResult(handler(request, fields)));
+      => Register(call, target, required, (request, fields, _) => ValueTask.FromResult(handler(request, fields)));
 
   void ServeStep<T>(WireCall<T, ValueTuple> call, BlobTarget target, BlobPermissions? required, Func<BlobRequest, T, CancellationToken, Task> handler)
-      => Serve(call, target, required, async (request, fields, token) =>
+      => Register(call, target, required, async (request, fields, token) =>
       {
         await handler(request, fields, token).ConfigureAwait(false);
         return default;

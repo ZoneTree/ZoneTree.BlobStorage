@@ -28,6 +28,17 @@ that connection. After a disconnect, reconnect and reopen the container.
 `GetOrCreateContainerAsync` applies options only when creating it. Use
 `SetContainerVersioningAsync` to change an existing container.
 
+The server defaults to [256 general handlers per connection](ztblobd.md#connection-limits).
+Both ends reserve transport capacity for lease renewals, lease releases,
+metadata status and the operations that let an active append finish.
+The client has no fixed request deadline. Pass a cancellation token to set one.
+
+Requests and replies allow 128 MiB each, with 4 KiB reserved for headers.
+If a listing with long names or content types exceeds the payload limit,
+retry with a smaller page. Large blobs use pieces of up to 4 MiB and
+streamed extents. The server allows 30 seconds between chunks of an active
+extent stream. A download can run longer while chunks keep arriving.
+
 For Unix sockets, set `UnixSocket` to the absolute path. Remote TCP connections
 use TLS and validate the certificate against `Host`. Set `UseTls = true` for
 a TLS listener on loopback. Authentication still requires a user and password.

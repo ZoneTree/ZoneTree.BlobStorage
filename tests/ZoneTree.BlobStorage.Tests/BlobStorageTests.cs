@@ -757,6 +757,26 @@ public sealed class BlobStorageTests
     Assert.That(pending.IsFaulted || pending.IsCanceled, Is.True);
   }
 
+  [Test]
+  public async Task AppendInPiecesCanFinishWhileTheOnlyGeneralHandlerWaitsForItsTurn()
+  {
+    await using var host = await TestServer.StartAsync(DataDirectory, maxHandlers: 1);
+    var files = await host.Storage.CreateContainerAsync("files");
+    var timeout = TimeSpan.FromSeconds(10);
+    using var gated = new GatedStream(new byte[WireBlobs.MaximumPieceBytes + 1], WireBlobs.MaximumPieceBytes);
+    using var deadline = new CancellationTokenSource(timeout);
+    var first = files.AppendAsync("log", gated, cancellationToken: deadline.Token);
+    await gated.Reached.WaitAsync(timeout);
+    // The first writer owns the append turn. Its final piece and commit must
+    // bypass the second writer waiting in the general handler.
+    var second = files.AppendAsync("log", new byte[] { 42 }, cancellationToken: deadline.Token);
+    await host.Storage.Maintenance.GetStatusAsync(deadline.Token);
+    gated.Release();
+    var sizes = await Task.WhenAll(first, second).WaitAsync(timeout);
+    Assert.That(sizes[0].Size, Is.EqualTo(WireBlobs.MaximumPieceBytes + 1));
+    Assert.That(sizes[1].Size, Is.EqualTo(sizes[0].Size + 1));
+  }
+
   /// <summary>A stream that reads its bytes up to a position, then waits there until it is released.</summary>
   sealed class GatedStream(byte[] content, int gateAt) : Stream
   {

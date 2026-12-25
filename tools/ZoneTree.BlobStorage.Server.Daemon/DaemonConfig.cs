@@ -29,6 +29,7 @@ internal sealed record DaemonConfig
   public string Certificate { get; init; }
   public string PrivateKey { get; init; }
   public int MaxConnections { get; init; } = 1024;
+  public int MaxConcurrentHandlers { get; init; } = ZoneTreeBlobServerOptions.DefaultMaxConcurrentHandlers;
   public int MaxUploadsPerConnection { get; init; } = 128;
   public BlobStorageOptions Storage { get; init; } = new();
 

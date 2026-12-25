@@ -25,6 +25,10 @@
       "description": "Maximum simultaneous client connections.",
       "type": "integer", "minimum": 1, "maximum": 2147483647, "default": 1024
     },
+    "MaxConcurrentHandlers": {
+      "description": "General request handlers per connection, in addition to the reserved upload and control handlers.",
+      "type": "integer", "minimum": 1, "maximum": 1024, "default": 256
+    },
     "MaxUploadsPerConnection": {
       "description": "Maximum concurrent uploads on one connection.",
       "type": "integer", "minimum": 1, "maximum": 2147483647, "default": 128

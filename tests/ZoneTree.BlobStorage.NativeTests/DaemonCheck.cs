@@ -13,7 +13,7 @@ internal sealed class DaemonCheck(string executable)
     var data = Path.Combine(directory, "data");
     var restored = Path.Combine(directory, "restored");
     await CommandAsync(true, "init", "--data", data, "--port", "0", "--unix", "s",
-        "--storage-synchronous", "full",
+        "--max-concurrent-handlers", "1", "--storage-synchronous", "full",
         "--storage-disk-segment-options-default-sparse-array-step-size", "128",
         "--storage-maintainer-options-periodic-compaction-interval", "00:30:00",
         "--storage-write-ahead-log-options-maximum-chunk-size", "32MiB");

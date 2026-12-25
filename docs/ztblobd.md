@@ -242,6 +242,7 @@ from the standalone archive.
 {
   "Listen": ["127.0.0.1:7800", "unix:ztblobd.sock"],
   "MaxConnections": 1024,
+  "MaxConcurrentHandlers": 256,
   "MaxUploadsPerConnection": 128,
   "Storage": {
     "Synchronous": "normal",
@@ -262,6 +263,25 @@ For settings such as `--storage-volume-size`, uppercase the name, replace
 hyphens with underscores and prepend `ZTBLOBD_`. For example,
 `ZTBLOBD_STORAGE_VOLUME_SIZE=512MiB` sets the target size. A comma-separated
 `ZTBLOBD_LISTEN` sets multiple endpoints. Run `ztblobd run --help` for limits.
+
+### Connection limits
+
+`MaxConnections` limits each listener to 1,024 connections by default.
+`MaxConcurrentHandlers` controls how many general requests one connection
+can run at once. Set it from 1 to 1,024 with `--max-concurrent-handlers`
+or `ZTBLOBD_MAX_CONCURRENT_HANDLERS`. The default is 256. The embedded host
+uses the same setting on `ZoneTreeBlobServerOptions`.
+
+Each connection has four additional handler pools with up to 16 concurrent
+requests each. Three handle writing a piece, committing an append and
+aborting a piece writer. The fourth handles download lease renewal, lease
+release and metadata status. This lets a client keep a download alive or
+finish an append while general requests are waiting. WAL sync, backups and
+compaction use general handlers.
+
+`MaxUploadsPerConnection` separately limits active piece writers and temporary
+uploads to 128 each by default. These limits do not allocate a thread per
+handler or reserve the memory for every possible upload.
 
 ### ZoneTree settings
 

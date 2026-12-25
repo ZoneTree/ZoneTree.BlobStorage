@@ -366,6 +366,7 @@ sealed partial class CliTerminal
       Item("--port <port>", "Loopback port [7800]. Use zero for an available port.", 27);
       Item("--unix <path>", "Additional socket path relative to the data root.", 27);
       Item("--max-connections <n>", "Connections per listener [1024]", 27);
+      Item("--max-concurrent-handlers <n>", "General handlers per connection, 1 to 1024 [256]", 27);
       Item("--max-uploads-per-connection <n>", "Concurrent uploads per connection [128]", 27);
     }
     Item("--listen <endpoint>", install

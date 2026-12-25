@@ -45,6 +45,9 @@ Each column shows the **direct entry point**. A dash means that interface has no
 | Login | `UserName`, `Password`, `ConnectTimeout` | SCRAM-SHA-256 with a server signature, salted verifiers and per-name backoff after failures. The default client handshake timeout is 15 seconds. |
 | Concurrent operations | `ZoneTreeBlobClient`, `CancellationToken` | Share one authenticated client across concurrent calls. Dispose clients and download streams when finished. |
 | Capacity | `MaxConnections`, `MaxUploadsPerConnection` | Defaults to 1,024 connections per listener and a limit of 128 per connection for active piece writers and temporary uploads. |
+| [Request concurrency](ztblobd.md#connection-limits) | `MaxConcurrentHandlers` | 256 general handlers per connection by default, configurable from 1 to 1,024. Dedicated handlers keep lease, status and upload operations moving. |
+| Small requests | PureGate.Socket scoped requests | Selected operations can reuse a request and up to 4 KiB of input per connection. Concurrent requests proceed independently. |
+| Message limits | Client and server | 128 MiB per message including 4 KiB of reserved header space. Large blob contents use pieces and extent streams. |
 | Shutdown | Ctrl+C, SIGTERM, `DisposeAsync` | Stop listeners, drain sessions and release storage. |
 
 ## Containers and access

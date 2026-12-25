@@ -60,6 +60,8 @@ public sealed partial class ZoneTreeBlobClient
       NodeId = options.UserName,
       Codec = WireCodec.Shared,
       OptimizeLocalRequests = true,
+      MaxDecompressedPayloadSizeBytes = WireBlobs.MaxMessageBytes,
+      HandlerLanes = WireBlobs.HandlerLanes,
       RequestTimeout = Timeout.InfiniteTimeSpan,
       HandshakeTimeout = options.ConnectTimeout,
       Authenticator = new ScramClientAuthenticator(options.UserName, options.Password),

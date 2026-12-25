@@ -2,7 +2,7 @@ namespace ZoneTree.BlobStorage.Protocol;
 
 internal static class WireMaintenance
 {
-  internal static readonly WireCall<ValueTuple, BlobMaintenanceStatus> Status = new(WireBlobs.Service, "maintenance.status",
+  internal static readonly WireCall<ValueTuple, BlobMaintenanceStatus> Status = new(WireBlobs.ControlService, "maintenance.status",
       Fields.None, new(static (writer, status) =>
       {
         writer.WriteBool(status.IsMerging);

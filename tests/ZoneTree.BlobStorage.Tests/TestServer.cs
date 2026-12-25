@@ -11,7 +11,8 @@ internal sealed class TestServer(ZoneTreeBlobServerOptions options, string user)
   internal BlobDatabase Database => Server.Database;
   internal ZoneTreeBlobClient Storage { get; private set; }
 
-  internal static async Task<TestServer> StartAsync(string path, BlobStorageOptions settings = null, int maxUploads = 128, string user = "ops")
+  internal static async Task<TestServer> StartAsync(string path, BlobStorageOptions settings = null, int maxUploads = 128, string user = "ops",
+      int maxHandlers = ZoneTreeBlobServerOptions.DefaultMaxConcurrentHandlers)
   {
     var host = new TestServer(new ZoneTreeBlobServerOptions
     {
@@ -19,6 +20,7 @@ internal sealed class TestServer(ZoneTreeBlobServerOptions options, string user)
       EndPoints = [new IPEndPoint(IPAddress.Loopback, 0)],
       Storage = settings ?? new BlobStorageOptions { CompactionInterval = TimeSpan.FromHours(1), DownloadLease = TestLease },
       MaxUploadsPerConnection = maxUploads,
+      MaxConcurrentHandlers = maxHandlers,
       Users = new[] { "alice", "bob", "carol", "ops" }.Select(name =>
           ZoneTreeBlobUser.Create(name, name + "-secret-0123456789", isAdmin: name == "ops", canCreate: true)).ToArray()
     }, user);

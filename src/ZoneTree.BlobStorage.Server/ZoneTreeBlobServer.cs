@@ -30,6 +30,9 @@ public sealed class ZoneTreeBlobServerOptions
   public X509Certificate2 TlsCertificate { get; init; }
   /// <summary>Limit on concurrent connections per listener.</summary>
   public int MaxConnections { get; init; } = 1024;
+  internal const int DefaultMaxConcurrentHandlers = 256;
+  /// <summary>General request handlers per connection, from 1 to 1024. Defaults to 256.</summary>
+  public int MaxConcurrentHandlers { get; init; } = DefaultMaxConcurrentHandlers;
   /// <summary>Limit on active writes in pieces and on temporary uploads for each connection.</summary>
   public int MaxUploadsPerConnection { get; init; } = 128;
   /// <summary>Volume and maintenance settings.</summary>
@@ -41,6 +44,12 @@ public sealed class ZoneTreeBlobServerOptions
 /// <summary>Hosts a single writable data directory over TCP and Unix sockets.</summary>
 public sealed partial class ZoneTreeBlobServer : IAsyncDisposable
 {
+  internal static void ValidateHandlerCount(int count)
+  {
+    ArgumentOutOfRangeException.ThrowIfNegativeOrZero(count, nameof(ZoneTreeBlobServerOptions.MaxConcurrentHandlers));
+    ArgumentOutOfRangeException.ThrowIfGreaterThan(count, 1024, nameof(ZoneTreeBlobServerOptions.MaxConcurrentHandlers));
+  }
+
   readonly BlobDatabase database;
   readonly List<SocketListener> listeners = [];
   readonly CancellationTokenSource stopping = new();
@@ -115,6 +124,7 @@ public sealed partial class ZoneTreeBlobServer : IAsyncDisposable
     if (options.Users is { Count: 0 })
       throw new ArgumentException("Supply at least one user or omit Users to use persisted accounts.", nameof(options));
     ArgumentOutOfRangeException.ThrowIfNegativeOrZero(options.MaxConnections);
+    ValidateHandlerCount(options.MaxConcurrentHandlers);
     ArgumentOutOfRangeException.ThrowIfNegativeOrZero(options.MaxUploadsPerConnection);
     if (options.TlsCertificate is { HasPrivateKey: false })
       throw new ArgumentException("The TLS certificate requires a private key.");
@@ -140,11 +150,10 @@ public sealed partial class ZoneTreeBlobServer : IAsyncDisposable
           Codec = WireCodec.Shared,
           OptimizeLocalRequests = true,
           MaxConnections = options.MaxConnections,
+          MaxConcurrentHandlers = options.MaxConcurrentHandlers,
+          MaxDecompressedPayloadSizeBytes = WireBlobs.MaxMessageBytes,
+          HandlerLanes = WireBlobs.HandlerLanes,
           Authenticator = auth,
-          // A pending append can be waiting for a turn held by an upload on this connection.
-          HandlerLanes = [new SocketHandlerLane(WireBlobs.Service, WireBlobs.AppendPiece, 16),
-              new SocketHandlerLane(WireBlobs.Service, WireBlobs.CommitAppend, 16),
-              new SocketHandlerLane(WireBlobs.Service, WireBlobs.AbortPieces, 16)],
           StreamFilter = local || options.TlsCertificate == null ? NoSocketStreamFilter.Shared :
               new TlsSocketStreamFilter(_ => throw new NotSupportedException(),
                   _ => new SslServerAuthenticationOptions { ServerCertificate = options.TlsCertificate })
@@ -199,6 +208,24 @@ public sealed partial class ZoneTreeBlobServer : IAsyncDisposable
 
 internal sealed class BlobHandler(BlobDatabase database, BlobUsers users, int maxUploads) : ISocketPeerHandler
 {
+  // Only opt in operations that finish with their request bytes and cancellation
+  // registrations before returning. Put copies inline bytes or awaits volume I/O.
+  // PureGate falls back to ordinary handling for overlap and requests over 4 KiB.
+  public IReadOnlyList<(string Service, string Operation)> ScopedRequests { get; } =
+  [
+    (WireBlobs.Service, WireBlobs.Head),
+    (WireBlobs.Service, WireBlobs.Put),
+    (WireBlobs.Service, WireBlobs.Download),
+    (WireBlobs.Service, WireBlobs.GetContainer),
+    (WireBlobs.Service, WireBlobs.GetOrCreateContainer),
+    (WireBlobs.Service, WireBlobs.ContainerProperties),
+    (WireBlobs.Service, WireBlobs.Delete),
+    (WireBlobs.Service, WireBlobs.Rename),
+    (WireBlobs.ControlService, WireBlobs.LeaseDownload),
+    (WireBlobs.ControlService, WireBlobs.ReleaseDownload),
+    (WireBlobCalls.SyncWal.Service, WireBlobCalls.SyncWal.Name)
+  ];
+
   readonly BlobService service = new(database, users);
   internal ConcurrentDictionary<SocketPeer, BlobSession> Connections => users.Connections;
   readonly ConcurrentDictionary<SocketPeer, TaskCompletionSource> closing = new();

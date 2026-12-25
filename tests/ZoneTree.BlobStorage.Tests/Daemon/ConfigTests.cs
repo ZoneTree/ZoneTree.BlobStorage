@@ -23,6 +23,7 @@ public sealed class ConfigTests
     {
       "ZTBLOBD_DATA_ROOT" => root.Root,
       "ZTBLOBD_ADMIN_PASSWORD" => "example",
+      "ZTBLOBD_MAX_CONCURRENT_HANDLERS" => "128",
       "ZTBLOBD_STORAGE_SYNCHRONOUS" => "normal",
       "ZTBLOBD_STORAGE_INLINE_SIZE" => "1KiB",
       "ZTBLOBD_STORAGE_DISK_SEGMENT_OPTIONS_MODE" => "SingleDiskSegment",
@@ -31,11 +32,12 @@ public sealed class ConfigTests
       "ZTBLOBD_LISTEN" => "127.0.0.1:2345",
       _ => null
     };
-    var result = await Cli.RunAsync(["init", "--storage-synchronous", "full", "--storage-inline-size", "2KiB",
+    var result = await Cli.RunAsync(["init", "--max-concurrent-handlers", "32", "--storage-synchronous", "full", "--storage-inline-size", "2KiB",
         "--storage-maintainer-options-merge-threshold", "150", "--listen", "localhost:7801",
         "--listen", "[::1]:7802"], EnvironmentValue, default);
     Assert.That(result, Is.Zero);
     var config = root.ReadConfig();
+    Assert.That(config.MaxConcurrentHandlers, Is.EqualTo(32));
     Assert.That(config.Schema, Is.EqualTo(DaemonConfig.SchemaUrl));
     Assert.That(config.Storage.MaintainerOptions.MergeThreshold, Is.EqualTo(150));
     Assert.That(config.Storage.DiskSegmentOptions.Mode, Is.EqualTo(Options.DiskSegmentMode.SingleDiskSegment));
@@ -107,6 +109,22 @@ public sealed class ConfigTests
     Assert.Throws<JsonException>(() => root.ReadConfig());
   }
 
+  [Test]
+  public async Task HandlerLimitDefaultsToSqlConcurrencyAndAcceptsEnvironmentOverrides()
+  {
+    var root = new DataRoot(directory.FullName);
+    Assert.That(new DaemonConfig().MaxConcurrentHandlers, Is.EqualTo(256));
+    Assert.That(await Cli.RunAsync(["init", "--data", root.Root], name => name switch
+    {
+      "ZTBLOBD_ADMIN_PASSWORD" => "example",
+      "ZTBLOBD_MAX_CONCURRENT_HANDLERS" => "1024",
+      _ => null
+    }, default), Is.Zero);
+    Assert.That(root.ReadConfig().MaxConcurrentHandlers, Is.EqualTo(1024));
+  }
+
+  [TestCase("--max-concurrent-handlers", "0")]
+  [TestCase("--max-concurrent-handlers", "1025")]
   [TestCase("--storage-mutable-segment-max-item-count", "999")]
   [TestCase("--storage-disk-segment-max-item-count", "9999")]
   [TestCase("--storage-disk-segment-options-key-cache-size", "-1")]
