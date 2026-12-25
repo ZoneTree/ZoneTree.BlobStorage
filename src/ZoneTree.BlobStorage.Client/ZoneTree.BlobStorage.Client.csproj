@@ -1,0 +1,11 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <Description>Client for ZoneTree blob storage.</Description>
+  </PropertyGroup>
+  <ItemGroup>
+    <ProjectReference Include="../ZoneTree.BlobStorage/ZoneTree.BlobStorage.csproj" />
+    <PackageReference Include="PureGate.Socket" />
+    <PackageReference Include="System.IO.Hashing" />
+    <Compile Include="../Protocol/**/*.cs" Link="Protocol/%(RecursiveDir)%(Filename)%(Extension)" />
+  </ItemGroup>
+</Project>

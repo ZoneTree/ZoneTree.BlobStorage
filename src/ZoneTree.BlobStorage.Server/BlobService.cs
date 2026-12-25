@@ -1,0 +1,251 @@
+using PureGate.Socket.Protocol;
+using static ZoneTree.BlobStorage.Protocol.WireBlobCalls;
+
+namespace ZoneTree.BlobStorage.Server;
+
+internal enum BlobTarget { None, Named, Store, Write }
+
+internal sealed record BlobRequest(BlobSession Session, string Name, BlobContainerStore Store, (long Id, BlobPieceWriter Writer) Write);
+
+internal sealed class BlobService
+{
+  readonly BlobDatabase database;
+  readonly Dictionary<string, Func<BlobSession, ReadOnlyMemory<byte>, CancellationToken, Task<SocketResponse>>> operations = new();
+
+  internal BlobService(BlobDatabase database)
+  {
+    this.database = database;
+    ServeNow(CreateContainer, BlobTarget.None, null, (request, creation) =>
+    {
+      var item = database.Create(request.Session, creation.Name, false, creation.ExcludedFromBackups,
+          new(creation.Versioning, creation.Quota), creation.Permissions);
+      return (item.Id, item.Name);
+    });
+    ServeNow(GetOrCreateContainer, BlobTarget.None, null, (request, creation) =>
+    {
+      var item = database.Create(request.Session, creation.Name, true, creation.ExcludedFromBackups,
+          new(creation.Versioning, creation.Quota), creation.Permissions);
+      return (item.Id, item.Name);
+    });
+    ServeStep(WireBlobCalls.Backup, BlobTarget.None, null, (request, name, token) => request.Session.Admin
+        ? database.BackupAsync(name, token) : throw new UnauthorizedAccessException("Backup requires administrator access."));
+    ServeNow(GetContainer, BlobTarget.Named, BlobPermissions.None, (request, _) => (request.Store.Id, request.Store.Name));
+    ServeNow(ContainerProperties, BlobTarget.Named, BlobPermissions.None, (request, _) => database.Get(request.Store.Id).Properties);
+    ServeNow(ListContainers, BlobTarget.None, null, (request, _) => database.List(request.Session));
+    ServeNow(DeleteContainer, BlobTarget.Named, null, (request, _) => database.Delete(request.Session, request.Name));
+    ServeNow(ServerStatistics, BlobTarget.None, null, (request, _) => request.Session.Admin ? database.Statistics() :
+        throw new UnauthorizedAccessException("Server statistics require administrator access."));
+    ServeNow(GetPermissions, BlobTarget.Store, BlobPermissions.Administer, (request, _) => database.Get(request.Store.Id).Permissions);
+    ServeStepNow(SetPermissions, BlobTarget.Store, BlobPermissions.Administer, (request, permissions) =>
+        database.Update(request.Store.Id, item => item with { Permissions = permissions }));
+    ServeStep(SetVersioning, BlobTarget.Store, BlobPermissions.Administer,
+        (request, enabled, token) => request.Store.Versions.SetVersioningAsync(enabled, token));
+    ServeStep(SetQuota, BlobTarget.Store, BlobPermissions.Administer, (request, quota, token) => request.Store.Quotas.SetAsync(quota, token));
+    ServeNow(ContainerStatistics, BlobTarget.Store, BlobPermissions.Read, (request, _) => request.Store.Statistics());
+
+    // Blobs.
+    Serve(Put, BlobTarget.Store, BlobPermissions.Write,
+        (request, put, token) => request.Store.Writes.PutAsync(put.Name, put.Options, put.Checksum, put.Content, token));
+    ServeNow(Head, BlobTarget.Store, BlobPermissions.Read, (request, name) => request.Store.Writes.Head(BlobKeys.OfBlob(name)));
+    Serve(Delete, BlobTarget.Store, BlobPermissions.Write,
+        (request, delete, token) => request.Store.Writes.DeleteAsync(delete.Name, delete.Conditions, token));
+    ServeNow(List, BlobTarget.Store, BlobPermissions.Read,
+        (request, list) => request.Store.Writes.List(list.Prefix, list.Delimiter, list.PageSize, list.Token));
+    // The copy's source is a second container, which the copy checks as it finds it.
+    Serve(Copy, BlobTarget.Store, BlobPermissions.Write, (request, copy, token) => request.Store.Copies.CopyAsync(request.Session,
+        copy.SourceContainer, copy.SourceName, copy.SourceVersionTag, copy.SourceConditions, copy.Name,
+        new BlobUploadOptions { ContentType = copy.ContentType, Metadata = copy.Metadata, Conditions = copy.Conditions }, token));
+    Serve(Rename, BlobTarget.Store, BlobPermissions.Write, (request, rename, token) =>
+        request.Store.Moves.RenameAsync(rename.Name, rename.NewName, rename.Conditions, rename.DestinationConditions, token));
+    Serve(Append, BlobTarget.Store, BlobPermissions.Write, (request, append, token) =>
+        request.Store.Appends.AppendAsync(append.Name, append.Options, append.ExpectedSize, append.Checksum, append.Content, token));
+    Serve(BeginAppend, BlobTarget.Store, BlobPermissions.Write, async (request, append, token) => request.Session.Add(
+        await request.Store.Appends.BeginAsync(append.Name, append.Options, append.ExpectedSize, size: 0, token).ConfigureAwait(false)));
+
+    // Downloads.
+    ServeNow(Download, BlobTarget.Store, BlobPermissions.Read, (request, download) => request.Store.Downloads.DownloadVersion(download.Name,
+        download.VersionTag, download.Offset, download.Length, download.Conditions, download.Lease));
+    ServeNow(DownloadPart, BlobTarget.Store, BlobPermissions.Read, (request, part) =>
+    {
+      var (extents, volumes) = request.Store.Downloads.DownloadPart(part.Lease, part.WriteId, part.Number);
+      return (extents, volumes);
+    });
+    ServeStepNow(LeaseDownload, BlobTarget.Store, BlobPermissions.Read,
+        (request, lease) => request.Store.Downloads.TakeLease(lease.Lease, lease.Versions, lease.Volumes));
+    ServeStepNow(ReleaseDownload, BlobTarget.Store, BlobPermissions.Read, (request, lease) => request.Store.Downloads.ReleaseLease(lease));
+
+    // Staged blobs.
+    Serve(Stage, BlobTarget.Store, BlobPermissions.Write,
+        (request, stage, token) => request.Store.Stages.StageAsync(stage.Options, stage.Checksum, stage.Content, token));
+    ServeNow(HeadStage, BlobTarget.Store, BlobPermissions.Read, (request, id) => request.Store.Writes.Head(BlobKeys.OfStage(id)));
+    ServeNow(DownloadStage, BlobTarget.Store, BlobPermissions.Read, (request, download) => request.Store.Downloads.Download(
+        BlobKeys.OfStage(download.Id), download.Offset, download.Length, download.Conditions, download.Lease));
+    // Versions.
+    ServeNow(HeadVersion, BlobTarget.Store, BlobPermissions.Read, (request, version) => request.Store.Versions.Head(version.Name, version.VersionTag));
+    ServeNow(ListVersions, BlobTarget.Store, BlobPermissions.Read, (request, list) =>
+    {
+      var (items, next) = request.Store.Versions.List(list.Prefix, list.Token, list.PageSize);
+      return (items, next);
+    });
+    Serve(RestoreVersion, BlobTarget.Store, BlobPermissions.Write, (request, restore, token) =>
+        request.Store.Versions.RestoreAsync(restore.Name, restore.VersionTag, restore.Conditions, token));
+    Serve(DeleteVersion, BlobTarget.Store, BlobPermissions.Write,
+        (request, version, token) => request.Store.Versions.DeleteAsync(version.Name, version.VersionTag, token));
+
+    Serve(BeginUpload, BlobTarget.Store, BlobPermissions.Write, BeginUploadAsync);
+    ServeNow(GetUpload, BlobTarget.Store, BlobPermissions.Write, (request, id) =>
+    {
+      var writeId = UploadIdOf(id);
+      return UploadInfo(writeId, request.Store.Uploads.Find(writeId));
+    });
+    ServeNow(UploadParts, BlobTarget.Store, BlobPermissions.Write, (request, id) => request.Store.Uploads.Parts(UploadIdOf(id)));
+    Serve(CompleteUpload, BlobTarget.Store, BlobPermissions.Write, CompleteUploadAsync);
+    ServeStep(AbortUpload, BlobTarget.Store, BlobPermissions.Write, async (request, id, token) =>
+    {
+      var writeId = UploadIdOf(id);
+      await request.Store.Uploads.AbortAsync(writeId, token).ConfigureAwait(false);
+      request.Session.EndEphemeral(writeId);
+    });
+    ServeNow(ListUploads, BlobTarget.Store, BlobPermissions.Write, (request, list) =>
+    {
+      var (items, next) = request.Store.Uploads.List(list.Prefix, list.Token);
+      return (items, next);
+    });
+    Serve(PutPart, BlobTarget.Store, BlobPermissions.Write, async (request, put, token) =>
+    {
+      using var part = new BlobPartWriter(database, request.Store.Id, put.Upload, put.Target, put.Number);
+      return await part.PutAsync(put.Checksum, put.Content, token).ConfigureAwait(false);
+    });
+    ServeNow(BeginPart, BlobTarget.Store, BlobPermissions.Write,
+        (request, part) => request.Session.Add(new BlobPartWriter(database, request.Store.Id, part.Upload, part.Target, part.Number)));
+
+    // Writes in pieces, which the connection holds.
+    ServeStep(AppendPiece, BlobTarget.Write, BlobPermissions.Write,
+        (request, piece, token) => request.Write.Writer.AppendAsync(piece.Offset, piece.Content, token));
+    Serve(CommitPart, BlobTarget.Write, BlobPermissions.Write, async (request, commit, token) =>
+    {
+      var part = WriteOf<BlobPartWriter>(request, "a part of an upload");
+      try
+      {
+        return await part.CommitAsync(commit.Length, commit.Checksum, token).ConfigureAwait(false);
+      }
+      finally
+      {
+        request.Session.EndUpload(request.Write.Id);
+      }
+    });
+    Serve(CommitAppend, BlobTarget.Write, BlobPermissions.Write, async (request, commit, token) =>
+    {
+      var append = WriteOf<BlobAppendWriter>(request, "an append");
+      try
+      {
+        return await append.CommitAsync(commit.Length, commit.Checksum, token).ConfigureAwait(false);
+      }
+      finally
+      {
+        request.Session.EndUpload(request.Write.Id);
+      }
+    });
+    // A write the principal may no longer make still ends.
+    ServeStepNow(AbortPieces, BlobTarget.None, null, (request, id) => request.Session.EndUpload(id));
+
+  }
+
+  internal Task<SocketResponse> InvokeAsync(BlobSession session, SocketRequest request, CancellationToken token)
+      => request.Service == WireBlobs.Service && operations.TryGetValue(request.Operation, out var operation)
+          ? operation(session, request.Payload, token)
+          : Task.FromResult(SocketResponse.Failed(SocketProtocolError.UnsupportedOperation, "Unknown blob request."));
+
+  internal SocketStreamResponse ReadExtent(BlobSession session, SocketStreamRequest request)
+  {
+    if (request.Service != WireBlobs.Service || request.Operation != WireBlobs.ReadExtent)
+      throw new InvalidOperationException("Unknown stream.");
+    var reader = new FormatReader(request.Payload);
+    var container = database.Get(reader.ReadLong());
+    session.Demand(container, BlobPermissions.Read);
+    var (key, writeId, index, extent, offset, count) = BlobExtentReadRequest.ReadFields(ref reader);
+    reader.EnsureEnd();
+    return SocketStreamResponse.Success(BlobExtentStream.Open(database.Volumes, container.Id, key, writeId, index, extent, offset, count));
+  }
+
+  void Serve<T, R>(WireCall<T, R> call, BlobTarget target, BlobPermissions? required, Func<BlobRequest, T, CancellationToken, Task<R>> handler)
+  {
+    operations.Add(call.Name, async (session, payload, token) =>
+    {
+      var reader = new FormatReader(payload);
+      var name = target == BlobTarget.Named ? reader.ReadString() : null;
+      var id = target is BlobTarget.Store or BlobTarget.Write ? reader.ReadLong() : 0;
+      var writer = target == BlobTarget.Write ? session.Writer(id) : null;
+      BlobContainerStore store = null;
+      if (required.HasValue)
+      {
+        var item = target == BlobTarget.Named ? database.Get(name) : database.Get(writer?.Container ?? id);
+        session.Demand(item, required.Value);
+        store = database.Store(item.Id);
+      }
+      var fields = call.Request.Read(ref reader);
+      reader.EnsureEnd();
+      var reply = await handler(new BlobRequest(session, name, store, (id, writer)), fields, token).ConfigureAwait(false);
+      return SocketResponse.Success(WireCodec.Shared, new WireMessage<R>(reply, call.Reply.Write));
+    });
+  }
+
+  void ServeNow<T, R>(WireCall<T, R> call, BlobTarget target, BlobPermissions? required, Func<BlobRequest, T, R> handler)
+      => Serve(call, target, required, (request, fields, _) => Task.FromResult(handler(request, fields)));
+
+  void ServeStep<T>(WireCall<T, ValueTuple> call, BlobTarget target, BlobPermissions? required, Func<BlobRequest, T, CancellationToken, Task> handler)
+      => Serve(call, target, required, async (request, fields, token) =>
+      {
+        await handler(request, fields, token).ConfigureAwait(false);
+        return default;
+      });
+
+  void ServeStepNow<T>(WireCall<T, ValueTuple> call, BlobTarget target, BlobPermissions? required, Action<BlobRequest, T> handler)
+      => ServeNow(call, target, required, (request, fields) =>
+      {
+        handler(request, fields);
+        return default;
+      });
+
+  BlobUploadInfo UploadInfo(Guid writeId, BlobUploadRecord upload)
+      => new(BlobKeys.UploadId(writeId), upload.Name, upload.TargetOf(writeId), upload.StartedTicks);
+
+  /// <summary>Begins an upload in parts of a blob, or for a null name of a staged blob.</summary>
+  async Task<BlobUploadInfo> BeginUploadAsync(BlobRequest request, (string Name, BlobUploadOptions Options, bool Ephemeral) begin,
+      CancellationToken cancellationToken)
+  {
+    var store = request.Store;
+    var session = request.Session;
+    var (writeId, started) = await store.Uploads.BeginAsync(begin.Name, begin.Options, begin.Ephemeral, cancellationToken).ConfigureAwait(false);
+    if (begin.Ephemeral)
+    {
+      try { session.Hold(store, writeId); }
+      catch
+      {
+        await store.Uploads.DiscardEndedAsync(writeId).ConfigureAwait(false);
+        throw;
+      }
+    }
+    return UploadInfo(writeId, new BlobUploadRecord(begin.Name, begin.Options, started, begin.Ephemeral));
+  }
+
+  async Task<(BlobProperties Properties, long ExpiresTicks)> CompleteUploadAsync(BlobRequest request, (string Upload, IReadOnlyList<int> Parts) complete,
+      CancellationToken cancellationToken)
+  {
+    var store = request.Store;
+    var writeId = UploadIdOf(complete.Upload);
+    var (record, key) = await store.Uploads.CompleteAsync(writeId, complete.Parts, cancellationToken).ConfigureAwait(false);
+    request.Session.EndEphemeral(writeId);
+    return (record.Properties(store.Name, key), record.Link?.ExpiresTicks ?? 0);
+  }
+
+  /// <summary>An upload a client makes of a large blob, which its connection aborts if it closes before the upload ends.</summary>
+  static Guid UploadIdOf(string id)
+      => BlobKeys.TryParseUpload(id, out var writeId) ? writeId : throw new BlobUploadNotFoundException($"'{id}' is not the id of an upload.");
+
+  /// <summary>The write in pieces a request names, of the kind its operation commits.</summary>
+  /// <exception cref="InvalidOperationException">The write is of another kind.</exception>
+  static T WriteOf<T>(BlobRequest request, string what) where T : BlobPieceWriter
+      => request.Write.Writer as T ?? throw new InvalidOperationException($"The connection's write {request.Write.Id} is not {what}.");
+
+}

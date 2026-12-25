@@ -1,0 +1,215 @@
+using System.Collections.Concurrent;
+using System.Globalization;
+using ZoneTree.Logging;
+
+namespace ZoneTree.BlobStorage.Server;
+
+internal sealed class LocalVolumes : IDisposable
+{
+  readonly BlobDatabase Database;
+  readonly ConcurrentDictionary<(long Container, long Number), Lazy<BlobVolume>> OpenVolumes = new();
+  readonly Lock CreateGate = new();
+  long bytesWritten;
+  long bytesRead;
+  volatile bool closed;
+
+  internal LocalVolumes(BlobDatabase database) => Database = database;
+
+  internal string Directory => Path.Combine(Database.DataDirectory, "blobs");
+
+  internal string DirectoryOf(long container) => Path.Combine(Directory, container.ToString(CultureInfo.InvariantCulture));
+
+  string PathOf(long container, long number) => Path.Combine(DirectoryOf(container), BlobVolume.FileName(number));
+
+  internal long BytesWritten => Interlocked.Read(ref bytesWritten);
+
+  internal long BytesRead => Interlocked.Read(ref bytesRead);
+
+  internal void CountRead(long count) => Interlocked.Add(ref bytesRead, count);
+
+  internal BlobVolume Find(long container, long number)
+  {
+    ObjectDisposedException.ThrowIf(closed, this);
+    if (!OpenVolumes.TryGetValue((container, number), out var opening))
+    {
+      // A copy's file is created or replaced under the gate, with its entry, so none is opened a second time meanwhile.
+      lock (CreateGate)
+        opening = EntryOf(container, number);
+      if (opening == null)
+        return null;
+    }
+    return VolumeOf(container, number, opening);
+  }
+
+  Lazy<BlobVolume> EntryOf(long container, long number)
+  {
+    if (OpenVolumes.TryGetValue((container, number), out var opening))
+      return opening;
+    var path = PathOf(container, number);
+    if (!Database.FileStreamProvider.FileExists(path))
+      return null;
+    return OpenVolumes.GetOrAdd((container, number), _ => new Lazy<BlobVolume>(
+        () => BlobVolume.Open(Database.FileStreamProvider, path, container, number, Database.Logger, OnDeleted)));
+  }
+
+  /// <summary>The copy an entry opens; null if its file went meanwhile, whose entry then goes too.</summary>
+  BlobVolume VolumeOf(long container, long number, Lazy<BlobVolume> opening)
+  {
+    try
+    {
+      return opening.Value;
+    }
+    catch (FileNotFoundException)
+    {
+      OpenVolumes.TryRemove(new KeyValuePair<(long, long), Lazy<BlobVolume>>((container, number), opening));
+      return null;
+    }
+  }
+
+  BlobVolume GetOrCreate(long container, long number, long size)
+  {
+    var volume = Find(container, number);
+    if (volume != null)
+      return volume;
+    lock (CreateGate)
+    {
+      if (EntryOf(container, number) is { } opening && VolumeOf(container, number, opening) is { } found)
+        return found;
+      var directory = DirectoryOf(container);
+      var files = Database.FileStreamProvider;
+      if (!files.DirectoryExists(directory))
+      {
+        files.CreateDirectory(directory);
+        files.SyncDirectory(Directory);
+        files.SyncDirectory(Path.GetDirectoryName(Directory));
+      }
+      var created = BlobVolume.Create(files, directory, container, number, size, OnDeleted);
+      OpenVolumes[(container, number)] = new Lazy<BlobVolume>(created);
+      return created;
+    }
+  }
+
+  /// <summary>Writes an extent of a volume at the place its writer reserved, creating the copy first.</summary>
+  internal async Task WriteAsync(long container, long number, long size, long offset, ReadOnlyMemory<byte> header, ReadOnlyMemory<byte> payload,
+      CancellationToken cancellationToken)
+  {
+    var volume = GetOrCreate(container, number, size);
+    await volume.WriteAsync(offset, header, payload, cancellationToken).ConfigureAwait(false);
+    Interlocked.Add(ref bytesWritten, payload.Length);
+  }
+
+  internal Task FlushAsync(long container, long number) => Required(container, number).FlushAsync();
+
+  internal long Seal(long container, long number, long end) => Required(container, number).Seal(end);
+
+  BlobVolume Required(long container, long number)
+      => Find(container, number)
+          ?? throw new InvalidOperationException($"Missing volume {number} of container {container}.");
+
+  internal async Task<int> ReadAsync(long container, long number, long offset, Memory<byte> buffer, CancellationToken cancellationToken)
+  {
+    var volume = Required(container, number);
+    if (!volume.TryAcquire())
+      throw new InvalidOperationException($"The copy of volume {number} of container {container} is being deleted.");
+    try
+    {
+      var read = await volume.ReadAsync(offset, buffer, cancellationToken).ConfigureAwait(false);
+      Interlocked.Add(ref bytesRead, read);
+      return read;
+    }
+    finally
+    {
+      volume.Release();
+    }
+  }
+
+  /// <summary>Deletes copies once no read leases them.</summary>
+  internal void Delete(long container, IEnumerable<long> numbers)
+  {
+    foreach (var number in numbers)
+    {
+      var volume = Find(container, number);
+      volume?.DeleteWhenReleased();
+    }
+  }
+
+  void OnDeleted(BlobVolume volume)
+  {
+    OpenVolumes.TryRemove((volume.ContainerId, volume.Number), out _);
+    try
+    {
+      if (Database.FileStreamProvider.FileExists(volume.Path))
+        Database.FileStreamProvider.DeleteFile(volume.Path);
+    }
+    catch (IOException error)
+    {
+      Database.Logger.LogError($"Deleting the file of volume {volume.Number} of the container with id {volume.ContainerId} failed.", error);
+    }
+  }
+
+  internal IReadOnlyList<long> Containers()
+  {
+    var files = Database.FileStreamProvider;
+    if (!files.DirectoryExists(Directory))
+      return [];
+    var containers = new List<long>();
+    foreach (var path in files.GetDirectories(Directory))
+    {
+      if (long.TryParse(Path.GetFileName(path), NumberStyles.None, CultureInfo.InvariantCulture, out var id))
+        containers.Add(id);
+    }
+    return containers;
+  }
+
+  internal IReadOnlyList<long> Kept(long container)
+  {
+    var files = Database.FileStreamProvider;
+    var directory = DirectoryOf(container);
+    if (!files.DirectoryExists(directory))
+      return [];
+    var numbers = new List<long>();
+    foreach (var path in files.GetFiles(directory))
+    {
+      if (BlobVolume.TryParseNumber(path, out var number))
+        numbers.Add(number);
+    }
+    return numbers;
+  }
+
+  internal long StoredBytes()
+  {
+    var bytes = 0L;
+    foreach (var container in Containers())
+    {
+      foreach (var number in Kept(container))
+        bytes += Find(container, number)?.Length ?? 0;
+    }
+    return bytes;
+  }
+
+  /// <summary>
+  /// Deletes every copy of a container's volumes, for a container that was deleted. A copy that a read still uses goes
+  /// once the read is done.
+  /// </summary>
+  /// <exception cref="IOException">The container's directory could not be deleted yet, as while a read holds a copy open.</exception>
+  internal void DeleteContainer(long container)
+  {
+    foreach (var key in OpenVolumes.Keys.Where(key => key.Container == container).ToArray())
+    {
+      if (OpenVolumes.TryRemove(key, out var copy) && copy.IsValueCreated)
+        copy.Value.DeleteWhenReleased();
+    }
+    if (Database.FileStreamProvider.DirectoryExists(DirectoryOf(container)) && !OpenVolumes.Keys.Any(key => key.Container == container))
+      System.IO.Directory.Delete(DirectoryOf(container), true);
+  }
+
+  public void Dispose()
+  {
+    closed = true;
+    foreach (var key in OpenVolumes.Keys)
+    {
+      if (OpenVolumes.TryRemove(key, out var copy) && copy.IsValueCreated)
+        copy.Value.Close();
+    }
+  }
+}

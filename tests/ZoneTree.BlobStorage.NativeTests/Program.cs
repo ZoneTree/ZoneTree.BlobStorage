@@ -4,6 +4,8 @@ using ZoneTree.AbstractFileStream;
 using ZoneTree.BlobStorage.Server;
 using ZoneTree.Logging;
 
+[assembly: System.Runtime.Versioning.SupportedOSPlatform("linux")]
+
 if (!OperatingSystem.IsLinux() || RuntimeFeature.IsDynamicCodeSupported)
   throw new PlatformNotSupportedException("Run the published Linux Native AOT executable.");
 
@@ -12,6 +14,9 @@ try
 {
   await CheckVolumeAsync(directory.FullName);
   await CheckRecordsAsync(Path.Combine(directory.FullName, "records"));
+  await EndToEnd.RunAsync(Path.Combine(directory.FullName, "server"));
+  if (args is [var daemon])
+    await new DaemonCheck(Path.GetFullPath(daemon)).RunAsync(directory.FullName);
   Console.WriteLine("Native volume, extent checksum, lease and ZoneTree recovery checks passed.");
 }
 finally

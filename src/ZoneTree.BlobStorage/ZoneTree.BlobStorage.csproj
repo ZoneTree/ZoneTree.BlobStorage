@@ -6,5 +6,7 @@
   <ItemGroup>
     <PackageReference Include="ZoneTree" />
     <InternalsVisibleTo Include="ZoneTree.BlobStorage.Server" />
+    <InternalsVisibleTo Include="ZoneTree.BlobStorage.Client" />
+    <InternalsVisibleTo Include="ZoneTree.BlobStorage.Tests" />
   </ItemGroup>
 </Project>

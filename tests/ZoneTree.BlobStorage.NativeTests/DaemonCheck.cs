@@ -1,0 +1,108 @@
+using System.Diagnostics;
+using System.Net;
+using ZoneTree.BlobStorage.Client;
+
+internal sealed class DaemonCheck(string executable)
+{
+  const string Password = "daemon-test-password";
+  static readonly TimeSpan Timeout = TimeSpan.FromSeconds(30);
+
+  internal async Task RunAsync(string directory)
+  {
+    var data = Path.Combine(directory, "data");
+    var restored = Path.Combine(directory, "restored");
+    await CommandAsync(true, "init", "--data", data, "--port", "0", "--unix", "s");
+    var users = Path.Combine(data, "users.json");
+    if (File.ReadAllText(users).Contains(Password) || File.GetUnixFileMode(users) != (UnixFileMode.UserRead | UnixFileMode.UserWrite))
+      throw new InvalidDataException("Expected private, verifier-only login storage.");
+    await CommandAsync(false, "init", "--data", data);
+    await CommandAsync(true, "user", "--data", data, "--user", "reader");
+
+    var content = new byte[65537];
+    new Random(42).NextBytes(content);
+    await ServeAsync(data, async client =>
+    {
+      await CommandAsync(false, "run", "--data", data);
+      var container = await client.CreateContainerAsync("docs");
+      await container.UploadAsync("sample", content);
+      await CommandAsync(true, "backup", "--data", data, "--name", "live");
+      await container.UploadAsync("sample", new byte[] { 1 });
+    });
+    var backup = Path.Combine(data, "storage", "backups", "live");
+    await CommandAsync(true, "restore", "--from", backup, "--data", restored, "--port", "0");
+    await ServeAsync(restored, async client =>
+    {
+      var container = await client.GetContainerAsync("docs");
+      await using var opened = await container.DownloadAsync("sample");
+      using var memory = new MemoryStream();
+      await opened.Content.CopyToAsync(memory);
+      if (!content.AsSpan().SequenceEqual(memory.ToArray()))
+        throw new InvalidDataException("Restored data differs from the original backup.");
+      await container.UploadAsync("before-crash", content);
+    }, crash: true);
+    await ServeAsync(restored, async client =>
+    {
+      var container = await client.GetContainerAsync("docs");
+      await using var opened = await container.DownloadAsync("before-crash");
+      using var memory = new MemoryStream();
+      await opened.Content.CopyToAsync(memory);
+      if (!content.AsSpan().SequenceEqual(memory.ToArray()))
+        throw new InvalidDataException("An acknowledged upload changed after an abrupt shutdown.");
+    });
+    Console.WriteLine("Daemon initialization, exclusive lock, TCP, Unix socket, online backup, SIGTERM, restore and crash recovery passed.");
+  }
+
+  Process Start(params string[] args)
+  {
+    var info = new ProcessStartInfo(executable) { RedirectStandardOutput = true, RedirectStandardInput = true, UseShellExecute = false };
+    foreach (var arg in args)
+      info.ArgumentList.Add(arg);
+    return Process.Start(info);
+  }
+
+  async Task CommandAsync(bool success, params string[] args)
+  {
+    using var process = Start(args);
+    try
+    {
+      process.StandardInput.WriteLine(Password);
+      process.StandardInput.Close();
+      var output = await process.StandardOutput.ReadToEndAsync().WaitAsync(Timeout);
+      await process.WaitForExitAsync().WaitAsync(Timeout);
+      if ((process.ExitCode == 0) != success)
+        throw new InvalidOperationException($"Unexpected exit code {process.ExitCode} for {args[0]}. {output}");
+    }
+    finally { if (!process.HasExited) process.Kill(); }
+  }
+
+  async Task ServeAsync(string directory, Func<ZoneTreeBlobClient, Task> test, bool crash = false)
+  {
+    using var process = Start("run", "--data", directory);
+    try
+    {
+      const string prefix = "ztblobd listening on ";
+      string line;
+      do
+        line = await process.StandardOutput.ReadLineAsync().WaitAsync(Timeout) ?? throw new IOException("Daemon stopped before listening.");
+      while (!line.StartsWith(prefix, StringComparison.Ordinal));
+      var drain = process.StandardOutput.ReadToEndAsync();
+      var endpoint = IPEndPoint.Parse(line[prefix.Length..].Split(',')[0]);
+      await using (var client = await ZoneTreeBlobClient.ConnectAsync(new() { UserName = "admin", Password = Password, Port = endpoint.Port }))
+      {
+        await test(client);
+        if (crash)
+        {
+          process.Kill();
+          await process.WaitForExitAsync().WaitAsync(Timeout);
+          return;
+        }
+      }
+      using var signal = Process.Start("kill", $"-TERM {process.Id}");
+      await signal.WaitForExitAsync().WaitAsync(Timeout);
+      await process.WaitForExitAsync().WaitAsync(Timeout);
+      if (process.ExitCode != 0)
+        throw new InvalidOperationException($"Daemon shutdown failed. {await drain}");
+    }
+    finally { if (!process.HasExited) process.Kill(); }
+  }
+}

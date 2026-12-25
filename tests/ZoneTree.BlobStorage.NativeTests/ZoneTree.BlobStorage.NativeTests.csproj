@@ -3,9 +3,9 @@
     <OutputType>Exe</OutputType>
     <IsPackable>false</IsPackable>
     <PublishAot>true</PublishAot>
-    <InvariantGlobalization>true</InvariantGlobalization>
   </PropertyGroup>
   <ItemGroup>
     <ProjectReference Include="../../src/ZoneTree.BlobStorage.Server/ZoneTree.BlobStorage.Server.csproj" />
+    <ProjectReference Include="../../src/ZoneTree.BlobStorage.Client/ZoneTree.BlobStorage.Client.csproj" />
   </ItemGroup>
 </Project>

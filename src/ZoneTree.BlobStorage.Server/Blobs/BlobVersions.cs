@@ -1,0 +1,233 @@
+namespace ZoneTree.BlobStorage.Server;
+
+/// <summary>
+/// Earlier versions: while the container keeps them, a change that replaces a blob or removes it from its name keeps
+/// the version it replaces under a key of its own, in the same change, and a delete or a rename adds a delete marker
+/// after it, so the versions of a name read, restore and go one by one. A version keeps its bytes where they are.
+/// </summary>
+internal sealed class BlobVersions(BlobStoreCore core) : BlobStorePart(core)
+{
+  /// <summary>Whether the container keeps earlier versions.</summary>
+  internal bool Versioning => Core.Settings.Versioning;
+
+  internal Task SetVersioningAsync(bool enabled, CancellationToken cancellationToken)
+      => Core.ChangeSettingsAsync(settings => settings with { Versioning = enabled }, cancellationToken);
+
+  /// <summary>
+  /// Adds to a change the keeping of a blob's current version as an earlier one, under the key of the time it stops
+  /// being current, when the container keeps earlier versions; false if it keeps none, there is no version, or the key
+  /// is not a named blob's.
+  /// </summary>
+  internal bool Keep(BlobChanges changes, byte[] key, BlobRecord current, long now)
+  {
+    if (current == null || BlobKeys.KindOf(key) != BlobKeys.Blob || !Versioning)
+      return false;
+    var archived = BlobKeys.OfVersion(BlobKeys.NameOf(key), now, current.WriteId);
+    changes.Put(archived, current.MovedTo(key, archived));
+    return true;
+  }
+
+  /// <summary>
+  /// Adds to a change the replacing of the blob under a key with a version: the one there is kept as an earlier version,
+  /// under the key of the time it stops being current, while the container keeps them. Every write that replaces a
+  /// blob makes this change, and plans it so before it stores its bytes.
+  /// </summary>
+  internal BlobChanges Replace(BlobChanges changes, byte[] key, BlobRecord existing, BlobRecord stored, long now)
+  {
+    Keep(changes, key, existing, now);
+    return changes.Put(key, stored);
+  }
+
+  /// <summary>The change a write plans before it stores its bytes: a version of its values in place of the blob under a key as it is now.</summary>
+  internal BlobChanges PlanReplacing(byte[] key, BlobRecordValues values)
+  {
+    var existing = Core.FindReplaced(key, out _);
+    return Replace(new BlobChanges(), key, existing, values.Build(existing), values.Now);
+  }
+
+  /// <summary>Adds to a change a delete marker among a blob's earlier versions, newer than a version kept at the same time.</summary>
+  internal static void MarkDeleted(BlobChanges changes, string name, long now)
+  {
+    var marker = BlobRecord.DeleteMarker(now);
+    changes.Put(BlobKeys.OfVersion(name, now + 1, marker.WriteId), marker);
+  }
+
+  /// <summary>The earlier version of a blob with a version tag, with its key; null if none has it.</summary>
+  internal (byte[] Key, BlobRecord Record)? Find(string name, string versionTag)
+  {
+    if (!BlobRecord.TryParseTag(versionTag, out var writeId))
+      return null;
+    var versions = BlobKeys.VersionsOf(name);
+    using var iterator = Records.Storage.CreateIterator(IteratorType.NoRefresh, includeDeletedRecords: false, contributeToTheBlockCache: false);
+    iterator.Seek(versions.Lower);
+    while (iterator.Next() && versions.Contains(iterator.CurrentKey))
+    {
+      if (BlobKeys.ParseVersion(iterator.CurrentKey).WriteId != writeId)
+        continue;
+      var record = BlobRecord.Decode(iterator.CurrentKey, iterator.CurrentValue);
+      return record.VersionTag == versionTag ? (iterator.CurrentKey, record) : null;
+    }
+    return null;
+  }
+
+  /// <summary>The key of a version of a blob to read: the blob's own for its current version, or an earlier version's.</summary>
+  /// <exception cref="BlobNotFoundException">The blob has no version with the tag, or the version is a delete marker.</exception>
+  internal byte[] KeyOf(string name, string versionTag)
+  {
+    ArgumentNullException.ThrowIfNull(name);
+    var key = BlobKeys.OfBlob(name);
+    if (versionTag == null || Core.Find(key)?.VersionTag == versionTag)
+      return key;
+    var found = Find(name, versionTag) ?? throw new BlobNotFoundException($"Blob '{name}' of container '{Name}' has no version '{versionTag}'.");
+    return found.Record.IsDeleteMarker
+        ? throw new BlobNotFoundException($"Version '{versionTag}' of blob '{name}' of container '{Name}' is a delete marker.")
+        : found.Key;
+  }
+
+  /// <summary>Reads the properties of a version of a blob: its current one, or an earlier one.</summary>
+  /// <exception cref="BlobNotFoundException">The blob has no version with the tag, or the version is a delete marker.</exception>
+  internal BlobProperties Head(string name, string versionTag)
+  {
+    Core.ThrowIfDeleted();
+    var key = KeyOf(name, versionTag);
+    return (Core.Find(key) ?? throw Core.NotFound(key)).Properties(Name, key);
+  }
+
+  /// <summary>
+  /// Makes an earlier version of a blob its current one again, if the conditions hold for the blob as it is: the
+  /// version it replaces is kept as an earlier one when the container keeps them. Returns once the change is durable.
+  /// </summary>
+  /// <exception cref="BlobNotFoundException">The blob has no earlier version with the tag.</exception>
+  /// <exception cref="ArgumentException">The version is a delete marker.</exception>
+  /// <exception cref="BlobConditionFailedException">The conditions do not hold.</exception>
+  internal async Task<BlobProperties> RestoreAsync(string name, string versionTag, BlobConditions conditions, CancellationToken cancellationToken)
+  {
+    Core.ThrowUnlessWritable(name);
+    var key = BlobKeys.OfBlob(name);
+    BlobRecord restored;
+    using (await Core.LockAsync(name).ConfigureAwait(false))
+    {
+      Core.ThrowIfDeleted();
+      var (archived, version) = Find(name, versionTag)
+          ?? throw new BlobNotFoundException($"Blob '{name}' of container '{Name}' has no earlier version '{versionTag}'.");
+      if (version.IsDeleteMarker)
+        throw new ArgumentException($"Version '{versionTag}' of blob '{name}' is a delete marker, which holds no bytes to restore.", nameof(versionTag));
+      var existing = Core.FindReplaced(key, out _);
+      BlobStoreCore.Check(conditions, existing, key);
+      restored = version.MovedTo(archived, key);
+      await Core.ApplyAsync(Replace(new BlobChanges(), key, existing, restored, DateTime.UtcNow.Ticks).Delete(archived)).ConfigureAwait(false);
+    }
+    await Records.SyncWalAsync(cancellationToken).ConfigureAwait(false);
+    return restored.Properties(Name, key);
+  }
+
+  /// <summary>
+  /// Deletes an earlier version of a blob, or a delete marker, for good, and returns once the delete is durable; its
+  /// bytes go once no download reads them. False if the blob has no earlier version with the tag.
+  /// </summary>
+  /// <exception cref="ArgumentException">The tag is the blob's current version's, which a delete of the blob removes.</exception>
+  internal async Task<bool> DeleteAsync(string name, string versionTag, CancellationToken cancellationToken)
+  {
+    Core.ThrowUnlessWritable(name);
+    ArgumentNullException.ThrowIfNull(versionTag);
+    using (await Core.LockAsync(name).ConfigureAwait(false))
+    {
+      Core.ThrowIfDeleted();
+      if (Core.Find(BlobKeys.OfBlob(name))?.VersionTag == versionTag)
+        throw new ArgumentException($"Version '{versionTag}' is the current version of blob '{name}': a delete of the blob removes it.", nameof(versionTag));
+      if (Find(name, versionTag) is not { } found)
+        return false;
+      await Core.ApplyAsync(new BlobChanges().Delete(found.Key)).ConfigureAwait(false);
+    }
+    await Records.SyncWalAsync(cancellationToken).ConfigureAwait(false);
+    return true;
+  }
+
+  /// <summary>
+  /// A page of the versions of the blobs whose names start with a prefix, in name order: each name's current version
+  /// first, then its earlier ones and delete markers, newest first. The token resumes after the last one listed.
+  /// </summary>
+  internal (IReadOnlyList<BlobVersionItem> Items, string Token) List(string prefix, string token, int pageSize)
+  {
+    Core.ThrowIfDeleted();
+    ArgumentOutOfRangeException.ThrowIfLessThan(pageSize, 1, nameof(pageSize));
+    ArgumentOutOfRangeException.ThrowIfGreaterThan(pageSize, BlobListOptions.MaximumPageSize, nameof(pageSize));
+    BlobNames.ValidateListing(prefix);
+    prefix ??= string.Empty;
+    var (after, afterVersion) = token == null ? (null, null) : ReadToken(token);
+    var items = new List<BlobVersionItem>(Math.Min(pageSize, 256));
+    using var current = Records.Storage.CreateIterator(IteratorType.NoRefresh, includeDeletedRecords: false, contributeToTheBlockCache: false);
+    using var earlier = Records.Storage.CreateIterator(IteratorType.NoRefresh, includeDeletedRecords: false, contributeToTheBlockCache: false);
+    var blobs = BlobKeys.BlobsUnder(prefix);
+    var versions = BlobKeys.VersionsUnder(prefix);
+    // A page resumes after the name it ended in, at the version it ended at; the current version comes before the earlier ones.
+    current.Seek(after == null ? blobs.Lower : BlobKeys.OfBlob(after));
+    earlier.Seek(afterVersion ?? (after == null ? versions.Lower : BlobKeys.VersionsOf(after).Lower));
+    var hasCurrent = NextUnder(current, blobs);
+    var hasEarlier = NextUnder(earlier, versions);
+    if (after != null && hasCurrent && BlobKeys.NameOf(current.CurrentKey) == after)
+      hasCurrent = NextUnder(current, blobs);
+    if (afterVersion != null && hasEarlier && earlier.CurrentKey.AsSpan().SequenceEqual(afterVersion))
+      hasEarlier = NextUnder(earlier, versions);
+    string last = null;
+    while ((hasCurrent || hasEarlier) && items.Count < pageSize)
+    {
+      // The two scans meet in the order the keys hold the names in: a name's current version comes first.
+      if (hasCurrent && (!hasEarlier || BlobKeys.CompareNames(current.CurrentKey, earlier.CurrentKey) <= 0))
+      {
+        var name = BlobKeys.NameOf(current.CurrentKey);
+        items.Add(ItemOf(name, BlobRecord.Decode(current.CurrentKey, current.CurrentValue), isCurrent: true));
+        last = WriteToken(name, null);
+        hasCurrent = NextUnder(current, blobs);
+      }
+      else
+      {
+        var name = BlobKeys.ParseVersion(earlier.CurrentKey).Name;
+        items.Add(ItemOf(name, BlobRecord.Decode(earlier.CurrentKey, earlier.CurrentValue), isCurrent: false));
+        last = WriteToken(name, earlier.CurrentKey);
+        hasEarlier = NextUnder(earlier, versions);
+      }
+    }
+    return (items, hasCurrent || hasEarlier ? last : null);
+  }
+
+  static bool NextUnder(IZoneTreeIterator<byte[], byte[]> iterator, Composite.CompositeKeyRange range)
+      => iterator.Next() && range.Contains(iterator.CurrentKey);
+
+  static BlobVersionItem ItemOf(string name, BlobRecord record, bool isCurrent)
+      => new(name, record.VersionTag, record.Size, record.ContentType, new DateTimeOffset(record.ModifiedTicks, TimeSpan.Zero), isCurrent,
+          record.IsDeleteMarker);
+
+  /// <summary>A token that resumes a listing of versions after a name's current version, or after one of its earlier versions.</summary>
+  /// <remarks>The token holds its format, the name, then the earlier version's key, or no bytes after a current version.</remarks>
+  static string WriteToken(string name, byte[] versionKey) => Convert.ToBase64String(FormatBytes.Of((name, versionKey), static (writer, token) =>
+  {
+    writer.WriteByte(TokenFormat);
+    writer.WriteString(token.name);
+    writer.WriteBytes(token.versionKey);
+  }));
+
+  static (string Name, byte[] VersionKey) ReadToken(string token)
+  {
+    try
+    {
+      var (name, versionKey) = FormatBytes.Read(Convert.FromBase64String(token), static (ref FormatReader reader) =>
+      {
+        reader.ReadFormat(TokenFormat, "A continuation token");
+        var name = reader.ReadString() ?? throw FormatReader.Malformed();
+        return (name, reader.ReadBytes());
+      });
+      if (versionKey.IsEmpty)
+        return (name, null);
+      if (!BlobKeys.TryParseVersion(versionKey.Span, out var versionName) || versionName != name)
+        throw new FormatException();
+      return (name, versionKey.ToArray());
+    }
+    catch (Exception error) when (error is FormatException or InvalidDataException or ArgumentOutOfRangeException)
+    {
+      throw new ArgumentException("The continuation token is not one a listing of versions gave.", nameof(token));
+    }
+  }
+
+  const byte TokenFormat = 1;
+}

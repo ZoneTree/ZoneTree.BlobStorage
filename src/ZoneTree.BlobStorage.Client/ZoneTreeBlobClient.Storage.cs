@@ -1,0 +1,85 @@
+using ZoneTree.BlobStorage.Protocol;
+
+namespace ZoneTree.BlobStorage.Client;
+
+public sealed partial class ZoneTreeBlobClient : IBlobStorage, IAsyncDisposable
+{
+  public Task<IBlobContainer> CreateContainerAsync(string name, BlobContainerOptions options = null, CancellationToken cancellationToken = default)
+      => OpenAsync(WireBlobCalls.CreateContainer, WireTarget.None, Creation(name, options), cancellationToken);
+
+  public Task<IBlobContainer> GetContainerAsync(string name, CancellationToken cancellationToken = default)
+  {
+    ArgumentNullException.ThrowIfNull(name);
+    return OpenAsync(WireBlobCalls.GetContainer, WireTarget.Named(name), default, cancellationToken);
+  }
+
+  public Task<IBlobContainer> GetOrCreateContainerAsync(string name, BlobContainerOptions options = null, CancellationToken cancellationToken = default)
+      => OpenAsync(WireBlobCalls.GetOrCreateContainer, WireTarget.None, Creation(name, options), cancellationToken);
+
+  /// <summary>The fields that create a container with options, checked.</summary>
+  static (string Name, bool ExcludedFromBackups, bool Versioning, BlobContainerQuota Quota,
+      ObjectPermissions Permissions) Creation(string name, BlobContainerOptions options)
+  {
+    BlobNames.ValidateContainer(name);
+    options?.Quota?.Validate();
+    options?.Permissions?.Validate();
+    return (name, options?.ExcludedFromBackups == true, options?.Versioning == true, options?.Quota,
+        options?.Permissions);
+  }
+
+  async Task<IBlobContainer> OpenAsync<TTarget, TRequest>(WireCall<TRequest, (long Id, string Name)> call, TTarget target,
+      TRequest fields, CancellationToken cancellationToken)
+      where TTarget : IWireMessage
+  {
+    var (id, name) = await CallAsync(call, target, fields, cancellationToken).ConfigureAwait(false);
+    return new RemoteBlobContainer(this, id, name);
+  }
+
+  async Task<RemoteBlobContainer> ContainerAsync(string name, CancellationToken cancellationToken)
+      => (RemoteBlobContainer)await GetContainerAsync(name, cancellationToken).ConfigureAwait(false);
+
+  public Task<bool> DeleteContainerAsync(string name, CancellationToken cancellationToken = default)
+  {
+    ArgumentNullException.ThrowIfNull(name);
+    return CallAsync(WireBlobCalls.DeleteContainer, WireTarget.Named(name), default, cancellationToken);
+  }
+
+  public Task<IReadOnlyList<string>> GetContainerNamesAsync(CancellationToken cancellationToken = default)
+      => CallAsync(WireBlobCalls.ListContainers, WireTarget.None, default, cancellationToken);
+
+  public Task<BlobContainerProperties> GetContainerPropertiesAsync(string name, CancellationToken cancellationToken = default)
+  {
+    ArgumentNullException.ThrowIfNull(name);
+    return CallAsync(WireBlobCalls.ContainerProperties, WireTarget.Named(name), default, cancellationToken);
+  }
+
+  public async Task SetContainerVersioningAsync(string name, bool enabled, CancellationToken cancellationToken = default)
+  {
+    var container = await ContainerAsync(name, cancellationToken).ConfigureAwait(false);
+    await container.CallAsync(WireBlobCalls.SetVersioning, enabled, cancellationToken).ConfigureAwait(false);
+  }
+
+  public async Task SetContainerQuotaAsync(string name, BlobContainerQuota quota, CancellationToken cancellationToken = default)
+  {
+    quota?.Validate();
+    var container = await ContainerAsync(name, cancellationToken).ConfigureAwait(false);
+    await container.CallAsync(WireBlobCalls.SetQuota, quota, cancellationToken).ConfigureAwait(false);
+  }
+
+  public async Task<ObjectPermissions> GetContainerPermissionsAsync(string name, CancellationToken cancellationToken = default)
+  {
+    var container = await ContainerAsync(name, cancellationToken).ConfigureAwait(false);
+    return await container.CallAsync(WireBlobCalls.GetPermissions, default, cancellationToken).ConfigureAwait(false);
+  }
+
+  public async Task SetContainerPermissionsAsync(string name, ObjectPermissions permissions, CancellationToken cancellationToken = default)
+  {
+    ArgumentNullException.ThrowIfNull(permissions);
+    permissions.Validate();
+    var container = await ContainerAsync(name, cancellationToken).ConfigureAwait(false);
+    await container.CallAsync(WireBlobCalls.SetPermissions, permissions, cancellationToken).ConfigureAwait(false);
+  }
+
+  public Task<BlobServerStatistics> GetServerStatisticsAsync(CancellationToken cancellationToken = default)
+      => CallAsync(WireBlobCalls.ServerStatistics, WireTarget.None, default, cancellationToken);
+}

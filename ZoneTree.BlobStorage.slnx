@@ -1,5 +1,8 @@
 <Solution>
+  <Project Path="src/ZoneTree.BlobStorage.Client/ZoneTree.BlobStorage.Client.csproj" />
   <Project Path="src/ZoneTree.BlobStorage/ZoneTree.BlobStorage.csproj" />
   <Project Path="src/ZoneTree.BlobStorage.Server/ZoneTree.BlobStorage.Server.csproj" />
   <Project Path="tests/ZoneTree.BlobStorage.NativeTests/ZoneTree.BlobStorage.NativeTests.csproj" />
+  <Project Path="tests/ZoneTree.BlobStorage.Tests/ZoneTree.BlobStorage.Tests.csproj" />
+  <Project Path="tools/ZoneTree.BlobStorage.Server.Daemon/ZoneTree.BlobStorage.Server.Daemon.csproj" />
 </Solution>

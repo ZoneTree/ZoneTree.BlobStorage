@@ -1,0 +1,36 @@
+[Unit]
+Description=ZoneTree.BlobStorage server
+Documentation=https://github.com/ZoneTree/ZoneTree.BlobStorage
+After=network.target
+
+[Service]
+# ztblobd sends READY=1 once it serves, and STOPPING=1 when it drains.
+Type=notify
+NotifyAccess=main
+User=ztblobd
+Group=ztblobd
+ExecStart=/usr/local/bin/ztblobd run --data /var/lib/ztblobd
+KillSignal=SIGTERM
+KillMode=mixed
+TimeoutStopSec=90
+Restart=on-failure
+StateDirectory=ztblobd
+StateDirectoryMode=0750
+LimitNOFILE=65536
+
+# Hardening: ztblobd writes its data root only.
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectControlGroups=yes
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6
+RestrictNamespaces=yes
+RestrictRealtime=yes
+LockPersonality=yes
+
+[Install]
+WantedBy=multi-user.target

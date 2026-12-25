@@ -1,0 +1,15 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <AssemblyName>ztblobd</AssemblyName>
+    <RootNamespace>ZoneTree.BlobStorage.Server.Daemon</RootNamespace>
+    <PublishAot>true</PublishAot>
+    <ServerGarbageCollection>true</ServerGarbageCollection>
+    <IsPackable>false</IsPackable>
+  </PropertyGroup>
+  <ItemGroup>
+    <ProjectReference Include="../../src/ZoneTree.BlobStorage.Server/ZoneTree.BlobStorage.Server.csproj" />
+    <ProjectReference Include="../../src/ZoneTree.BlobStorage.Client/ZoneTree.BlobStorage.Client.csproj" />
+    <EmbeddedResource Include="deploy/ztblobd.service" LogicalName="ztblobd.service" />
+  </ItemGroup>
+</Project>
