@@ -417,6 +417,52 @@ public sealed class BlobStorageTests
   }
 
   [Test]
+  public async Task SynchronousAndAsyncReadsShareOneOrderedDownloadAcrossParts()
+  {
+    await using var host = await TestServer.StartAsync(DataDirectory);
+    var container = await host.Storage.CreateContainerAsync("mixed");
+    const int partSize = 16384;
+    var content = Bytes(9 * partSize, 27);
+    var upload = await container.BeginUploadAsync("parts");
+    for (var i = 0; i < content.Length / partSize; ++i)
+      await upload.UploadPartAsync(i + 1, content.AsMemory(i * partSize, partSize));
+    await upload.CompleteAsync();
+
+    await using (var download = await container.DownloadAsync("parts"))
+    {
+      var stream = download.Content;
+      var result = new byte[content.Length];
+      Assert.That(stream.Read(result, 0, partSize), Is.EqualTo(partSize));
+      var cancelled = new CancellationToken(canceled: true);
+      await Assert.CatchAsync<OperationCanceledException>(() => stream.ReadAsync(result, partSize, partSize, cancelled));
+      Assert.That(stream.Position, Is.EqualTo(partSize));
+      await stream.ReadExactlyAsync(result.AsMemory(partSize, partSize + 1));
+      stream.ReadExactly(result.AsSpan(2 * partSize + 1, 4 * partSize));
+      await stream.ReadExactlyAsync(result.AsMemory(6 * partSize + 1));
+      Assert.That(stream.ReadByte(), Is.EqualTo(-1));
+      Assert.That(result, Is.EqualTo(content));
+    }
+
+    // Leave the read-ahead buffer full. Closing the client must still drain the producer.
+    await using (var partial = await container.DownloadAsync("parts"))
+      Assert.That(partial.Content.ReadByte(), Is.EqualTo(content[0]));
+    await host.Storage.DisposeAsync().AsTask().WaitAsync(TimeSpan.FromSeconds(10));
+  }
+
+  [Test]
+  public async Task SynchronousReadRespectsAnInlineRange()
+  {
+    await using var host = await TestServer.StartAsync(DataDirectory);
+    var container = await host.Storage.CreateContainerAsync("small");
+    await container.UploadAsync("item", "abcde"u8.ToArray());
+    await using var download = await container.DownloadAsync("item", new BlobDownloadOptions { Offset = 1, Length = 3 });
+    var result = new byte[5];
+    Assert.That(download.Content.Read(result, 1, 4), Is.EqualTo(3));
+    Assert.That(download.Content.ReadByte(), Is.EqualTo(-1));
+    Assert.That(result, Is.EqualTo(new byte[] { 0, 98, 99, 100, 0 }));
+  }
+
+  [Test]
   public async Task StoredBytesThatChangeFailTheirChecksums()
   {
     await using var host = await TestServer.StartAsync(DataDirectory);
@@ -436,7 +482,9 @@ public sealed class BlobStorageTests
 
     container = await host.Storage.GetContainerAsync("integrity");
     var download = await container.DownloadAsync("target");
+    var firstError = Assert.Throws<BlobCorruptionException>(() => download.Content.ReadByte());
     var error = await Assert.ThrowsAsync<BlobCorruptionException>(() => ReadAllAsync(download));
+    Assert.That(error.Message, Is.EqualTo(firstError.Message));
     Assert.That(error.Message, Does.Contain("block 1"));
     // The blocks that hold no changed byte read as they were.
     Assert.That(await DownloadAsync(container, "target", new BlobDownloadOptions { Offset = 10, Length = 60_000 }),
@@ -729,7 +777,7 @@ public sealed class BlobStorageTests
     public override long Seek(long offset, SeekOrigin origin) => throw new NotSupportedException();
     public override void SetLength(long value) => throw new NotSupportedException();
     public override void Write(byte[] buffer, int offset, int count) => throw new NotSupportedException();
-    public override int Read(byte[] buffer, int offset, int count) => ReadAsync(buffer.AsMemory(offset, count)).AsTask().GetAwaiter().GetResult();
+    public override int Read(byte[] buffer, int offset, int count) => throw new AssertionException("Upload must read the gated stream asynchronously.");
 
     public override async ValueTask<int> ReadAsync(Memory<byte> buffer, CancellationToken cancellationToken = default)
     {

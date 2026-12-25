@@ -1,3 +1,4 @@
+using System.Diagnostics;
 using System.Net;
 using System.Net.Sockets;
 using System.Runtime.Versioning;
@@ -700,7 +701,12 @@ public sealed class ServiceTests
         case "find": return (0, "", "");
         case "runuser" when args[3] == unit.Executable:
           Password = input;
-          return (Cli.RunAsync(args[4..], key => key == "ZTBLOBD_ADMIN_PASSWORD" ? input : null, default).GetAwaiter().GetResult(), "", "");
+          // Exercise the real child process and password pipe without invoking runuser.
+          var init = new ProcessStartInfo(Path.Combine(AppContext.BaseDirectory, "ztblobd"));
+          init.Environment.Remove("ZTBLOBD_ADMIN_PASSWORD");
+          foreach (var arg in args[4..])
+            init.ArgumentList.Add(arg);
+          return RunProcess(init, input, stream);
         case "runuser" when args[3] == "/usr/bin/find" && args[^1] == "-quit":
           return (0, args[4] == unit.Data ? Undeletable ?? "" : "", "");
         case "runuser" when args[3] == "/usr/bin/find" && args[^1] == "-delete":

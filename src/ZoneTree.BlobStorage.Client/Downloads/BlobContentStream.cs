@@ -64,43 +64,50 @@ internal sealed class BlobContentStream : Stream
   public override void SetLength(long value) => throw new NotSupportedException();
   public override void Write(byte[] buffer, int offset, int count) => throw new NotSupportedException();
 
-  // Stream.Read is synchronous. Only a remote read-ahead miss needs to wait.
-  public override int Read(byte[] buffer, int offset, int count)
+  public override int Read(byte[] buffer, int offset, int count) => Read(buffer.AsSpan(offset, count));
+
+  public override int Read(Span<byte> buffer)
   {
-    var read = ReadAsync(buffer.AsMemory(offset, count));
-    return read.IsCompletedSuccessfully ? read.Result : read.AsTask().GetAwaiter().GetResult();
+    ObjectDisposedException.ThrowIf(Volatile.Read(ref disposed) != 0, this);
+    if (buffer.IsEmpty || position >= Layout.Length)
+      return 0;
+    while (NeedsSegment)
+      StartSegment(ReadAhead.Next());
+    return CopyBytes(buffer);
   }
 
   public override Task<int> ReadAsync(byte[] buffer, int offset, int count, CancellationToken cancellationToken)
       => ReadAsync(buffer.AsMemory(offset, count), cancellationToken).AsTask();
 
-  /// <exception cref="BlobCorruptionException">The bytes do not have their checksum, no copy of them can be read, or the range ended early.</exception>
   public override async ValueTask<int> ReadAsync(Memory<byte> buffer, CancellationToken cancellationToken = default)
   {
     ObjectDisposedException.ThrowIf(Volatile.Read(ref disposed) != 0, this);
     if (buffer.IsEmpty || position >= Layout.Length)
       return 0;
-    int count;
-    if (ReadAhead == null)
+    while (NeedsSegment)
+      StartSegment(await ReadAhead.NextAsync(cancellationToken).ConfigureAwait(false));
+    return CopyBytes(buffer.Span);
+  }
+
+  bool NeedsSegment => ReadAhead != null && (bytes == null || at == bytes.Length);
+
+  void StartSegment((BlobSegment Segment, byte[] Bytes)? next)
+  {
+    (current, bytes) = next ?? throw new BlobCorruptionException(
+        $"The download of blob '{Name}' ended after {position} of its {Layout.Length} bytes.");
+    at = 0;
+    Checks.Started(current);
+  }
+
+  int CopyBytes(Span<byte> buffer)
+  {
+    var available = ReadAhead == null ? Layout.Bytes.Span[(int)position..] : bytes.AsSpan(at);
+    var count = Math.Min(available.Length, buffer.Length);
+    available[..count].CopyTo(buffer);
+    Checks.Read(buffer[..count]);
+    if (ReadAhead != null)
     {
-      var available = Layout.Bytes.Span[(int)position..];
-      count = Math.Min(available.Length, buffer.Length);
-      available[..count].CopyTo(buffer.Span);
-      Checks.Read(buffer.Span[..count]);
-    }
-    else
-    {
-      while (bytes == null || at == bytes.Length)
-      {
-        var next = await ReadAhead.NextAsync(cancellationToken).ConfigureAwait(false)
-            ?? throw new BlobCorruptionException($"The download of blob '{Name}' ended after {position} of its {Layout.Length} bytes.");
-        (current, bytes, at) = (next.Segment, next.Bytes, 0);
-        Checks.Started(current);
-      }
-      count = Math.Min(bytes.Length - at, buffer.Length);
-      bytes.AsSpan(at, count).CopyTo(buffer.Span);
       at += count;
-      Checks.Read(buffer.Span[..count]);
       if (at == bytes.Length)
         Checks.Ended(current);
     }

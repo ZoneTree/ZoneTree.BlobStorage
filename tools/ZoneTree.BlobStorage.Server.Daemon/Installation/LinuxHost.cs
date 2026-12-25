@@ -1,4 +1,5 @@
 using System.Diagnostics;
+using System.Text;
 using System.Runtime.Versioning;
 using Microsoft.Win32.SafeHandles;
 
@@ -48,29 +49,42 @@ class LinuxHost(ServiceInstance instance) : IServiceHost
   protected virtual (int Code, string Output, string Error) Execute(string tool, string[] args, string input = null, bool stream = false)
   {
     var path = tool is "useradd" or "runuser" ? "/usr/sbin/" : "/usr/bin/";
-    var start = new ProcessStartInfo(path + tool)
-    {
-      UseShellExecute = false,
-      RedirectStandardInput = true,
-      RedirectStandardOutput = !stream,
-      RedirectStandardError = !stream,
-      WorkingDirectory = "/"
-    };
+    var start = new ProcessStartInfo(path + tool) { WorkingDirectory = "/" };
     start.Environment.Clear();
     start.Environment["PATH"] = "/usr/sbin:/usr/bin:/sbin:/bin";
     start.Environment["LANG"] = "C.UTF-8";
     foreach (var arg in args)
       start.ArgumentList.Add(arg);
-    using var process = Process.Start(start);
-    var stdout = stream ? null : process.StandardOutput.ReadToEndAsync();
-    var stderr = stream ? null : process.StandardError.ReadToEndAsync();
+    return RunProcess(start, input, stream);
+  }
+
+  protected static (int Code, string Output, string Error) RunProcess(ProcessStartInfo start, string input, bool stream)
+  {
+    start.UseShellExecute = false;
+    start.RedirectStandardInput = true;
+    start.RedirectStandardOutput = start.RedirectStandardError = !stream;
+    using var process = new Process { StartInfo = start };
+    var stdout = stream ? null : new StringBuilder();
+    var stderr = stream ? null : new StringBuilder();
+    if (!stream)
+    {
+      process.OutputDataReceived += (_, line) => { if (line.Data != null) stdout.AppendLine(line.Data); };
+      process.ErrorDataReceived += (_, line) => { if (line.Data != null) stderr.AppendLine(line.Data); };
+    }
+    process.Start();
+    if (!stream)
+    {
+      // Drain both pipes concurrently. WaitForExit also waits for the final callbacks.
+      process.BeginOutputReadLine();
+      process.BeginErrorReadLine();
+    }
     using (var stdin = process.StandardInput)
     {
       if (input != null)
         stdin.WriteLine(input);
     }
     process.WaitForExit();
-    return (process.ExitCode, stdout?.GetAwaiter().GetResult().Trim(), stderr?.GetAwaiter().GetResult().Trim());
+    return (process.ExitCode, stdout?.ToString().Trim(), stderr?.ToString().Trim());
   }
 
   string Run(string tool, string[] args, string input = null)
