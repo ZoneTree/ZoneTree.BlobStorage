@@ -2,7 +2,7 @@ using ZoneTree.Logging;
 
 namespace ZoneTree.BlobStorage.Server;
 
-internal sealed class BlobContainerStore : IDisposable
+internal sealed class BlobContainerStore
 {
   internal readonly BlobStoreCore Core;
 
@@ -17,7 +17,7 @@ internal sealed class BlobContainerStore : IDisposable
     Stages = new BlobStages(Core, Writes);
     Appends = new BlobAppends(Core);
     Moves = new BlobMoves(Core, Versions);
-    Copies = new BlobCopies(Core, Versions, Downloads, Writes);
+    Copies = new BlobCopies(Core, Versions, Writes);
     Compaction = new BlobCompaction(Core);
   }
 
@@ -166,6 +166,7 @@ internal sealed class BlobContainerStore : IDisposable
     // The parts of the uploads that have not ended count toward the quota until they do.
     foreach (var writeId in pending)
       Core.Counts.AddPending(writeId, partBytes.GetValueOrDefault(writeId));
+    Core.Counts.EndLoad();
     // Parts that no upload and no blob keeps go, as do the uploads that ended with the connections that began them.
     foreach (var writeId in withParts)
     {
@@ -183,11 +184,5 @@ internal sealed class BlobContainerStore : IDisposable
   {
     Core.Delete();
     Release();
-  }
-
-  /// <summary>Stops container maintenance after the current round. The database owns the shared tree.</summary>
-  public void Dispose()
-  {
-    Core.Dispose();
   }
 }

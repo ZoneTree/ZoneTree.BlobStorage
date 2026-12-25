@@ -13,10 +13,12 @@ internal readonly record struct BlobUsage(long Bytes, long Blobs)
 /// and traffic since startup. Quota checks include concurrent writes that have reserved
 /// capacity but have yet to update the counts.
 /// </summary>
-internal sealed class BlobCounts
+internal sealed class BlobCounts(BlobStoreCore core)
 {
-  // Admissions take turns: each checks what the counts hold and the changes admitted that have not counted yet.
-  readonly Lock AdmissionGate = new();
+  // Reserve growth before publishing records. A single atomic pair keeps multipart
+  // completion, renames and online quota changes independent of statistics updates.
+  sealed record Totals(long Bytes, long Blobs);
+  Totals charged = new(0, 0);
   // The bytes of the parts of each upload that has not ended.
   readonly ConcurrentDictionary<Guid, long> PendingParts = new();
   long blobs;
@@ -30,16 +32,12 @@ internal sealed class BlobCounts
   long uploads;
   long downloads;
   long deletes;
-  // What the changes admitted and not counted yet add.
-  long admittedBytes;
-  long admittedBlobs;
 
   /// <summary>The bytes the records hold themselves, which the stored bytes count with the volumes'.</summary>
   internal long InlineBytes => Interlocked.Read(ref inlineBytes);
 
-  /// <summary>What the container's quota bounds, as the counts hold it.</summary>
-  internal BlobUsage Usage
-      => new(Interlocked.Read(ref bytes) + Interlocked.Read(ref versionBytes) + Interlocked.Read(ref uploadBytes), Interlocked.Read(ref blobs));
+  // Startup builds all three byte counters before it discards interrupted uploads.
+  internal void EndLoad() => charged = new(bytes + versionBytes + uploadBytes, blobs);
 
   /// <summary>Counts a version in under a key: a blob for a blob's or a staged blob's key, an earlier version for one's.</summary>
   internal void Add(byte[] key, BlobRecord record) => Count(key, record, 1);
@@ -80,84 +78,47 @@ internal sealed class BlobCounts
       Interlocked.Add(ref uploadBytes, -size);
   }
 
-  /// <summary>
-  /// Admits a change that adds to what the container's quota bounds, while it applies: what the counts hold, the
-  /// changes admitted before that have not counted yet, and the change stay within each bound the change adds to. A
-  /// change that adds nothing to a bound, and one of a container with no quota, is admitted as it is. Disposing the
-  /// admission once the change counted, or failed, lets its share go.
-  /// </summary>
-  /// <exception cref="BlobQuotaExceededException">The change would take the container past a bound.</exception>
-  internal Admission Admit(BlobUsage change, BlobContainerQuota quota, string container)
+  internal void ThrowUnlessRoom(BlobUsage change, BlobContainerQuota quota)
+      => Check(Volatile.Read(ref charged), change.Bytes, change.Blobs, quota);
+
+  void Check(Totals current, long extraBytes, long extraBlobs, BlobContainerQuota quota)
   {
-    var bytesBound = change.Bytes > 0 ? quota?.MaximumBytes : null;
-    var blobsBound = change.Blobs > 0 ? quota?.MaximumBlobs : null;
-    if (bytesBound == null && blobsBound == null)
-      return Admission.None;
-    // Only what the change adds is held for it: what it frees counts once it applied.
-    var held = new BlobUsage(Math.Max(0, change.Bytes), Math.Max(0, change.Blobs));
-    lock (AdmissionGate)
-    {
-      var usage = Usage;
-      var holding = usage.Bytes + admittedBytes;
-      if (holding + change.Bytes > bytesBound)
-        throw new BlobQuotaExceededException(
-            $"Container '{container}' holds {holding} of the {bytesBound} bytes its quota allows; the write needs {change.Bytes} more.");
-      var counted = usage.Blobs + admittedBlobs;
-      if (counted + change.Blobs > blobsBound)
-        throw new BlobQuotaExceededException($"Container '{container}' holds {counted} of the {blobsBound} blobs its quota allows.");
-      admittedBytes += held.Bytes;
-      admittedBlobs += held.Blobs;
-    }
-    return new Admission(this, held);
+    if (extraBytes > 0 && quota?.MaximumBytes is long bytesLimit && extraBytes > bytesLimit - current.Bytes)
+      throw new BlobQuotaExceededException(
+          $"Container '{core.Name}' holds {current.Bytes} of the {bytesLimit} bytes its quota allows. The write needs {extraBytes} more.");
+    if (extraBlobs > 0 && quota?.MaximumBlobs is long blobsLimit && extraBlobs > blobsLimit - current.Blobs)
+      throw new BlobQuotaExceededException($"Container '{core.Name}' holds {current.Blobs} of the {blobsLimit} blobs its quota allows.");
   }
 
-  /// <summary>
-  /// Checks, before the bytes of a write are stored, that the container has room for what the write adds as the
-  /// counts hold it now, so a write its quota refuses stores nothing; the change's admission decides.
-  /// </summary>
-  /// <exception cref="BlobQuotaExceededException">The write would take the container past a bound.</exception>
-  internal void ThrowUnlessRoom(BlobUsage change, BlobContainerQuota quota, string container)
+  internal void Reserve(BlobUsage change)
+      => Adjust(Math.Max(change.Bytes, 0), Math.Max(change.Blobs, 0));
+
+  // Space released by a change becomes available only when the change commits.
+  // On failure return exactly the growth reserved above instead.
+  internal void Settle(BlobUsage change, bool committed)
   {
-    using var admission = Admit(change, quota, container);
+    if (committed)
+      Adjust(Math.Min(change.Bytes, 0), Math.Min(change.Blobs, 0));
+    else
+      Adjust(-Math.Max(change.Bytes, 0), -Math.Max(change.Blobs, 0));
   }
 
-  /// <summary>
-  /// Counts an applied change and lets its admission go, at once for every admission, so none sees part of a change
-  /// counted, as a version gone from the blobs and not yet among the earlier versions.
-  /// </summary>
-  internal void Settle(Admission admission, Action count)
+  void Adjust(long deltaBytes, long deltaBlobs)
   {
-    lock (AdmissionGate)
+    if (deltaBytes == 0 && deltaBlobs == 0)
+      return;
+    var current = Volatile.Read(ref charged);
+    while (true)
     {
-      count();
-      admission.ReleaseHeld();
-    }
-  }
-
-  /// <summary>A change's share of the quota while it applies, which goes as the change counts, or as it is disposed.</summary>
-  internal sealed class Admission(BlobCounts counts, BlobUsage held) : IDisposable
-  {
-    /// <summary>The admission of a change that adds nothing a bound counts, which holds no share.</summary>
-    internal static Admission None { get; } = new(null, new BlobUsage(0, 0));
-
-    bool released;
-
-    /// <summary>Lets the share go; called under the counts' gate.</summary>
-    internal void ReleaseHeld()
-    {
-      if (counts == null || released)
+      // Read the current bounds on every attempt. Unlimited writes also reserve
+      // growth so enabling a quota sees all previously admitted writes.
+      if (deltaBytes > 0 || deltaBlobs > 0)
+        Check(current, deltaBytes, deltaBlobs, core.Settings.Quota);
+      var next = new Totals(checked(current.Bytes + deltaBytes), checked(current.Blobs + deltaBlobs));
+      var observed = Interlocked.CompareExchange(ref charged, next, current);
+      if (ReferenceEquals(observed, current))
         return;
-      released = true;
-      counts.admittedBytes -= held.Bytes;
-      counts.admittedBlobs -= held.Blobs;
-    }
-
-    public void Dispose()
-    {
-      if (counts == null)
-        return;
-      lock (counts.AdmissionGate)
-        ReleaseHeld();
+      current = observed;
     }
   }
 

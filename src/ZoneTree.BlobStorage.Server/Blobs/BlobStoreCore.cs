@@ -9,13 +9,12 @@ namespace ZoneTree.BlobStorage.Server;
 /// then removes the intent. If a change fails after the intent is written, the container
 /// stops accepting writes. Startup replays pending intents before rebuilding counts.
 /// </summary>
-internal sealed class BlobStoreCore : IDisposable
+internal sealed class BlobStoreCore
 {
   // The versions whose parts no record holds any more, which go once no download reads them.
   readonly ConcurrentDictionary<Guid, byte> OrphanWrites = new();
   long lastIntent;
   volatile bool deleted;
-  volatile bool closed;
   volatile bool unfinished;
 
   internal BlobStoreCore(BlobDatabase blobs, ContainerRecord record, BlobRecords records)
@@ -25,9 +24,10 @@ internal sealed class BlobStoreCore : IDisposable
     Id = record.Id;
     Name = record.Name;
     Records = records;
+    Counts = new BlobCounts(this);
     Volumes = new BlobVolumeRegistry(records, record.Name);
     Writer = new BlobVolumeWriter(blobs, Id, Volumes);
-    Leases = new BlobDownloadLeases(Options.DownloadLease);
+    Leases = new BlobDownloadLeases(Options.DownloadLease, Volumes);
   }
 
   internal BlobDatabase Blobs { get; }
@@ -47,7 +47,7 @@ internal sealed class BlobStoreCore : IDisposable
 
   internal BlobDownloadLeases Leases { get; }
 
-  internal BlobCounts Counts { get; } = new();
+  internal BlobCounts Counts { get; }
 
   /// <summary>When the store opened, as <see cref="Environment.TickCount64"/> counts.</summary>
   internal long OpenedTicks { get; } = Environment.TickCount64;
@@ -56,8 +56,6 @@ internal sealed class BlobStoreCore : IDisposable
   internal Action<byte[], BlobRecord> BlobChanged { get; set; }
 
   internal bool IsDeleted => deleted;
-
-  internal bool IsClosed => closed;
 
   /// <summary>
   /// Whether a change failed after its intent was written: the records hold part of it until a store that opens
@@ -73,38 +71,6 @@ internal sealed class BlobStoreCore : IDisposable
   internal void ForgetOrphan(Guid writeId) => OrphanWrites.TryRemove(writeId, out _);
 
   internal void Delete() => deleted = true;
-
-  // Compaction and the upkeep of the volumes take turns, and end with the store.
-  readonly SemaphoreSlim Maintaining = new(1, 1);
-
-  /// <summary>Closes the store: its upkeep ends after the round that runs.</summary>
-  public void Dispose()
-  {
-    closed = true;
-    if (Maintaining.Wait(0))
-      Maintaining.Dispose();
-  }
-
-  /// <summary>Takes the store's turn for a round of compaction or upkeep; false once the store closed.</summary>
-  internal async Task<bool> EnterRoundAsync(CancellationToken cancellationToken)
-  {
-    if (closed)
-      return false;
-    await Maintaining.WaitAsync(cancellationToken).ConfigureAwait(false);
-    if (!closed)
-      return true;
-    Maintaining.Dispose();
-    return false;
-  }
-
-  /// <summary>Ends a round; the round that ends after the store closed lets its lock go with it.</summary>
-  internal void ExitRound()
-  {
-    if (closed)
-      Maintaining.Dispose();
-    else
-      Maintaining.Release();
-  }
 
   internal void ThrowIfDeleted()
   {
@@ -205,35 +171,22 @@ internal sealed class BlobStoreCore : IDisposable
       throw new InvalidOperationException($"Restart the server to recover an unfinished change in container '{Name}'.");
     var olds = items.Select(item => ReadOld(item.Key)).ToArray();
     var usage = UsageOf(items, olds);
-    using var admission = Counts.Admit(usage.Change, Settings.Quota, Name);
-    var counted = new List<BlobExtentLocation[]>(items.Count);
-    try
-    {
-      foreach (var item in items)
-      {
-        if (item.Extents is { } extents)
-        {
-          Volumes.Account(extents, 1, requireUsable: true);
-          counted.Add(extents);
-        }
-      }
-    }
-    catch
-    {
-      Uncount(counted);
-      throw;
-    }
-    var encoded = items.Select(item => (item.Key, item.Encoded)).ToArray();
+    var counted = 0;
     var committed = false;
+    Counts.Reserve(usage.Change);
     try
     {
+      for (; counted < items.Count; ++counted)
+        if (items[counted].Extents is { } extents)
+          Volumes.Account(extents);
       if (items.Count == 1)
       {
-        Write(encoded[0].Key, encoded[0].Encoded);
+        Write(items[0].Key, items[0].Encoded);
         committed = true;
       }
       else
       {
+        var encoded = items.Select(item => (item.Key, item.Encoded)).ToArray();
         var intent = BlobKeys.OfIntent(Interlocked.Increment(ref lastIntent));
         Records.Upsert(intent, BlobChanges.EncodeIntent(encoded));
         // The intent holds the whole change from here on: a store that opens on it finishes it.
@@ -249,13 +202,18 @@ internal sealed class BlobStoreCore : IDisposable
       {
         // The intent holds the change: the store that opens next finishes it, and this one takes no other.
         unfinished = true;
-        Count(items, olds, usage, admission);
+        Count(items, olds, usage);
       }
       else
-        Uncount(counted);
+      {
+        for (var i = 0; i < counted; ++i)
+          if (items[i].Extents is { } extents)
+            Volumes.Unaccount(extents);
+      }
       throw;
     }
-    Count(items, olds, usage, admission);
+    finally { Counts.Settle(usage.Change, committed); }
+    Count(items, olds, usage);
   }
 
   /// <summary>
@@ -270,7 +228,7 @@ internal sealed class BlobStoreCore : IDisposable
     if (Settings.Quota is not { } quota || plan() is not { } changes)
       return;
     var items = changes.Items;
-    Counts.ThrowUnlessRoom(UsageOf(items, items.Select(item => ReadOld(item.Key)).ToArray()).Change, quota, Name);
+    Counts.ThrowUnlessRoom(UsageOf(items, items.Select(item => ReadOld(item.Key)).ToArray()).Change, quota);
   }
 
   void Write(byte[] key, byte[] value)
@@ -279,12 +237,6 @@ internal sealed class BlobStoreCore : IDisposable
       Records.Delete(key);
     else
       Records.Upsert(key, value);
-  }
-
-  void Uncount(IEnumerable<BlobExtentLocation[]> counted)
-  {
-    foreach (var extents in counted)
-      Volumes.Account(extents, -1, requireUsable: false);
   }
 
   /// <summary>
@@ -373,23 +325,19 @@ internal sealed class BlobStoreCore : IDisposable
   /// Counts an applied change: the old records out, the new ones in, the parts no record holds any more out, and the
   /// parts of uploads that have not ended as the change changes them.
   /// </summary>
-  void Count(IReadOnlyList<BlobChanges.Change> items, object[] olds, ChangeUsage usage, BlobCounts.Admission admission)
+  void Count(IReadOnlyList<BlobChanges.Change> items, object[] olds, ChangeUsage usage)
   {
-    // What the quota bounds counts at once, with the admission's share going.
-    Counts.Settle(admission, () =>
+    foreach (var (writeId, bytes) in usage.Pending ?? [])
+      Counts.AddPending(writeId, bytes);
+    foreach (var writeId in usage.Ended ?? [])
+      Counts.EndPending(writeId);
+    for (var index = 0; index < items.Count; ++index)
     {
-      foreach (var (writeId, bytes) in usage.Pending ?? [])
-        Counts.AddPending(writeId, bytes);
-      foreach (var writeId in usage.Ended ?? [])
-        Counts.EndPending(writeId);
-      for (var index = 0; index < items.Count; ++index)
-      {
-        if (olds[index] is BlobRecord old)
-          Counts.Remove(items[index].Key, old);
-        if (items[index].Value is BlobRecord record)
-          Counts.Add(items[index].Key, record);
-      }
-    });
+      if (olds[index] is BlobRecord old)
+        Counts.Remove(items[index].Key, old);
+      if (items[index].Value is BlobRecord record)
+        Counts.Add(items[index].Key, record);
+    }
     var holding = items.Select(item => item.Value).OfType<BlobRecord>().Where(record => record.HasPartRecords)
         .Select(record => record.WriteId).ToHashSet();
     for (var index = 0; index < items.Count; ++index)
@@ -399,13 +347,13 @@ internal sealed class BlobStoreCore : IDisposable
       {
         case BlobRecord old:
           if (old.Extents != null)
-            Volumes.Account(old.Extents, -1, requireUsable: false);
+            Volumes.Unaccount(old.Extents);
           // A version a change moved, as to an earlier version's key or another name, keeps its parts.
           if (old.HasPartRecords && !holding.Contains(old.WriteId))
             QueueOrphan(old.WriteId);
           break;
         case BlobPartRecord part:
-          Volumes.Account(part.Extents, -1, requireUsable: false);
+          Volumes.Unaccount(part.Extents);
           break;
       }
       if (BlobKeys.KindOf(item.Key) is BlobKeys.Blob or BlobKeys.Stage or BlobKeys.Version)

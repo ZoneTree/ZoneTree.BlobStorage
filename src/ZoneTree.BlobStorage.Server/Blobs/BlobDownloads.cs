@@ -27,7 +27,8 @@ internal sealed class BlobDownloads(BlobStoreCore core, BlobVersions versions) :
       throw new ArgumentOutOfRangeException(nameof(offset), offset, $"The range starts past the end of the {BlobKeys.Describe(key)}, at byte {record.Size}.");
     var count = length < 0 ? record.Size - offset : Math.Min(length, record.Size - offset);
     var volumes = record.Extents?.Select(extent => extent.Volume).ToArray() ?? [];
-    TakeLease(lease, record.HasPartRecords ? [record.WriteId] : [], volumes);
+    if (!record.IsInline)
+      TakeLease(lease, record.HasPartRecords ? [record.WriteId] : [], volumes);
     Counts.Downloaded(count);
     var bytes = record.IsInline ? record.Bytes.Slice((int)offset, (int)count) : default;
     return new BlobLayout(record.Properties(Name, key), record.WriteId, record.ExtentKeyUnder(key), Options.DownloadLease, offset, count, bytes,
@@ -72,16 +73,8 @@ internal sealed class BlobDownloads(BlobStoreCore core, BlobVersions versions) :
     return (part, volumes);
   }
 
-  internal void TakeLease(Guid lease, IEnumerable<Guid> versions, IEnumerable<long> volumes)
-  {
-    var numbers = volumes.ToArray();
-    foreach (var number in numbers)
-    {
-      if (!Volumes.Contains(number))
-        throw new BlobNotFoundException($"Volume {number} of container '{Name}', which a download reads, was deleted.");
-    }
-    Leases.Take(lease, versions, numbers);
-  }
+  internal void TakeLease(Guid lease, IReadOnlyList<Guid> versions, IReadOnlyList<long> volumes)
+      => Leases.Take(lease, versions, volumes);
 
   /// <summary>Ends a reader's lease.</summary>
   internal void ReleaseLease(Guid lease) => Leases.Release(lease);

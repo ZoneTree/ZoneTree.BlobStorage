@@ -160,12 +160,13 @@ Both `ZoneTreeBlobClient` and `ZoneTreeBlobServer` implement [`IBlobUserManageme
 | --- | --- | --- |
 | Shared metadata | One raw ZoneTree stores the catalog, account verifiers and container records. ID prefixes isolate containers. | One maintainer and one shared write-ahead log (WAL) per store. |
 | Concurrent mutations | ZoneTree locks the affected container-prefixed keys. Renames and upload completion acquire both keys in one call. | Catalog reads use a snapshot. [Locking and deletion](storage.md#concurrency-and-deletion) |
+| Concurrent quota checks | Reserve byte and blob growth together, including writes in progress when a quota is enabled. | Failed writes return reserved capacity. |
 | Durable writes | Flush new volume data before publishing references. Sync the WAL before acknowledging durable writes. | Automatic on writes. |
 | Crash recovery | Replay unfinished multi-key changes, recover volumes and rebuild usage counts. | Automatic on opening the store. |
 | Inline storage | Small payloads can live with their metadata. | `InlineSize` defaults to 4 KiB. Zero disables inlining. Maximum 64 KiB. |
 | Volume storage | Larger payloads occupy checksummed extents in per-container files. | `VolumeSize` targets 1 GiB per file by default. Minimum 8 MiB. |
 | Integrity checks | Verify extents and check whole blobs or complete parts as they are read. | Corruption can raise `BlobCorruptionException`. |
-| Reader protection | Renewable leases keep needed volumes and version parts available during downloads. | `DownloadLease` defaults to one minute. |
+| Reader protection | Downloads renew leases on volumes and version parts. Inline reads skip leases. Copies and backups hold references until they finish. | `DownloadLease` defaults to one minute. |
 | Space reclamation | Compact eligible sealed volumes, retire old volumes and clean orphaned parts. | `CompactionThreshold` defaults to 50% unused, `CompactionInterval` to one minute. |
 | Stage expiration | Background scans release expired stages. | `StageLifetime` defaults to one day, `StageSweepInterval` to one hour. |
 | Interrupted writes | Discard abandoned temporary transfers. Explicit multipart uploads remain resumable. | Disconnect and startup cleanup. |

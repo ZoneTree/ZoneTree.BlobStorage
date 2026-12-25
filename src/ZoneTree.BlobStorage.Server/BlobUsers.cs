@@ -1,20 +1,21 @@
 using System.Collections.Concurrent;
+using System.Collections.Immutable;
 using PureGate.Socket.Transport;
 
 namespace ZoneTree.BlobStorage.Server;
 
-/// <summary>Serializes account changes, authentication and session registration. Blob requests
-/// read their session's current grants without acquiring this gate.</summary>
+/// <summary>Credential lookup reads a snapshot. Registration rechecks the login
+/// identity under the account writer gate before admitting a connection.</summary>
 internal sealed class BlobUsers(BlobDatabase database, IEnumerable<ZoneTreeBlobUser> users, bool persist)
 {
   readonly AsyncGate gate = new();
-  readonly Dictionary<string, ZoneTreeBlobUser> logins = users.ToDictionary(u => u.Name, StringComparer.Ordinal);
+  volatile ImmutableDictionary<string, ZoneTreeBlobUser> logins = users.ToImmutableDictionary(u => u.Name, StringComparer.Ordinal);
   internal readonly ConcurrentDictionary<SocketPeer, BlobSession> Connections = new();
-  bool stopped;
+  volatile bool stopped;
 
-  internal async ValueTask<ZoneTreeBlobUser> FindAsync(string name, CancellationToken token)
+  internal ZoneTreeBlobUser Find(string name, CancellationToken token)
   {
-    using var held = await gate.EnterAsync(token).ConfigureAwait(false);
+    token.ThrowIfCancellationRequested();
     return !stopped && logins.TryGetValue(name ?? string.Empty, out var user) && !user.IsDisabled ? user : null;
   }
 
@@ -44,9 +45,13 @@ internal sealed class BlobUsers(BlobDatabase database, IEnumerable<ZoneTreeBlobU
 
   internal async Task<IReadOnlyList<BlobUserInfo>> ListAsync(BlobSession caller, CancellationToken token)
   {
-    using var held = await gate.EnterAsync(token).ConfigureAwait(false);
-    Authorize(caller);
-    return logins.Values.OrderBy(u => u.Name, StringComparer.Ordinal)
+    ImmutableDictionary<string, ZoneTreeBlobUser> snapshot;
+    using (await gate.EnterAsync(token).ConfigureAwait(false))
+    {
+      Authorize(caller);
+      snapshot = logins;
+    }
+    return snapshot.Values.OrderBy(u => u.Name, StringComparer.Ordinal)
         .Select(u => new BlobUserInfo(u.Name, u.IsAdmin, u.CanCreate, u.IsDisabled)).ToArray();
   }
 
@@ -116,10 +121,10 @@ internal sealed class BlobUsers(BlobDatabase database, IEnumerable<ZoneTreeBlobU
       if (updated == null)
       {
         await database.DeleteUserAsync(change.Name, persist).ConfigureAwait(false);
-        logins.Remove(change.Name);
+        logins = logins.Remove(change.Name);
       }
       else
-        logins[change.Name] = updated;
+        logins = logins.SetItem(change.Name, updated);
     }
 
     // Authorization is already revoked. Never hold the account gate over socket I/O.

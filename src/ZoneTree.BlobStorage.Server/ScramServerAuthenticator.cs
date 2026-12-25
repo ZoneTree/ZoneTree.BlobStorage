@@ -20,13 +20,13 @@ sealed class ScramServerAuthenticator(BlobUsers users) : ISocketAuthenticator
   public ValueTask<SocketHandshakeHello> CreateHelloAsync(string localNodeId, int protocolVersion, CancellationToken cancellationToken) =>
       throw new NotSupportedException("The server authenticator answers handshakes; it does not start them.");
 
-  public async ValueTask<SocketHandshakeChallenge> CreateChallengeAsync(string localNodeId, SocketHandshakeHello remoteHello, CancellationToken cancellationToken)
+  public ValueTask<SocketHandshakeChallenge> CreateChallengeAsync(string localNodeId, SocketHandshakeHello remoteHello, CancellationToken cancellationToken)
   {
-    var user = await users.FindAsync(remoteHello.NodeId, cancellationToken).ConfigureAwait(false);
+    var user = users.Find(remoteHello.NodeId, cancellationToken);
     var signature = user != null
         ? Scram.ChallengeSignature(user.Credential)
         : $"s={Convert.ToBase64String(HMACSHA256.HashData(unknownKey, Encoding.UTF8.GetBytes(remoteHello.NodeId ?? string.Empty))[..16])},i={Scram.DefaultIterations}";
-    return new SocketHandshakeChallenge(remoteHello.Version, localNodeId, Scram.NewNonce(), signature);
+    return ValueTask.FromResult(new SocketHandshakeChallenge(remoteHello.Version, localNodeId, Scram.NewNonce(), signature));
   }
 
   public ValueTask<SocketAuthenticationResult> AuthenticateChallengeAsync(SocketHandshakeHello localHello, SocketHandshakeChallenge remoteChallenge, CancellationToken cancellationToken) =>
@@ -41,7 +41,7 @@ sealed class ScramServerAuthenticator(BlobUsers users) : ISocketAuthenticator
     // A password guess takes its turn, as the name's failures allow.
     if (!await backoff.WaitTurnAsync(name, cancellationToken).ConfigureAwait(false))
       return SocketAuthenticationResult.Failed("authentication failed");
-    var user = await users.FindAsync(name, cancellationToken).ConfigureAwait(false);
+    var user = users.Find(name, cancellationToken);
     if (user != null && !string.IsNullOrEmpty(remoteHello.Nonce)
         && Scram.VerifyProof(user.Credential, Scram.AuthMessage(user.Name, remoteHello.Nonce, localChallenge.Nonce, localChallenge.Signature), remoteProof?.Signature))
     {
@@ -52,12 +52,12 @@ sealed class ScramServerAuthenticator(BlobUsers users) : ISocketAuthenticator
     return SocketAuthenticationResult.Failed("authentication failed");
   }
 
-  public async ValueTask<SocketHandshakeCompletion> CreateCompletionAsync(string localNodeId, SocketHandshakeHello remoteHello, SocketHandshakeChallenge localChallenge, SocketHandshakeProof remoteProof, CancellationToken cancellationToken)
+  public ValueTask<SocketHandshakeCompletion> CreateCompletionAsync(string localNodeId, SocketHandshakeHello remoteHello, SocketHandshakeChallenge localChallenge, SocketHandshakeProof remoteProof, CancellationToken cancellationToken)
   {
-    var user = await users.FindAsync(remoteHello.NodeId, cancellationToken).ConfigureAwait(false);
+    var user = users.Find(remoteHello.NodeId, cancellationToken);
     if (user == null)
-      return null;
+      return default;
     var message = Scram.AuthMessage(user.Name, remoteHello.Nonce, localChallenge.Nonce, localChallenge.Signature);
-    return new SocketHandshakeCompletion(remoteHello.Version, localNodeId, Scram.ServerSignature(user.Credential.ServerKey, message));
+    return ValueTask.FromResult(new SocketHandshakeCompletion(remoteHello.Version, localNodeId, Scram.ServerSignature(user.Credential.ServerKey, message)));
   }
 }

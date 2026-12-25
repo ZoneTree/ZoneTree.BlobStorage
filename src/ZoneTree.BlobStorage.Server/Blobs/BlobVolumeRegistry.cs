@@ -1,202 +1,202 @@
+using System.Collections.Concurrent;
+using ZoneTree.BlobStorage.Protocol;
+
 namespace ZoneTree.BlobStorage.Server;
 
 internal sealed class BlobVolumeRegistry(BlobRecords records, string container)
 {
-  readonly Lock Gate = new();
-  // The changes of the records, each with its write, one at a time.
-  readonly Lock Writes = new();
-  readonly Dictionary<long, Entry> Volumes = [];
-  // What a scan of the records counted, until every volume's record was read.
+  // Only opening and forgetting volumes change membership. Each volume owns its
+  // live count and publishes its state only after the metadata write.
+  readonly ConcurrentDictionary<long, Entry> Volumes = new(concurrencyLevel: 1, capacity: 3);
   readonly Dictionary<long, (long Live, long Reached)> Counted = [];
-  long next = 1;
+  long last;
 
-  /// <summary>A volume as the registry knows it.</summary>
   sealed class Entry(BlobVolumeRecord record)
   {
-    internal BlobVolumeRecord Record = record;
-    internal long Live;
-    internal long Reached;
+    internal volatile BlobVolumeRecord Record = record;
+
+    // Retirement competes with the first reference in the same atomic word.
+    // Once claimed, even a writer holding an old Entry cannot resurrect it.
+    const long Retired = -1;
+    long live = record.State == BlobVolumeState.Retired ? Retired : 0;
+    long reached;
+
+    internal long Live => Math.Max(0, Volatile.Read(ref live));
+    internal long Reached => Volatile.Read(ref reached);
+
+    internal bool TryRetire() => Interlocked.CompareExchange(ref live, Retired, 0) == 0;
+    internal void CancelRetirement() => Volatile.Write(ref live, 0);
+
+    // The existing reference already excludes retirement during a release.
+    internal void Unaccount(long length)
+    {
+      if (Interlocked.Add(ref live, -length) < 0)
+        throw new InvalidOperationException($"Volume {Record.Number} released more bytes than it held.");
+    }
+
+    internal bool TryAccount(long length, long end)
+    {
+      var current = Volatile.Read(ref live);
+      while (current >= 0 && length <= long.MaxValue - current)
+      {
+        var observed = Interlocked.CompareExchange(ref live, current + length, current);
+        if (observed == current)
+        {
+          Reach(end);
+          return true;
+        }
+        current = observed;
+      }
+      return false;
+    }
+
+    void Reach(long end)
+    {
+      var current = Reached;
+      while (end > current)
+      {
+        var observed = Interlocked.CompareExchange(ref reached, end, current);
+        if (observed == current)
+          return;
+        current = observed;
+      }
+    }
   }
 
-  /// <summary>Takes a volume's record from a scan of the records.</summary>
+  // Startup scans the container before accepting requests.
   internal void Load(BlobVolumeRecord record)
   {
-    lock (Gate)
-    {
-      Volumes[record.Number] = new Entry(record);
-      next = Math.Max(next, record.Number + 1);
-    }
+    Volumes[record.Number] = new Entry(record);
+    last = Math.Max(last, record.Number);
   }
 
-  /// <summary>Counts the extents a blob or part holds, from a scan of the records.</summary>
   internal void LoadUse(IEnumerable<BlobExtentLocation> extents)
   {
-    lock (Gate)
+    foreach (var extent in extents)
     {
-      foreach (var extent in extents)
-      {
-        var (live, reached) = Counted.GetValueOrDefault(extent.Volume);
-        Counted[extent.Volume] = (live + extent.StoredLength, Math.Max(reached, extent.Offset + extent.StoredLength));
-      }
+      var (live, reached) = Counted.GetValueOrDefault(extent.Volume);
+      Counted[extent.Volume] = (live + extent.StoredLength, Math.Max(reached, extent.Offset + extent.StoredLength));
     }
   }
 
-  /// <summary>Ends a scan of the records, and returns the volumes blobs or parts are in that the records do not hold.</summary>
   internal long[] EndLoad()
   {
-    lock (Gate)
+    var missing = new List<long>();
+    foreach (var (number, (live, reached)) in Counted)
     {
-      var missing = new List<long>();
-      foreach (var (number, (live, reached)) in Counted)
-      {
-        if (Volumes.TryGetValue(number, out var entry))
-        {
-          entry.Live = live;
-          entry.Reached = reached;
-        }
-        else
-          missing.Add(number);
-      }
-      Counted.Clear();
-      return [.. missing];
+      if (!Volumes.TryGetValue(number, out var entry))
+        missing.Add(number);
+      else if (!entry.TryAccount(live, reached))
+        throw new BlobCorruptionException($"A record in container '{container}' references unavailable volume {number}.");
     }
+    Counted.Clear();
+    return [.. missing];
   }
 
-  /// <summary>Counts extents in or out of the bytes their volumes' blobs and parts use; counting in needs volumes that are not retired.</summary>
-  /// <exception cref="InvalidOperationException">A volume is retired, or the records hold no such volume.</exception>
-  internal void Account(IReadOnlyList<BlobExtentLocation> extents, int sign, bool requireUsable)
+  internal void Account(ReadOnlySpan<BlobExtentLocation> extents) => Adjust(extents, adding: true);
+
+  internal void Unaccount(ReadOnlySpan<BlobExtentLocation> extents) => Adjust(extents, adding: false);
+
+  // A positive reference prevents retirement. Undo earlier references if a later volume has retired.
+  void Adjust(ReadOnlySpan<BlobExtentLocation> extents, bool adding)
   {
-    lock (Gate)
+    for (var start = 0; start < extents.Length;)
     {
-      if (requireUsable)
+      var first = extents[start];
+      var length = first.StoredLength;
+      var end = first.Offset + length;
+      var next = start + 1;
+      while (next < extents.Length && extents[next].Volume == first.Volume)
       {
-        foreach (var extent in extents)
-        {
-          if (!Volumes.TryGetValue(extent.Volume, out var entry) || entry.Record.State == BlobVolumeState.Retired)
-            throw new InvalidOperationException(
-                $"Volume {extent.Volume} of container '{container}' was retired before the write committed; the upload can be made again.");
-        }
+        var extent = extents[next++];
+        length += extent.StoredLength;
+        end = Math.Max(end, extent.Offset + extent.StoredLength);
       }
-      foreach (var extent in extents)
+      Volumes.TryGetValue(first.Volume, out var entry);
+      if (!adding)
+        entry?.Unaccount(length);
+      else if (entry == null || !entry.TryAccount(length, end))
       {
-        if (!Volumes.TryGetValue(extent.Volume, out var entry))
-          continue;
-        entry.Live += sign * extent.StoredLength;
-        if (sign > 0)
-          entry.Reached = Math.Max(entry.Reached, extent.Offset + extent.StoredLength);
+        Unaccount(extents[..start]);
+        throw new InvalidOperationException(
+            $"Volume {first.Volume} of container '{container}' cannot accept new references.");
       }
+      start = next;
     }
   }
 
-  /// <summary>The volumes, in number order, with the bytes blobs and parts use of each.</summary>
   internal (BlobVolumeRecord Record, long Live)[] Snapshot()
   {
-    lock (Gate)
-      return Volumes.Values.OrderBy(entry => entry.Record.Number).Select(entry => (entry.Record, entry.Live)).ToArray();
+    // Capture membership before sorting. Retirement claims only an empty volume.
+    var result = Volumes.ToArray().Select(pair =>
+        (Record: pair.Value.Record, Live: pair.Value.Live)).ToArray();
+    Array.Sort(result, static (a, b) => a.Record.Number.CompareTo(b.Record.Number));
+    return result;
   }
 
-  /// <summary>A volume's record; null if the records hold none.</summary>
-  internal BlobVolumeRecord Find(long number)
-  {
-    lock (Gate)
-      return Volumes.TryGetValue(number, out var entry) ? entry.Record : null;
-  }
+  internal BlobVolumeRecord Find(long number) => Volumes.TryGetValue(number, out var entry) ? entry.Record : null;
 
-  internal bool Contains(long number)
-  {
-    lock (Gate)
-      return Volumes.ContainsKey(number);
-  }
+  internal bool Contains(long number) => Volumes.ContainsKey(number);
 
-  internal long LiveOf(long number)
-  {
-    lock (Gate)
-      return Volumes.TryGetValue(number, out var entry) ? entry.Live : 0;
-  }
+  internal long LiveOf(long number) => Volumes.TryGetValue(number, out var entry) ? entry.Live : 0;
 
-  internal long ReachedOf(long number)
-  {
-    lock (Gate)
-      return Volumes.TryGetValue(number, out var entry) ? entry.Reached : 0;
-  }
-  /// <summary>The bytes the volumes that are not retired take, each copy counted: an open one as far as its records reach.</summary>
+  internal long ReachedOf(long number) => Volumes.TryGetValue(number, out var entry) ? entry.Reached : 0;
+
   internal long StoredBytes()
   {
-    lock (Gate)
-      return Volumes.Values.Where(entry => entry.Record.State != BlobVolumeState.Retired)
-          .Sum(entry => (entry.Record.State == BlobVolumeState.Open ? entry.Reached : entry.Record.StoredSize));
+    long total = 0;
+    foreach (var (_, entry) in Volumes)
+    {
+      var record = entry.Record;
+      if (record.State != BlobVolumeState.Retired)
+        total += record.State == BlobVolumeState.Open ? entry.Reached : record.StoredSize;
+    }
+    return total;
   }
 
   internal BlobVolumeRecord Open(long size)
   {
-    lock (Writes)
-    {
-      BlobVolumeRecord record;
-      lock (Gate)
-      {
-        record = new BlobVolumeRecord(next++, BlobVolumeState.Open, size, -1, 0);
-        Volumes[record.Number] = new Entry(record);
-      }
-      try
-      {
-        records.Upsert(BlobKeys.OfVolume(record.Number), record.Encode());
-      }
-      catch
-      {
-        lock (Gate)
-          Volumes.Remove(record.Number);
-        throw;
-      }
-      return record;
-    }
+    var record = new BlobVolumeRecord(Interlocked.Increment(ref last), BlobVolumeState.Open, size, -1, 0);
+    records.Upsert(BlobKeys.OfVolume(record.Number), record.Encode());
+    Volumes[record.Number] = new Entry(record);
+    return record;
   }
 
-  /// <summary>Changes a volume's record; a change that returns null leaves it as it is. Returns the record it wrote, or null.</summary>
-  internal BlobVolumeRecord Change(long number, Func<BlobVolumeRecord, BlobVolumeRecord> change)
+  // Only startup or the writer dropping the last reference can seal a volume.
+  // Retirement cannot start until this publishes the sealed record.
+  internal void Seal(long number, long end)
   {
-    lock (Writes)
-    {
-      BlobVolumeRecord changed;
-      lock (Gate)
-      {
-        if (!Volumes.TryGetValue(number, out var entry))
-          return null;
-        changed = change(entry.Record);
-        if (changed == null)
-          return null;
-        entry.Record = changed;
-      }
-      records.Upsert(BlobKeys.OfVolume(number), changed.Encode());
-      return changed;
-    }
+    var entry = Volumes[number];
+    if (entry.Record.State != BlobVolumeState.Open)
+      throw new InvalidOperationException($"Volume {number} of container '{container}' is already closed.");
+    var sealedRecord = entry.Record with { State = BlobVolumeState.Sealed, End = end };
+    records.Upsert(BlobKeys.OfVolume(number), sealedRecord.Encode());
+    entry.Record = sealedRecord;
   }
 
-  /// <summary>Retires a sealed volume no blob or part uses any more; null if one does, or it is not sealed.</summary>
   internal BlobVolumeRecord Retire(long number)
   {
-    lock (Writes)
+    if (!Volumes.TryGetValue(number, out var entry) || entry.Record.State != BlobVolumeState.Sealed || !entry.TryRetire())
+      return null;
+    try
     {
-      BlobVolumeRecord retired;
-      lock (Gate)
-      {
-        if (!Volumes.TryGetValue(number, out var entry) || entry.Record.State != BlobVolumeState.Sealed || entry.Live != 0)
-          return null;
-        // A write that commits from here on finds the volume retired, and fails rather than point at it.
-        retired = entry.Record with { State = BlobVolumeState.Retired, RetiredTicks = DateTime.UtcNow.Ticks };
-        entry.Record = retired;
-      }
+      var retired = entry.Record with { State = BlobVolumeState.Retired, RetiredTicks = DateTime.UtcNow.Ticks };
       records.Upsert(BlobKeys.OfVolume(number), retired.Encode());
+      entry.Record = retired;
       return retired;
     }
+    catch
+    {
+      entry.CancelRetirement();
+      throw;
+    }
   }
-  /// <summary>Forgets a retired volume whose file was deleted, with its record.</summary>
+
   internal void Remove(long number)
   {
-    lock (Writes)
-    {
-      lock (Gate)
-        Volumes.Remove(number);
-      records.Delete(BlobKeys.OfVolume(number));
-    }
+    if (Find(number)?.State != BlobVolumeState.Retired)
+      throw new InvalidOperationException($"Volume {number} of container '{container}' must retire before removal.");
+    records.Delete(BlobKeys.OfVolume(number));
+    Volumes.TryRemove(number, out _);
   }
 }

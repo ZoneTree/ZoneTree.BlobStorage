@@ -204,10 +204,13 @@ internal sealed class BlobUploads(BlobStoreCore core, BlobVersions versions) : B
       return;
     foreach (var writeId in Core.Orphans.ToArray())
     {
-      if (Core.IsDeleted || Leases.Pins(writeId))
-        continue;
+      if (Core.IsDeleted)
+        return;
       using (await Records.LockAsync(BlobKeys.OfUpload(writeId), cancellationToken).ConfigureAwait(false))
       {
+        using var removal = Leases.TryRemoveVersion(writeId);
+        if (removal == null)
+          continue;
         // An upload under the id began again: its parts are not orphans.
         if (!Records.TryGet(BlobKeys.OfUpload(writeId), out _))
         {

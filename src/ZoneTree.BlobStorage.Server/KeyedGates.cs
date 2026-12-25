@@ -17,16 +17,6 @@ internal sealed class KeyedGates<TKey>(IEqualityComparer<TKey> comparer = null) 
     internal int Users;
   }
 
-  /// <summary>The number of keys whose gates someone holds or waits for now.</summary>
-  internal int Count
-  {
-    get
-    {
-      lock (Entries)
-        return Entries.Count;
-    }
-  }
-
   /// <summary>Takes the gate of a key, and returns what lets it go.</summary>
   internal async ValueTask<IDisposable> EnterAsync(TKey key, CancellationToken cancellationToken = default)
   {
@@ -40,19 +30,6 @@ internal sealed class KeyedGates<TKey>(IEqualityComparer<TKey> comparer = null) 
       Leave(key, entry);
       throw;
     }
-  }
-
-  /// <summary>
-  /// Takes the gate of a key if no one holds it, without waiting, for a caller that would rather come back later than
-  /// wait, and returns what lets it go; null if someone holds the gate.
-  /// </summary>
-  internal IDisposable TryEnter(TKey key)
-  {
-    var entry = Join(key);
-    if (entry.Gate.TryEnter(out var held))
-      return new Turn(this, key, entry, held);
-    Leave(key, entry);
-    return null;
   }
 
   Entry Join(TKey key)

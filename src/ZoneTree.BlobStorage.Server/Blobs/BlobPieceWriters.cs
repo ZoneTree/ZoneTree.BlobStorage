@@ -12,8 +12,8 @@ internal abstract class BlobPieceWriter : IDisposable
   readonly Guid ExtentWrite;
   readonly int ExtentPart;
   long length;
-  int busy;
-  volatile bool ended;
+  const int Idle = 0, Busy = 1, Ended = 2;
+  int state;
 
   /// <param name="key">The key of the blob the part is of, which its extents name.</param>
   /// <param name="writeId">The write the part is under.</param>
@@ -65,7 +65,7 @@ internal abstract class BlobPieceWriter : IDisposable
         catch
         {
           // An extent that may be written in part leaves the write without a way on.
-          ended = true;
+          Dispose();
           throw;
         }
         Checksum.Append(payload.Span);
@@ -75,7 +75,7 @@ internal abstract class BlobPieceWriter : IDisposable
     }
     finally
     {
-      Volatile.Write(ref busy, 0);
+      Exit();
     }
   }
 
@@ -89,7 +89,6 @@ internal abstract class BlobPieceWriter : IDisposable
     Enter();
     try
     {
-      ended = true;
       if (expectedLength != length)
         throw new BlobCorruptionException($"{What} received {length} bytes, not {expectedLength}.");
       var checksum = Checksum.GetCurrentHashAsUInt64();
@@ -98,30 +97,40 @@ internal abstract class BlobPieceWriter : IDisposable
     }
     finally
     {
-      Volatile.Write(ref busy, 0);
       Dispose();
+      Exit();
     }
   }
 
   /// <exception cref="InvalidOperationException">The write ended, or runs another request.</exception>
   void Enter()
   {
-    if (Interlocked.Exchange(ref busy, 1) != 0)
-      throw new InvalidOperationException($"{What} takes one request at a time.");
-    if (ended)
-    {
-      Volatile.Write(ref busy, 0);
+    var previous = Interlocked.CompareExchange(ref state, Busy, Idle);
+    if (previous == Ended)
       throw new InvalidOperationException($"{What} ended.");
-    }
+    if (previous == Busy)
+      throw new InvalidOperationException($"{What} takes one request at a time.");
   }
 
-  /// <summary>Ends the write, and lets its volumes go.</summary>
+  // A disconnect may end a busy writer. Only the active operation can then
+  // release its volumes and pass the append turn to the next writer.
+  void Exit()
+  {
+    if (Interlocked.CompareExchange(ref state, Idle, Busy) == Ended)
+      Release();
+  }
+
   public void Dispose()
   {
-    ended = true;
-    Holds.Dispose();
-    OnEnded();
+    if (Interlocked.Exchange(ref state, Ended) == Idle)
+      Release();
     GC.SuppressFinalize(this);
+  }
+
+  void Release()
+  {
+    try { Holds.Dispose(); }
+    finally { OnEnded(); }
   }
 
   /// <summary>What the write lets go as it ends, once.</summary>

@@ -12,26 +12,17 @@ internal sealed class BlobCompaction(BlobStoreCore core) : BlobStorePart(core)
 
   internal async Task CompactAsync(double threshold, CancellationToken cancellationToken)
   {
-    if (!await Core.EnterRoundAsync(cancellationToken).ConfigureAwait(false))
-      return;
-    try
+    foreach (var (record, live) in Volumes.Snapshot())
     {
-      foreach (var (record, live) in Volumes.Snapshot())
-      {
-        cancellationToken.ThrowIfCancellationRequested();
-        if (Core.IsDeleted)
-          return;
-        if (record.State != BlobVolumeState.Sealed || live > (1 - threshold) * record.StoredSize)
-          continue;
-        if (live > 0)
-          await MoveAsync(record, cancellationToken).ConfigureAwait(false);
-        if (!await RetireAsync(record.Number, cancellationToken).ConfigureAwait(false) && !Core.IsDeleted)
-          Blobs.Logger.LogWarning($"Volume {record.Number} of container '{Name}' holds {Volumes.LiveOf(record.Number)} bytes of blobs after compaction.");
-      }
-    }
-    finally
-    {
-      Core.ExitRound();
+      cancellationToken.ThrowIfCancellationRequested();
+      if (Core.IsDeleted)
+        return;
+      if (record.State != BlobVolumeState.Sealed || live > (1 - threshold) * record.StoredSize)
+        continue;
+      if (live > 0)
+        await MoveAsync(record, cancellationToken).ConfigureAwait(false);
+      if (!await RetireAsync(record.Number, cancellationToken).ConfigureAwait(false) && !Core.IsDeleted)
+        Blobs.Logger.LogWarning($"Volume {record.Number} of container '{Name}' holds {Volumes.LiveOf(record.Number)} bytes of blobs after compaction.");
     }
   }
 

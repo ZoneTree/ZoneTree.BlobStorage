@@ -7,30 +7,40 @@ namespace ZoneTree.BlobStorage.Server;
 /// </summary>
 internal sealed class BlobVolumeHolds : IDisposable
 {
-  readonly HashSet<BlobWriterVolume> Held = [];
-  bool released;
+  // Each writer owns its holds exclusively, including during cancellation.
+  BlobWriterVolume first;
+  HashSet<BlobWriterVolume> others;
 
-  /// <summary>Holds a volume an extent of the write went to, while the write's reservation keeps it open.</summary>
   internal void Hold(BlobWriterVolume volume)
   {
-    lock (Held)
-    {
-      if (!released && Held.Add(volume))
-        volume.Hold();
-    }
+    if (first == null)
+      first = volume;
+    else if (first == volume || !(others ??= [first]).Add(volume))
+      return;
+    volume.Hold();
   }
 
-  /// <summary>Ends the write's holds.</summary>
   public void Dispose()
   {
-    BlobWriterVolume[] held;
-    lock (Held)
+    if (first == null)
+      return;
+    var volume = first;
+    first = null;
+    if (others == null)
     {
-      released = true;
-      held = [.. Held];
-      Held.Clear();
-    }
-    foreach (var volume in held)
       volume.Unhold();
+      return;
+    }
+
+    // A failed seal must not leave the rest of the volumes held forever.
+    List<Exception> errors = null;
+    foreach (var held in others)
+    {
+      try { held.Unhold(); }
+      catch (Exception error) { (errors ??= []).Add(error); }
+    }
+    others = null;
+    if (errors != null)
+      throw new AggregateException(errors);
   }
 }

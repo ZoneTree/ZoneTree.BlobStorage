@@ -2,23 +2,8 @@ using ZoneTree.BlobStorage.Protocol;
 
 namespace ZoneTree.BlobStorage.Server;
 
-internal sealed record BlobCopySource(byte[] Record, byte[] Key, IReadOnlyList<BlobPartSummary> Parts, long[] Volumes);
-
-internal sealed class BlobCopies(BlobStoreCore core, BlobVersions versions, BlobDownloads downloads, BlobWrites writes) : BlobStorePart(core)
+internal sealed class BlobCopies(BlobStoreCore core, BlobVersions versions, BlobWrites writes) : BlobStorePart(core)
 {
-  /// <summary>Opens a version of a blob for a copy, its current one or an earlier one, under a lease on what it reads.</summary>
-  /// <exception cref="BlobNotFoundException">No blob has the name, or no version the tag, or the version is a delete marker.</exception>
-  /// <exception cref="BlobConditionFailedException">The conditions do not hold.</exception>
-  internal BlobCopySource OpenSource(string name, string versionTag, BlobConditions conditions, Guid lease)
-  {
-    Core.ThrowIfDeleted();
-    var key = versions.KeyOf(name, versionTag);
-    var record = Core.Find(key) ?? throw Core.NotFound(key);
-    BlobStoreCore.Check(conditions, record, key);
-    var volumes = record.Extents?.Select(extent => extent.Volume).ToArray() ?? [];
-    downloads.TakeLease(lease, record.HasPartRecords ? [record.WriteId] : [], volumes);
-    return new BlobCopySource(record.Encode(), key, record.IsAppendBlob ? downloads.AppendsOf(record) : record.Parts, volumes);
-  }
   internal async Task<BlobProperties> CopyAsync(BlobSession session, string sourceContainerName, string sourceName, string sourceVersionTag,
       BlobConditions sourceConditions, string name, BlobUploadOptions options, CancellationToken cancellationToken)
   {
@@ -31,22 +16,24 @@ internal sealed class BlobCopies(BlobStoreCore core, BlobVersions versions, Blob
     session.Demand(sourceContainer.Item, BlobPermissions.Read);
     var store = sourceContainer.Store;
     using var sourceLease = store.Acquire();
+    var sourceKey = store.Versions.KeyOf(sourceName, sourceVersionTag);
+    var record = store.Core.Find(sourceKey) ?? throw store.Core.NotFound(sourceKey);
+    BlobStoreCore.Check(sourceConditions, record, sourceKey);
+    var copied = new BlobUploadOptions
+    {
+      ContentType = options?.ContentType ?? record.ContentType,
+      Metadata = options?.Metadata ?? record.Metadata,
+      Conditions = options?.Conditions
+    };
+    if (record.IsInline)
+      return (await writes.StoreAsync(key, copied, WireBlobs.ChecksumText(record.Checksum), record.Bytes, link: null, cancellationToken)
+          .ConfigureAwait(false)).Properties(Name, key);
+
     var lease = Guid.NewGuid();
-    var source = store.Copies.OpenSource(sourceName, sourceVersionTag, sourceConditions, lease);
-    using var renewing = new CancellationTokenSource();
-    var record = BlobRecord.Decode(source.Key, source.Record);
-    var renewal = RenewLeaseAsync(store, lease, record, source, renewing.Token);
+    var volumes = record.Extents?.Select(extent => extent.Volume).ToArray() ?? [];
+    store.Core.Leases.Take(lease, record.HasPartRecords ? [record.WriteId] : [], volumes, owned: true);
     try
     {
-      var copied = new BlobUploadOptions
-      {
-        ContentType = options?.ContentType ?? record.ContentType,
-        Metadata = options?.Metadata ?? record.Metadata,
-        Conditions = options?.Conditions
-      };
-      if (record.IsInline)
-        return (await writes.StoreAsync(key, copied, WireBlobs.ChecksumText(record.Checksum), record.Bytes, link: null, cancellationToken)
-            .ConfigureAwait(false)).Properties(Name, key);
       var writeId = Guid.NewGuid();
       var values = new BlobRecordValues(copied, writeId, record.Size, record.Checksum, DateTime.UtcNow.Ticks);
       // The quota is checked before any byte is copied; the admission of the copy's record decides.
@@ -61,9 +48,10 @@ internal sealed class BlobCopies(BlobStoreCore core, BlobVersions versions, Blob
         return (await writes.CommitAsync(key, copied.Conditions, values with { Extents = extents }, cancellationToken).ConfigureAwait(false))
             .Properties(Name, key);
       }
+      var parts = record.IsAppendBlob ? store.Downloads.AppendsOf(record) : record.Parts;
       try
       {
-        foreach (var summary in source.Parts)
+        foreach (var summary in parts)
         {
           var (part, _) = store.Downloads.PartOf(lease, record.WriteId, summary.Number);
           var extents = new BlobExtentLocation[part.Extents.Length];
@@ -75,7 +63,7 @@ internal sealed class BlobCopies(BlobStoreCore core, BlobVersions versions, Blob
           }
           Core.Apply(new BlobChanges().Put(BlobKeys.OfPart(writeId, summary.Number), part with { Extents = extents }));
         }
-        values = record.IsAppendBlob ? values with { Appends = record.Appends } : values with { Parts = [.. source.Parts] };
+        values = record.IsAppendBlob ? values with { Appends = record.Appends } : values with { Parts = parts };
         return (await writes.CommitAsync(key, copied.Conditions, values, cancellationToken).ConfigureAwait(false)).Properties(Name, key);
       }
       catch
@@ -87,25 +75,7 @@ internal sealed class BlobCopies(BlobStoreCore core, BlobVersions versions, Blob
     }
     finally
     {
-      await renewing.CancelAsync().ConfigureAwait(false);
-      await renewal.ConfigureAwait(false);
       store.Downloads.ReleaseLease(lease);
-    }
-  }
-
-  /// <summary>Renews a copy's lease on its source four times as often as it runs out, until the copy ends.</summary>
-  async Task RenewLeaseAsync(BlobContainerStore store, Guid lease, BlobRecord record, BlobCopySource source, CancellationToken cancellationToken)
-  {
-    try
-    {
-      while (true)
-      {
-        await Task.Delay(Options.DownloadLease / 4, cancellationToken).ConfigureAwait(false);
-        store.Downloads.TakeLease(lease, record.HasPartRecords ? [record.WriteId] : [], source.Volumes);
-      }
-    }
-    catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
-    {
     }
   }
 

@@ -34,6 +34,7 @@ internal sealed partial class BlobDatabase : IAsyncDisposable
   readonly AsyncGate catalogWrites = new();
   readonly Lock retention = new();
   readonly AsyncGate reclaiming = new();
+  readonly AsyncGate rounds = new();
   readonly List<Task> cleanups = [];
 
   internal BlobMetadata Metadata { get; }
@@ -138,7 +139,7 @@ internal sealed partial class BlobDatabase : IAsyncDisposable
         continue;
       var end = Math.Max(BlobVolume.HeaderSize, registry.ReachedOf(volume.Number));
       Volumes.Find(store.Id, volume.Number)?.Seal(end);
-      registry.Change(volume.Number, current => current with { State = BlobVolumeState.Sealed, End = end });
+      registry.Seal(volume.Number, end);
     }
   }
 
@@ -170,18 +171,10 @@ internal sealed partial class BlobDatabase : IAsyncDisposable
     // Shared WAL replay preserves the sequence advance before the catalog insert.
     Metadata.Advance(id);
     var entry = NewEntry(item);
-    try
-    {
-      Metadata.Put(item);
-      await Metadata.SyncAsync().ConfigureAwait(false);
-      catalog = catalog.Add(entry);
-      return item;
-    }
-    catch
-    {
-      entry.Store.Dispose();
-      throw;
-    }
+    Metadata.Put(item);
+    await Metadata.SyncAsync().ConfigureAwait(false);
+    catalog = catalog.Add(entry);
+    return item;
   }
 
   internal async Task UpdateAsync(long id, Func<ContainerRecord, ContainerRecord> change, CancellationToken token)
@@ -274,7 +267,6 @@ internal sealed partial class BlobDatabase : IAsyncDisposable
     using var held = await reclaiming.EnterAsync().ConfigureAwait(false);
     try
     {
-      store?.Dispose();
       Volumes.DeleteContainer(id);
       FileStreamProvider.SyncDirectory(Volumes.Directory);
       await Metadata.ReclaimAsync(id).ConfigureAwait(false);
@@ -310,13 +302,18 @@ internal sealed partial class BlobDatabase : IAsyncDisposable
 
   internal async Task RunRoundAsync(CancellationToken token, bool compact = true, bool sweep = true)
   {
+    // Manual rounds and the background loop share the entire sweep, including
+    // orphan and volume removal. Each store lease keeps its files alive.
+    using var round = await rounds.EnterAsync(token).ConfigureAwait(false);
     foreach (var store in Snapshot())
     {
+      token.ThrowIfCancellationRequested();
       using var lease = store.TryAcquire();
       if (lease == null)
         continue;
       try
       {
+        store.Core.Leases.Expire();
         if (sweep)
           await store.Stages.ExpireAsync(token).ConfigureAwait(false);
         if (!compact)
@@ -330,13 +327,16 @@ internal sealed partial class BlobDatabase : IAsyncDisposable
               DateTime.UtcNow.Ticks - volume.RetiredTicks < Options.DownloadLease.Ticks ||
               Environment.TickCount64 - core.OpenedTicks < Options.DownloadLease.TotalMilliseconds)
             continue;
+          BlobDownloadLeases.Removal<long>? removal;
           lock (retention)
+            removal = core.Leases.TryRemoveVolume(volume.Number);
+          if (removal == null)
+            continue;
+          using (removal)
           {
-            if (core.Leases.Keeps(volume.Number))
-              continue;
             Volumes.Delete(store.Id, [volume.Number]);
+            core.Volumes.Remove(volume.Number);
           }
-          core.Volumes.Remove(volume.Number);
         }
       }
       catch (BlobContainerNotFoundException) when (store.IsDeleted) { }
@@ -354,8 +354,6 @@ internal sealed partial class BlobDatabase : IAsyncDisposable
     try
     {
       await Task.WhenAll(cleanups).ConfigureAwait(false);
-      foreach (var store in Snapshot())
-        store.Dispose();
       Volumes.Dispose();
     }
     finally { Metadata.Dispose(); }

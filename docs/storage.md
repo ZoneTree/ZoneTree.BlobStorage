@@ -38,17 +38,35 @@ rebuilding usage and quota counts.
 
 ### Concurrency and deletion
 
-Requests look up a container and its permissions in an immutable catalog
-snapshot. Catalog changes take turns and become visible after WAL sync.
-A backup holds the catalog writer gate while capturing its snapshot and
-volume references, then releases it before copying data.
+Independent blob requests can run concurrently in the same container.
+The following table shows which operations can make one another wait.
 
-Blob mutations use ZoneTree key locks on container-prefixed keys. A blob and
-its versions share a lock. A rename takes both names together, and completing
-an upload takes the upload ID and destination together. ZoneTree orders those
-locks and handles keys that map to the same lock stripe. Appends also queue
-by blob name while their bytes arrive. Quota reservations and volume space
-are coordinated within each container.
+| Scope | What shares the lock or queue | What can continue |
+| --- | --- | --- |
+| Blob or upload key | Mutations take ZoneTree locks on container-prefixed keys. A blob and its versions share a lock. Rename locks both names together. Completion locks the upload and destination together. | Reads and mutations on other lock stripes. ZoneTree orders multi-key locks and handles collisions. |
+| Append target | Appends to one name queue from the start of the append through commit or abort. A disconnect lets an active operation finish before releasing its turn. | Appends to other names. |
+| Container catalog | Catalog writers serialize changes through WAL sync. Backup holds the writer gate while capturing the snapshot and volume references. | Requests read an immutable catalog snapshot. Backup releases the gate before copying files. |
+| Accounts and connections | Account changes and session registration share a gate so registration rechecks the login after authentication. Each connection protects its own list of pending transfers. | Credential lookups read a snapshot. Blob requests read their session's current grants. |
+| Volume writer | Opening a new volume takes a container writer lock. Reserving an offset takes a short lock on the current volume. File handles and flush batches have their own synchronization. | Writers reserve disjoint ranges and release the reservation lock before writing or flushing data. |
+| Reader leases | Each container protects its lease expiry queue and reference counts. Maintenance claims an unused volume or multipart version before removing it. | Storage I/O runs outside the lease lock. Inline reads and inline copies skip leases entirely. |
+| Background work | One maintenance round runs at a time. Deleted containers share a cleanup queue. Backups run one at a time and coordinate snapshot capture with removal of retired volumes. | Ordinary requests continue during scans, file copies and reclamation. |
+
+A write reserves growth in bytes and blob count together with one atomic
+update. This includes writes admitted while quotas are disabled, so a newly
+enabled quota includes outstanding reservations. Equal-size overwrites with
+no change in blob count skip this update. Failed writes return reserved
+capacity. A delete or shrink frees capacity at commit.
+
+Each volume tracks live bytes independently. Compaction can retire only a
+sealed volume with zero live bytes. Retirement and new references compete
+for the same atomic counter. If a change spans several volumes and one has
+already retired, the server rolls back the references it just acquired.
+
+Downloads renew protection for the volumes and multipart versions they use.
+A renewal counts each resource once per lease. Maintenance expires abandoned
+leases even when there is nothing to reclaim. Server-side copies and backups
+keep their references until completion, cancellation or failure, regardless
+of the client lease timeout.
 
 Deleting a container retires its ID. An operation holds a reference to each
 container it uses, including the source of a copy. A backup holds references

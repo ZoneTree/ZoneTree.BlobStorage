@@ -5,7 +5,7 @@ namespace ZoneTree.BlobStorage.Server;
 
 internal sealed class BlobVolumeWriter(BlobDatabase blobs, long container, BlobVolumeRegistry registry)
 {
-  // The volumes a write tries before it fails.
+  // A race with another writer filling a volume costs no I/O attempt.
   const int Attempts = 3;
 
   readonly Lock Gate = new();
@@ -17,7 +17,8 @@ internal sealed class BlobVolumeWriter(BlobDatabase blobs, long container, BlobV
       CancellationToken cancellationToken)
   {
     var length = header.Length + payload.Length;
-    for (var attempt = 1; ; ++attempt)
+    var failures = 0;
+    while (true)
     {
       cancellationToken.ThrowIfCancellationRequested();
       var volume = Current();
@@ -26,20 +27,19 @@ internal sealed class BlobVolumeWriter(BlobDatabase blobs, long container, BlobV
         Replace(volume);
         continue;
       }
-      holds.Hold(volume);
       try
       {
+        holds.Hold(volume);
         await volume.WriteAsync(offset, header, payload, cancellationToken).ConfigureAwait(false);
         return new BlobExtentLocation(volume.Number, offset, header.Length, payload.Length);
       }
       catch (Exception error) when (error is IOException && !cancellationToken.IsCancellationRequested)
       {
-        blobs.Logger.LogWarning(
-            $"Could not write volume {volume.Number} of container {container}; it writes the next: {error.Message}");
         volume.Close();
         Replace(volume);
-        if (attempt == Attempts)
+        if (++failures >= Attempts)
           throw;
+        blobs.Logger.LogWarning($"Could not write volume {volume.Number} of container {container}. Retrying on another volume. {error.Message}");
       }
       finally
       {
@@ -50,113 +50,83 @@ internal sealed class BlobVolumeWriter(BlobDatabase blobs, long container, BlobV
 
   BlobWriterVolume Current()
   {
+    if (Volatile.Read(ref current) is { } volume)
+      return volume;
     lock (Gate)
     {
-      if (current is { IsFilling: true })
-        return current;
+      if (Volatile.Read(ref current) is { } openedByPeer)
+        return openedByPeer;
       blobs.Volumes.EnsureDirectory(container);
       var record = registry.Open(blobs.Options.VolumeSize);
-      return current = new BlobWriterVolume(blobs, container, record.Number, record.Size, registry);
+      var opened = new BlobWriterVolume(blobs, container, record.Number, record.Size, registry);
+      Volatile.Write(ref current, opened);
+      return opened;
     }
   }
 
-  /// <summary>Stops filling a volume that closed, so the next write opens another.</summary>
-  void Replace(BlobWriterVolume volume)
-  {
-    lock (Gate)
-    {
-      if (ReferenceEquals(current, volume))
-        current = null;
-    }
-  }
+  void Replace(BlobWriterVolume volume) => Interlocked.CompareExchange(ref current, null, volume);
 }
 
 internal sealed class BlobWriterVolume(BlobDatabase blobs, long container, long number, long size, BlobVolumeRegistry registry)
 {
-  enum State
-  {
-    Filling,
-    Closed,
-    Sealing
-  }
-
   readonly Lock Gate = new();
   long end = BlobVolume.HeaderSize;
-  int writes;
-  int holds;
-  State state;
-
-  internal long Container => container;
+  bool closed;
+  // One reference while filling, one per reservation and one per outstanding metadata commit.
+  int references = 1;
 
   internal long Number => number;
 
-  internal bool IsFilling
-  {
-    get
-    {
-      lock (Gate)
-        return state == State.Filling;
-    }
-  }
-
-  /// <summary>Reserves the place of an extent; false once the volume is closed, or full, which closes it.</summary>
   internal bool TryReserve(int length, out long offset)
   {
     var stored = BlobExtentFormat.Align(length);
-    long reserved = 0;
-    var taken = false;
-    Change(() =>
+    lock (Gate)
     {
-      if (state != State.Filling)
-        return;
-      if (end + stored > size && end > BlobVolume.HeaderSize)
+      offset = end;
+      if (closed)
+        return false;
+      if (end == BlobVolume.HeaderSize || stored <= size - end)
       {
-        state = State.Closed;
-        return;
+        end += stored;
+        Interlocked.Increment(ref references);
+        return true;
       }
-      reserved = end;
-      end += stored;
-      ++writes;
-      taken = true;
-    });
-    offset = reserved;
-    return taken;
+      closed = true;
+    }
+    Release();
+    return false;
   }
 
-  /// <summary>Writes and flushes an extent to its local volume.</summary>
   internal async Task WriteAsync(long offset, byte[] header, ReadOnlyMemory<byte> payload, CancellationToken cancellationToken)
   {
     await blobs.Volumes.WriteAsync(container, number, size, offset, header, payload, cancellationToken).ConfigureAwait(false);
     await blobs.Volumes.FlushAsync(container, number).ConfigureAwait(false);
   }
 
-  internal void Hold() => Change(() => ++holds);
+  // The writer adds a hold while it still owns the reservation.
+  internal void Hold() => Interlocked.Increment(ref references);
+  internal void Unhold() => Release();
+  internal void EndWrite() => Release();
 
-  internal void Unhold() => Change(() => --holds);
-
-  internal void EndWrite() => Change(() => --writes);
-
-  /// <summary>Takes no more writes: the volume is sealed once no write holds it.</summary>
-  internal void Close() => Change(() =>
-  {
-    if (state == State.Filling)
-      state = State.Closed;
-  });
-
-  /// <summary>Changes the volume under its lock, then starts its seal if it is closed and nothing holds it any more.</summary>
-  void Change(Action change)
+  internal void Close()
   {
     lock (Gate)
     {
-      change();
-      if (state != State.Closed || writes != 0 || holds != 0)
+      if (closed)
         return;
-      state = State.Sealing;
+      closed = true;
     }
+    Release();
+  }
+
+  void Release()
+  {
+    if (Interlocked.Decrement(ref references) != 0)
+      return;
     using var activity = blobs.TryEnterContainer(container);
     if (activity == null)
       return;
     blobs.Volumes.Find(container, number)?.Seal(end);
-    registry.Change(number, record => record with { State = BlobVolumeState.Sealed, End = end });
+    registry.Seal(number, end);
   }
 }

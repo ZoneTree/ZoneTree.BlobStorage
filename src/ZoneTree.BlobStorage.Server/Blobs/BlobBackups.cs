@@ -17,7 +17,7 @@ internal sealed class BlobBackups : IDisposable
     var volumes = core.Volumes.Snapshot();
     kept = volumes.Where(v => v.Record.State != BlobVolumeState.Retired).Select(v => v.Record.Number).ToHashSet();
     next = volumes.Length == 0 ? 1 : volumes[^1].Record.Number + 1;
-    core.Leases.PinBackup(lease, kept);
+    core.Leases.Take(lease, [], [.. kept], owned: true);
     lifetime = store.Acquire();
   }
 
@@ -32,7 +32,7 @@ internal sealed class BlobBackups : IDisposable
       if (length > BlobVolume.HeaderSize)
         Files.Add((record.Number, length));
     }
-    core.Leases.PinBackup(lease, Files.Select(v => v.Number));
+    core.Leases.Take(lease, [], [.. Files.Select(v => v.Number)], owned: true);
   }
 
   public void Dispose()
