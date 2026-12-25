@@ -1,6 +1,6 @@
 # Operating ztblobd on Linux
 
-[Overview](../README.md) · [Client guide](client.md) · [Storage and backups](storage.md) · [Publishing](releasing.md)
+[Overview](../README.md) · [Feature matrix](feature-matrix.md) · [Client guide](client.md) · [Storage and backups](storage.md) · [Publishing](releasing.md)
 
 ## Install the command
 

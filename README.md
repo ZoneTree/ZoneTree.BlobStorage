@@ -4,6 +4,7 @@ A single-server blob store for Linux. Run the Native AOT daemon **`ztblobd`**
 or host the same storage engine in a .NET 11 application. One process owns the
 data directory. Clients connect over TCP or a Unix socket.
 
+[Feature matrix](https://github.com/ZoneTree/ZoneTree.BlobStorage/blob/main/docs/feature-matrix.md) ·
 [Client guide](https://github.com/ZoneTree/ZoneTree.BlobStorage/blob/main/docs/client.md) ·
 [Daemon and systemd](https://github.com/ZoneTree/ZoneTree.BlobStorage/blob/main/docs/ztblobd.md) ·
 [Storage and recovery](https://github.com/ZoneTree/ZoneTree.BlobStorage/blob/main/docs/storage.md) ·

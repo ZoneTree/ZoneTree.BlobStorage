@@ -1,6 +1,6 @@
 # Storage, hosting and recovery
 
-[Overview](../README.md) · [Client guide](client.md) · [Daemon guide](ztblobd.md)
+[Overview](../README.md) · [Feature matrix](feature-matrix.md) · [Client guide](client.md) · [Daemon guide](ztblobd.md)
 
 ## Data layout
 
