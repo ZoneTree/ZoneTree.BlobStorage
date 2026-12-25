@@ -105,7 +105,7 @@ internal sealed class BlobVersions(BlobStoreCore core) : BlobStorePart(core)
     Core.ThrowUnlessWritable(name);
     var key = BlobKeys.OfBlob(name);
     BlobRecord restored;
-    using (await Core.LockAsync(name).ConfigureAwait(false))
+    using (await Records.LockAsync(key, cancellationToken).ConfigureAwait(false))
     {
       Core.ThrowIfDeleted();
       var (archived, version) = Find(name, versionTag)
@@ -115,7 +115,7 @@ internal sealed class BlobVersions(BlobStoreCore core) : BlobStorePart(core)
       var existing = Core.FindReplaced(key, out _);
       BlobStoreCore.Check(conditions, existing, key);
       restored = version.MovedTo(archived, key);
-      await Core.ApplyAsync(Replace(new BlobChanges(), key, existing, restored, DateTime.UtcNow.Ticks).Delete(archived)).ConfigureAwait(false);
+      Core.Apply(Replace(new BlobChanges(), key, existing, restored, DateTime.UtcNow.Ticks).Delete(archived));
     }
     await Records.SyncWalAsync(cancellationToken).ConfigureAwait(false);
     return restored.Properties(Name, key);
@@ -130,14 +130,15 @@ internal sealed class BlobVersions(BlobStoreCore core) : BlobStorePart(core)
   {
     Core.ThrowUnlessWritable(name);
     ArgumentNullException.ThrowIfNull(versionTag);
-    using (await Core.LockAsync(name).ConfigureAwait(false))
+    var key = BlobKeys.OfBlob(name);
+    using (await Records.LockAsync(key, cancellationToken).ConfigureAwait(false))
     {
       Core.ThrowIfDeleted();
-      if (Core.Find(BlobKeys.OfBlob(name))?.VersionTag == versionTag)
+      if (Core.Find(key)?.VersionTag == versionTag)
         throw new ArgumentException($"Version '{versionTag}' is the current version of blob '{name}': a delete of the blob removes it.", nameof(versionTag));
       if (Find(name, versionTag) is not { } found)
         return false;
-      await Core.ApplyAsync(new BlobChanges().Delete(found.Key)).ConfigureAwait(false);
+      Core.Apply(new BlobChanges().Delete(found.Key));
     }
     await Records.SyncWalAsync(cancellationToken).ConfigureAwait(false);
     return true;

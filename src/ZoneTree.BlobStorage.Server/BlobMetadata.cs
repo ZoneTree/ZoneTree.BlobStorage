@@ -20,21 +20,26 @@ internal sealed class BlobMetadata : IDisposable
   static byte[] UserKey(string name) => CompositeKey.Create(0L, "user", name);
 
   readonly FileStream ownership;
-  readonly IMaintainer maintainer;
-  internal IZoneTree<byte[], byte[]> Tree { get; }
+  IMaintainer maintainer;
+  internal IZoneTree<byte[], byte[]> Tree { get; private set; }
   internal long Last { get; private set; }
 
   internal static ZoneTreeFactory<byte[], byte[]> Factory(string path) =>
       new ZoneTreeFactory<byte[], byte[]>(new MetadataFiles()).SetDataDirectory(path)
           .ConfigureWriteAheadLogOptions(wal => wal.Mode = WriteAheadLogMode.Shared);
 
-  internal BlobMetadata(string directory, bool requireExisting = false)
+  BlobMetadata(string directory)
+  {
+    ownership = new FileStream(Path.Combine(directory, "server.lock"), FileMode.OpenOrCreate, FileAccess.ReadWrite, FileShare.None);
+  }
+
+  internal static async Task<BlobMetadata> OpenAsync(string directory, bool requireExisting = false)
   {
     if (!OperatingSystem.IsLinux())
       throw new PlatformNotSupportedException("Blob storage requires Linux.");
     if (!requireExisting)
       Directory.CreateDirectory(directory);
-    ownership = new FileStream(Path.Combine(directory, "server.lock"), FileMode.OpenOrCreate, FileAccess.ReadWrite, FileShare.None);
+    var metadata = new BlobMetadata(directory);
     try
     {
       var path = Path.Combine(directory, DirectoryName);
@@ -42,29 +47,30 @@ internal sealed class BlobMetadata : IDisposable
       {
         if (requireExisting || Directory.EnumerateFileSystemEntries(directory).Any(entry => Path.GetFileName(entry) != "server.lock"))
           throw new InvalidDataException("Missing shared blob metadata. Initialize in an empty directory or restore a compatible backup.");
-        Create(directory, path);
+        await CreateAsync(directory, path).ConfigureAwait(false);
       }
       if (new DirectoryInfo(path).LinkTarget != null || File.GetUnixFileMode(path) != PrivateDirectory)
         throw new IOException($"Expected a private metadata directory (0700) at {path}.");
-      Tree = Factory(path).Open();
-      maintainer = Tree.CreateMaintainer();
-      if (!Tree.TryGet(Sequence, out var bytes))
+      metadata.Tree = Factory(path).Open();
+      metadata.maintainer = metadata.Tree.CreateMaintainer();
+      if (!metadata.Tree.TryGet(Sequence, out var bytes))
         throw new InvalidDataException("Missing container sequence.");
       var header = BlobDatabase.ReadCatalog(bytes);
       if (header.Items.Count != 0)
         throw new InvalidDataException("Invalid container sequence.");
-      Last = header.Last;
+      metadata.Last = header.Last;
+      return metadata;
     }
     catch
     {
-      Dispose();
+      metadata.Dispose();
       throw;
     }
   }
 
   // The sequence must be durable before a new tree is discoverable on restart.
   [System.Runtime.Versioning.SupportedOSPlatform("linux")]
-  static void Create(string directory, string path)
+  static async Task CreateAsync(string directory, string path)
   {
     var pending = Path.Combine(directory, $".metadata-{Guid.NewGuid():N}");
     Directory.CreateDirectory(pending, PrivateDirectory);
@@ -73,7 +79,7 @@ internal sealed class BlobMetadata : IDisposable
       using (var tree = Factory(pending).Create())
       {
         tree.Upsert(Sequence, BlobDatabase.EncodeCatalog(0, []));
-        tree.SyncWalAsync().GetAwaiter().GetResult();
+        await tree.SyncWalAsync().ConfigureAwait(false);
       }
       var files = new LocalFileStreamProvider();
       files.SyncDirectory(pending);
@@ -118,7 +124,7 @@ internal sealed class BlobMetadata : IDisposable
   // The empty entry records a pending deletion until every key and volume is gone.
   internal void Drop(long id) => Tree.Upsert(ContainerKey(id), BlobDatabase.EncodeCatalog(id, []));
 
-  internal void Reclaim(long id)
+  internal Task ReclaimAsync(long id)
   {
     var prefix = CompositeKey.Create(id);
     using var rows = Tree.CreateIterator(IteratorType.NoRefresh, contributeToTheBlockCache: false);
@@ -126,10 +132,10 @@ internal sealed class BlobMetadata : IDisposable
     while (rows.Next() && rows.CurrentKey.AsSpan().StartsWith(prefix))
       Tree.ForceDelete(rows.CurrentKey);
     Tree.ForceDelete(ContainerKey(id));
-    Sync();
+    return SyncAsync();
   }
 
-  internal void Sync() => Tree.SyncWalAsync().GetAwaiter().GetResult();
+  internal Task SyncAsync() => Tree.SyncWalAsync();
 
   static byte[] EncodeUser(ZoneTreeBlobUser user)
   {

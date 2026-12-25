@@ -28,7 +28,7 @@ internal sealed class BlobUploads(BlobStoreCore core, BlobVersions versions) : B
     var target = name == null ? BlobKeys.OfStage(writeId) : BlobKeys.OfBlob(name);
     Core.ThrowUnlessRoomFor(() => versions.PlanReplacing(target, new BlobRecordValues(options, writeId, 1, 0, DateTime.UtcNow.Ticks)));
     var record = new BlobUploadRecord(name, options ?? new BlobUploadOptions(), DateTime.UtcNow.Ticks, ephemeral);
-    await Core.ApplyAsync(new BlobChanges().Put(BlobKeys.OfUpload(writeId), record.Encode())).ConfigureAwait(false);
+    Core.Apply(new BlobChanges().Put(BlobKeys.OfUpload(writeId), record.Encode()));
     await Records.SyncWalAsync(cancellationToken).ConfigureAwait(false);
     return (writeId, record.StartedTicks);
   }
@@ -72,11 +72,11 @@ internal sealed class BlobUploads(BlobStoreCore core, BlobVersions versions) : B
   {
     ArgumentOutOfRangeException.ThrowIfLessThan(number, 1, nameof(number));
     ArgumentOutOfRangeException.ThrowIfGreaterThan(number, BlobLimits.MaximumParts, nameof(number));
-    using (await Core.LockAsync(BlobKeys.UploadId(writeId)).ConfigureAwait(false))
+    using (await Records.LockAsync(BlobKeys.OfUpload(writeId), cancellationToken).ConfigureAwait(false))
     {
       if (!Find(writeId).TargetOf(writeId).AsSpan().SequenceEqual(target))
         throw new ArgumentException($"Upload '{BlobKeys.UploadId(writeId)}' creates another blob.", nameof(target));
-      await Core.ApplyAsync(new BlobChanges().Put(BlobKeys.OfPart(writeId, number), part)).ConfigureAwait(false);
+      Core.Apply(new BlobChanges().Put(BlobKeys.OfPart(writeId, number), part));
     }
     await Records.SyncWalAsync(cancellationToken).ConfigureAwait(false);
   }
@@ -93,7 +93,7 @@ internal sealed class BlobUploads(BlobStoreCore core, BlobVersions versions) : B
     var upload = Find(writeId);
     var target = upload.TargetOf(writeId);
     BlobRecord stored;
-    using (await Core.LockAsync(BlobKeys.LockOf(target), BlobKeys.UploadId(writeId)).ConfigureAwait(false))
+    using (await Records.LockManyAsync(target, BlobKeys.OfUpload(writeId), cancellationToken).ConfigureAwait(false))
     {
       Find(writeId);
       var existing = Core.FindReplaced(target, out _);
@@ -121,7 +121,7 @@ internal sealed class BlobUploads(BlobStoreCore core, BlobVersions versions) : B
       var kept = chosen.ToHashSet();
       foreach (var number in parts.Keys.Where(number => !kept.Contains(number)))
         changes.Delete(BlobKeys.OfPart(writeId, number));
-      await Core.ApplyAsync(changes).ConfigureAwait(false);
+      Core.Apply(changes);
     }
     await Records.SyncWalAsync(cancellationToken).ConfigureAwait(false);
     Counts.Uploaded(stored.Size);
@@ -131,13 +131,13 @@ internal sealed class BlobUploads(BlobStoreCore core, BlobVersions versions) : B
   /// <summary>Aborts an upload: its record goes now, its parts once no download reads them; nothing if no upload has the id.</summary>
   internal async Task AbortAsync(Guid writeId, CancellationToken cancellationToken)
   {
-    using (await Core.LockAsync(BlobKeys.UploadId(writeId)).ConfigureAwait(false))
+    var key = BlobKeys.OfUpload(writeId);
+    using (await Records.LockAsync(key, cancellationToken).ConfigureAwait(false))
     {
       Core.ThrowIfDeleted();
-      var key = BlobKeys.OfUpload(writeId);
       if (!Records.TryGet(key, out _))
         return;
-      await Core.ApplyAsync(new BlobChanges().Delete(key)).ConfigureAwait(false);
+      Core.Apply(new BlobChanges().Delete(key));
       Core.QueueOrphan(writeId);
     }
     await Records.SyncWalAsync(cancellationToken).ConfigureAwait(false);
@@ -198,7 +198,7 @@ internal sealed class BlobUploads(BlobStoreCore core, BlobVersions versions) : B
   /// parts of a version a download pinned wait, as do all of them while the downloads that began with an earlier holder
   /// of the records may still take their leases again.
   /// </summary>
-  internal async Task DeleteOrphansAsync()
+  internal async Task DeleteOrphansAsync(CancellationToken cancellationToken)
   {
     if (Environment.TickCount64 - Core.OpenedTicks < Options.DownloadLease.TotalMilliseconds)
       return;
@@ -206,13 +206,13 @@ internal sealed class BlobUploads(BlobStoreCore core, BlobVersions versions) : B
     {
       if (Core.IsDeleted || Leases.Pins(writeId))
         continue;
-      using (await Core.LockAsync(BlobKeys.UploadId(writeId)).ConfigureAwait(false))
+      using (await Records.LockAsync(BlobKeys.OfUpload(writeId), cancellationToken).ConfigureAwait(false))
       {
         // An upload under the id began again: its parts are not orphans.
         if (!Records.TryGet(BlobKeys.OfUpload(writeId), out _))
         {
           foreach (var number in Core.ReadParts(writeId).Keys)
-            await Core.ApplyAsync(new BlobChanges().Delete(BlobKeys.OfPart(writeId, number))).ConfigureAwait(false);
+            Core.Apply(new BlobChanges().Delete(BlobKeys.OfPart(writeId, number)));
         }
       }
       Core.ForgetOrphan(writeId);

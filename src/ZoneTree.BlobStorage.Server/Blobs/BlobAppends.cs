@@ -79,7 +79,7 @@ internal sealed class BlobAppends(BlobStoreCore core) : BlobStorePart(core)
   {
     var key = append.Key;
     BlobRecord stored;
-    using (await Core.LockKeyAsync(key).ConfigureAwait(false))
+    using (await Records.LockAsync(key, cancellationToken).ConfigureAwait(false))
     {
       Core.ThrowIfDeleted();
       var existing = Core.FindReplaced(key, out var exists);
@@ -89,7 +89,7 @@ internal sealed class BlobAppends(BlobStoreCore core) : BlobStorePart(core)
       if (ChangeOf(key, append.WriteId, append.Number, existing, append.Creation, part, DateTime.UtcNow.Ticks) is not { } change)
         return existing.Properties(Name, key);
       stored = change.Stored;
-      await Core.ApplyAsync(change.Changes).ConfigureAwait(false);
+      Core.Apply(change.Changes);
     }
     await Records.SyncWalAsync(cancellationToken).ConfigureAwait(false);
     Counts.Uploaded(part.Size);

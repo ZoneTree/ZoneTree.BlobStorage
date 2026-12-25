@@ -92,7 +92,7 @@ public sealed class ServiceTests
   }
 
   [Test]
-  public void FlagsSkipPromptsAndTheWizardUsesTheSameInitAndReadinessChecks()
+  public async Task FlagsSkipPromptsAndTheWizardUsesTheSameInitAndReadinessChecks()
   {
     Assert.That(Run("install", [.. Options, "--name", "default", "--admin", "dbadmin", "--listen=127.0.0.1:9001", "--no-autostart"],
         Script("", Secret, Secret, ""), password: null), Is.Zero, output.ToString());
@@ -105,7 +105,7 @@ public sealed class ServiceTests
     Assert.That(host.Commands, Has.Some.StartsWith($"runuser -u zt -- {unit.Executable} init"));
     var config = unit.Root.ReadConfig();
     Assert.That(config.Listen, Is.EqualTo(new[] { "127.0.0.1:9001", "unix:" + Path.Combine(unit.Data, "ztblobd.sock") }));
-    using (var metadata = new BlobMetadata(unit.Root.Data, requireExisting: true))
+    using (var metadata = await BlobMetadata.OpenAsync(unit.Root.Data, requireExisting: true))
       Assert.That(metadata.ReadUsers().Single().Name, Is.EqualTo("dbadmin"));
     Assert.That(File.ReadAllText(unit.Root.ConfigFile), Does.Not.Contain(Secret));
     Assert.That(ServiceUnit.Read(unit.Instance, host.UnitPath), Is.EqualTo(unit));

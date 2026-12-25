@@ -47,45 +47,38 @@ internal sealed class BlobStages : BlobStorePart
     return new BlobStage(properties.Reference, properties, new DateTimeOffset(record.Link?.ExpiresTicks ?? 0, TimeSpan.Zero));
   }
 
-  async Task<bool> ReleaseLockedAsync(byte[] key)
-  {
-    await Core.ApplyAsync(new BlobChanges().Delete(key)).ConfigureAwait(false);
-    Counts.Deleted();
-    return true;
-  }
-
   internal async Task ExpireAsync(CancellationToken cancellationToken)
   {
     var now = DateTime.UtcNow.Ticks;
     foreach (var (id, link) in Expirations)
     {
       if (link.HasExpired(now))
-        await ReleaseExpiredAsync(id, now).ConfigureAwait(false);
+        await ReleaseExpiredAsync(id, now, cancellationToken).ConfigureAwait(false);
     }
-    await Records.SyncWalAsync(cancellationToken).ConfigureAwait(false);
   }
 
-  async Task<bool> ReleaseExpiredAsync(Guid id, long now)
+  async Task ReleaseExpiredAsync(Guid id, long now, CancellationToken cancellationToken)
   {
     var key = BlobKeys.OfStage(id);
-    using (await Core.LockKeyAsync(key).ConfigureAwait(false))
+    using (await Records.LockAsync(key, cancellationToken).ConfigureAwait(false))
     {
       Core.ThrowIfDeleted();
       var record = Core.FindReplaced(key, out var exists);
       if (!exists)
       {
         Expirations.TryRemove(id, out _);
-        return false;
+        return;
       }
       // A record that cannot be read stays for whoever looks into it.
       if (record?.Link is not { } link)
-        return false;
+        return;
       if (!link.HasExpired(now))
       {
         Track(key, record);
-        return false;
+        return;
       }
-      return await ReleaseLockedAsync(key).ConfigureAwait(false);
+      Core.Apply(new BlobChanges().Delete(key));
+      Counts.Deleted();
     }
   }
 }

@@ -35,10 +35,10 @@ public sealed class SharedMetadataTests
     Assert.That(physical, Is.EqualTo(first));
     Assert.That(second, Is.Not.EqualTo(first));
     var intent = BlobKeys.OfIntent(1);
-    await leftRows.UpsertValueAsync(intent, BlobChanges.EncodeIntent([(key, null)]));
-    await rightRows.UpsertValueAsync(intent, BlobChanges.EncodeIntent([(key, second)]));
+    leftRows.Upsert(intent, BlobChanges.EncodeIntent([(key, null)]));
+    rightRows.Upsert(intent, BlobChanges.EncodeIntent([(key, second)]));
     tree.Maintenance.MoveMutableSegmentForward();
-    await rightRows.DeleteKeyAsync(key);
+    rightRows.Delete(key);
     await rightRows.SyncWalAsync();
     await host.RestartAsync();
     Assert.That((await (await host.Storage.GetContainerAsync("left")).ListAsync()).Blobs, Is.Empty);
@@ -62,15 +62,15 @@ public sealed class SharedMetadataTests
     var path = host.ContainerDirectory("files");
     var rows = host.Store("files").Core.Records;
     for (var i = 0; i < 2048; ++i)
-      await rows.UpsertValueAsync(BlobKeys.OfBlob("key" + i), [1]);
+      rows.Upsert(BlobKeys.OfBlob("key" + i), [1]);
     host.Database.Metadata.Tree.Maintenance.MoveMutableSegmentForward();
-    BlobDatabase.RequestGroup newer;
-    using (host.Database.Enter())
+    BlobContainerStore.Lease newer;
+    using (host.Store("files").Acquire())
     {
       Assert.That(await host.Storage.DeleteContainerAsync("files"), Is.True);
       await host.Storage.CreateContainerAsync("files");
       Assert.That(Directory.Exists(path), Is.True, "An older request may still need the old volumes.");
-      newer = host.Database.Enter();
+      newer = host.Store("files").Acquire();
     }
     var next = host.Store("files").Id;
     using (newer)
@@ -84,7 +84,7 @@ public sealed class SharedMetadataTests
     files = await host.Storage.GetContainerAsync("files");
     await files.UploadAsync("shared", new byte[9000]);
     host.Database.Metadata.Drop(next);
-    host.Database.Metadata.Sync();
+    await host.Database.Metadata.SyncAsync();
     await host.RestartAsync();
     await TestServer.WaitUntilAsync(() => !host.Database.Metadata.Tree.ContainsKey(BlobMetadata.ContainerKey(next)));
     Assert.That(await host.Storage.GetContainerNamesAsync(), Is.EqualTo(new[] { "other" }));
@@ -146,7 +146,7 @@ public sealed class SharedMetadataTests
     Assert.That(File.ReadAllText(data.ConfigFile), Does.Not.Contain("test-password"));
     Assert.That(await Cli.RunAsync(["user", "--data", data.Root, "--user", "admin"],
         name => name == "ZTBLOBD_ADMIN_PASSWORD" ? "changed-password" : null, default), Is.Zero);
-    using var reopened = new BlobMetadata(data.Data, true);
+    using var reopened = await BlobMetadata.OpenAsync(data.Data, true);
     var changed = reopened.ReadUsers().Single();
     Assert.That(changed.StoredKey.ToArray(), Is.Not.EqualTo(admin.StoredKey.ToArray()));
     Assert.That(changed.IsAdmin && changed.CanCreate, Is.True);
@@ -155,10 +155,10 @@ public sealed class SharedMetadataTests
   [Test]
   public async Task ReopeningWaitsForATransientWalTailLockButNotForAnotherServer()
   {
-    using (var metadata = new BlobMetadata(root.FullName))
+    using (var metadata = await BlobMetadata.OpenAsync(root.FullName))
     {
-      metadata.Sync();
-      Assert.Throws<IOException>(() => new BlobMetadata(root.FullName, true));
+      await metadata.SyncAsync();
+      await Assert.ThrowsAsync<IOException>(() => BlobMetadata.OpenAsync(root.FullName, true));
     }
     var tail = Directory.EnumerateFiles(root.FullName, "*.wal.tail", SearchOption.AllDirectories).Single();
     using var pin = File.Open(tail, FileMode.Open, FileAccess.ReadWrite, FileShare.None);
@@ -167,17 +167,17 @@ public sealed class SharedMetadataTests
       await Task.Delay(25);
       pin.Dispose();
     });
-    using var reopened = new BlobMetadata(root.FullName, true);
+    using var reopened = await BlobMetadata.OpenAsync(root.FullName, true);
     await release;
     Assert.That(reopened.Last, Is.Zero);
   }
 
   [Test]
-  public void MissingMetadataDoesNotInitializeOverExistingData()
+  public async Task MissingMetadataDoesNotInitializeOverExistingData()
   {
     var path = Path.Combine(root.FullName, "unrecognized");
     File.WriteAllText(path, "preserve");
-    Assert.Throws<InvalidDataException>(() => new BlobMetadata(root.FullName));
+    await Assert.ThrowsAsync<InvalidDataException>(() => BlobMetadata.OpenAsync(root.FullName));
     Assert.That(File.ReadAllText(path), Is.EqualTo("preserve"));
     Assert.That(Directory.Exists(Path.Combine(root.FullName, BlobMetadata.DirectoryName)), Is.False);
   }

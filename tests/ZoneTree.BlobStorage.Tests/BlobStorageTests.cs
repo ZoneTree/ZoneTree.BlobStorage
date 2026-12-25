@@ -72,18 +72,18 @@ public sealed class BlobStorageTests
     await host.StopAsync();
     var path = Path.Combine(DataDirectory, BlobMetadata.DirectoryName);
     var key = BlobMetadata.ContainerKey(1);
-    void ToggleDamage()
+    async Task ToggleDamageAsync()
     {
       using var tree = BlobMetadata.Factory(path).Open();
       Assert.That(tree.TryGet(key, out var bytes), Is.True);
       bytes = bytes.ToArray();
       bytes[^1] ^= 1;
       tree.Upsert(key, bytes);
-      tree.SyncWalAsync().GetAwaiter().GetResult();
+      await tree.SyncWalAsync();
     }
-    ToggleDamage();
+    await ToggleDamageAsync();
     await Assert.ThrowsAsync<InvalidDataException>(() => host.StartAgainAsync());
-    ToggleDamage();
+    await ToggleDamageAsync();
     await host.StartAgainAsync();
     container = await host.Storage.GetContainerAsync("data");
     Assert.That(await ReadAllAsync(await container.DownloadAsync("sample")), Is.EqualTo(original));
@@ -671,6 +671,43 @@ public sealed class BlobStorageTests
     CompactionInterval = TimeSpan.FromHours(1),
     DownloadLease = TestServer.TestLease
   };
+
+  [Test]
+  public async Task DisconnectWaitsForAnUploadLockWithoutBlockingOtherConnections()
+  {
+    await using var host = await TestServer.StartAsync(DataDirectory);
+    var files = await host.Storage.CreateContainerAsync("files");
+    var records = host.Store("files").Core.Records;
+    await using var client = await host.ConnectAsAsync("ops", "ops-secret-0123456789");
+    var remote = await client.GetContainerAsync("files");
+    using var gated = new GatedStream(new byte[WireBlobs.MaximumPieceBytes + 1], WireBlobs.MaximumPieceBytes);
+    var pending = remote.UploadAsync("interrupted", gated);
+    try
+    {
+      await gated.Reached.WaitAsync(TimeSpan.FromSeconds(10));
+      byte[] key;
+      using (var rows = records.CreateIterator())
+      {
+        rows.Seek(BlobKeys.EveryUpload.Lower);
+        Assert.That(rows.Next() && BlobKeys.EveryUpload.Contains(rows.CurrentKey), Is.True);
+        key = rows.CurrentKey;
+      }
+      using (await records.LockAsync(key))
+      {
+        await client.DisposeAsync();
+        await TestServer.WaitUntilAsync(() => host.Server.ConnectionCount == 1);
+        Assert.That(records.TryGet(key, out _), Is.True);
+        Assert.That((await files.ListAsync()).Blobs, Is.Empty);
+      }
+      await TestServer.WaitUntilAsync(() => !records.TryGet(key, out _));
+    }
+    finally
+    {
+      gated.Release();
+      await ((Task)pending).ConfigureAwait(ConfigureAwaitOptions.SuppressThrowing);
+    }
+    Assert.That(pending.IsFaulted || pending.IsCanceled, Is.True);
+  }
 
   /// <summary>A stream that reads its bytes up to a position, then waits there until it is released.</summary>
   sealed class GatedStream(byte[] content, int gateAt) : Stream

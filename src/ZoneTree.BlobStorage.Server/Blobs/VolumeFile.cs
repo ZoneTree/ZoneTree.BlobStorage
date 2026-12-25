@@ -15,6 +15,10 @@ internal abstract class VolumeFile : IDisposable
 
   internal abstract void SetLength(long length);
 
+  internal abstract void WriteHeader(ReadOnlySpan<byte> header);
+
+  internal abstract int Read(long offset, Span<byte> buffer);
+
   /// <summary>Writes bytes at a position, the second ones after the first.</summary>
   internal abstract ValueTask WriteAsync(long offset, ReadOnlyMemory<byte> first, ReadOnlyMemory<byte> second, CancellationToken cancellationToken);
 
@@ -41,6 +45,21 @@ internal sealed class LocalVolumeFile : VolumeFile
   internal override long Length => RandomAccess.GetLength(Handle);
 
   internal override void SetLength(long length) => RandomAccess.SetLength(Handle, length);
+
+  internal override void WriteHeader(ReadOnlySpan<byte> header) => RandomAccess.Write(Handle, header, 0);
+
+  internal override int Read(long offset, Span<byte> buffer)
+  {
+    var total = 0;
+    while (total < buffer.Length)
+    {
+      var read = RandomAccess.Read(Handle, buffer[total..], offset + total);
+      if (read == 0)
+        break;
+      total += read;
+    }
+    return total;
+  }
 
   internal override ValueTask WriteAsync(long offset, ReadOnlyMemory<byte> first, ReadOnlyMemory<byte> second, CancellationToken cancellationToken)
       => second.IsEmpty
@@ -102,23 +121,35 @@ internal sealed class StreamVolumeFile : VolumeFile
     return ValueTask.CompletedTask;
   }
 
+  internal override void WriteHeader(ReadOnlySpan<byte> header)
+  {
+    lock (Gate)
+    {
+      Stream.Position = 0;
+      Stream.Write(header);
+    }
+  }
+
   internal override ValueTask<int> ReadAsync(long offset, Memory<byte> buffer, CancellationToken cancellationToken)
+      => ValueTask.FromResult(Read(offset, buffer.Span));
+
+  internal override int Read(long offset, Span<byte> buffer)
   {
     var total = 0;
     lock (Gate)
     {
       if (offset >= Stream.Length)
-        return ValueTask.FromResult(0);
+        return 0;
       Stream.Position = offset;
       while (total < buffer.Length)
       {
-        var read = Stream.Read(buffer.Span[total..]);
+        var read = Stream.Read(buffer[total..]);
         if (read == 0)
           break;
         total += read;
       }
     }
-    return ValueTask.FromResult(total);
+    return total;
   }
 
   internal override void Flush()

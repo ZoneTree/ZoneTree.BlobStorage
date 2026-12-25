@@ -159,6 +159,7 @@ Both `ZoneTreeBlobClient` and `ZoneTreeBlobServer` implement [`IBlobUserManageme
 | Feature | How it works | Setting or trigger |
 | --- | --- | --- |
 | Shared metadata | One raw ZoneTree stores the catalog, account verifiers and container records. ID prefixes isolate containers. | One maintainer and one shared write-ahead log (WAL) per store. |
+| Concurrent mutations | ZoneTree locks the affected container-prefixed keys. Renames and upload completion acquire both keys in one call. | Catalog reads use a snapshot. [Locking and deletion](storage.md#concurrency-and-deletion) |
 | Durable writes | Flush new volume data before publishing references. Sync the WAL before acknowledging durable writes. | Automatic on writes. |
 | Crash recovery | Replay unfinished multi-key changes, recover volumes and rebuild usage counts. | Automatic on opening the store. |
 | Inline storage | Small payloads can live with their metadata. | `InlineSize` defaults to 4 KiB. Zero disables inlining. Maximum 64 KiB. |
@@ -168,7 +169,7 @@ Both `ZoneTreeBlobClient` and `ZoneTreeBlobServer` implement [`IBlobUserManageme
 | Space reclamation | Compact eligible sealed volumes, retire old volumes and clean orphaned parts. | `CompactionThreshold` defaults to 50% unused, `CompactionInterval` to one minute. |
 | Stage expiration | Background scans release expired stages. | `StageLifetime` defaults to one day, `StageSweepInterval` to one hour. |
 | Interrupted writes | Discard abandoned temporary transfers. Explicit multipart uploads remain resumable. | Disconnect and startup cleanup. |
-| Container reclamation | Retire the ID, wait for earlier requests to drain, then remove its records and volumes. | Background cleanup retries unfinished drops at startup. |
+| Container reclamation | Retire the ID and reclaim records and volumes after operations using that container drain. | Background cleanup retries unfinished drops at startup. |
 
 ## Backup and restore
 

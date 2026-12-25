@@ -8,7 +8,6 @@ internal sealed class LocalVolumes : IDisposable
 {
   readonly BlobDatabase Database;
   readonly ConcurrentDictionary<(long Container, long Number), Lazy<BlobVolume>> OpenVolumes = new();
-  readonly Lock CreateGate = new();
   long bytesWritten;
   long bytesRead;
   volatile bool closed;
@@ -32,61 +31,55 @@ internal sealed class LocalVolumes : IDisposable
     ObjectDisposedException.ThrowIf(closed, this);
     if (!OpenVolumes.TryGetValue((container, number), out var opening))
     {
-      // A copy's file is created or replaced under the gate, with its entry, so none is opened a second time meanwhile.
-      lock (CreateGate)
-        opening = EntryOf(container, number);
-      if (opening == null)
+      var path = PathOf(container, number);
+      if (!Database.FileStreamProvider.FileExists(path))
         return null;
+      opening = OpenVolumes.GetOrAdd((container, number), new Lazy<BlobVolume>(
+          () => BlobVolume.Open(Database.FileStreamProvider, path, container, number, Database.Logger, OnDeleted)));
     }
-    return VolumeOf(container, number, opening);
-  }
-
-  Lazy<BlobVolume> EntryOf(long container, long number)
-  {
-    if (OpenVolumes.TryGetValue((container, number), out var opening))
-      return opening;
-    var path = PathOf(container, number);
-    if (!Database.FileStreamProvider.FileExists(path))
+    try
+    {
+      return Resolve(container, number, opening);
+    }
+    catch (FileNotFoundException)
+    {
       return null;
-    return OpenVolumes.GetOrAdd((container, number), _ => new Lazy<BlobVolume>(
-        () => BlobVolume.Open(Database.FileStreamProvider, path, container, number, Database.Logger, OnDeleted)));
+    }
   }
 
-  /// <summary>The copy an entry opens; null if its file went meanwhile, whose entry then goes too.</summary>
-  BlobVolume VolumeOf(long container, long number, Lazy<BlobVolume> opening)
+  // Open and create compete for the same entry. Only its winning factory runs.
+  BlobVolume Resolve(long container, long number, Lazy<BlobVolume> opening)
   {
     try
     {
       return opening.Value;
     }
-    catch (FileNotFoundException)
+    catch
     {
       OpenVolumes.TryRemove(new KeyValuePair<(long, long), Lazy<BlobVolume>>((container, number), opening));
-      return null;
+      throw;
     }
+  }
+
+  // Called by the container's writer before it issues the first reservation.
+  internal void EnsureDirectory(long container)
+  {
+    var directory = DirectoryOf(container);
+    var files = Database.FileStreamProvider;
+    if (files.DirectoryExists(directory))
+      return;
+    files.CreateDirectory(directory);
+    files.SyncDirectory(Directory);
+    files.SyncDirectory(Path.GetDirectoryName(Directory));
   }
 
   BlobVolume GetOrCreate(long container, long number, long size)
   {
-    var volume = Find(container, number);
-    if (volume != null)
-      return volume;
-    lock (CreateGate)
-    {
-      if (EntryOf(container, number) is { } opening && VolumeOf(container, number, opening) is { } found)
-        return found;
-      var directory = DirectoryOf(container);
-      var files = Database.FileStreamProvider;
-      if (!files.DirectoryExists(directory))
-      {
-        files.CreateDirectory(directory);
-        files.SyncDirectory(Directory);
-        files.SyncDirectory(Path.GetDirectoryName(Directory));
-      }
-      var created = BlobVolume.Create(files, directory, container, number, size, OnDeleted);
-      OpenVolumes[(container, number)] = new Lazy<BlobVolume>(created);
-      return created;
-    }
+    if (Find(container, number) is { } existing)
+      return existing;
+    var opening = OpenVolumes.GetOrAdd((container, number), new Lazy<BlobVolume>(
+        () => BlobVolume.Create(Database.FileStreamProvider, DirectoryOf(container), container, number, size, OnDeleted)));
+    return Resolve(container, number, opening);
   }
 
   /// <summary>Writes an extent of a volume at the place its writer reserved, creating the copy first.</summary>
@@ -135,7 +128,6 @@ internal sealed class LocalVolumes : IDisposable
 
   void OnDeleted(BlobVolume volume)
   {
-    OpenVolumes.TryRemove((volume.ContainerId, volume.Number), out _);
     try
     {
       if (Database.FileStreamProvider.FileExists(volume.Path))
@@ -145,9 +137,13 @@ internal sealed class LocalVolumes : IDisposable
     {
       Database.Logger.LogError($"Deleting the file of volume {volume.Number} of the container with id {volume.ContainerId} failed.", error);
     }
+    finally
+    {
+      OpenVolumes.TryRemove((volume.ContainerId, volume.Number), out _);
+    }
   }
 
-  internal IReadOnlyList<long> Containers()
+  IReadOnlyList<long> Containers()
   {
     var files = Database.FileStreamProvider;
     if (!files.DirectoryExists(Directory))
@@ -181,8 +177,21 @@ internal sealed class LocalVolumes : IDisposable
     var bytes = 0L;
     foreach (var container in Containers())
     {
-      foreach (var number in Kept(container))
-        bytes += Find(container, number)?.Length ?? 0;
+      // Counting bytes must never reopen a file whose owner is being reclaimed.
+      try
+      {
+        foreach (var number in Kept(container))
+        {
+          if (OpenVolumes.TryGetValue((container, number), out var open) && open.IsValueCreated)
+            bytes += open.Value.Length;
+          else if (new FileInfo(PathOf(container, number)) is { Exists: true } file)
+            bytes += file.Length;
+        }
+      }
+      catch (DirectoryNotFoundException)
+      {
+        // The container was reclaimed during enumeration.
+      }
     }
     return bytes;
   }

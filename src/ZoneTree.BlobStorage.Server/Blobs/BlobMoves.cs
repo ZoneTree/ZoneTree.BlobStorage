@@ -25,7 +25,7 @@ internal sealed class BlobMoves(BlobStoreCore core, BlobVersions versions) : Blo
     var from = BlobKeys.OfBlob(name);
     var to = BlobKeys.OfBlob(newName);
     BlobRecord moved;
-    using (await Core.LockAsync(name, newName).ConfigureAwait(false))
+    using (await Records.LockManyAsync(from, to, cancellationToken).ConfigureAwait(false))
     {
       Core.ThrowIfDeleted();
       var record = Core.Find(from) ?? throw Core.NotFound(from);
@@ -37,7 +37,7 @@ internal sealed class BlobMoves(BlobStoreCore core, BlobVersions versions) : Blo
       var changes = versions.Replace(new BlobChanges(), to, replaced, moved, now).Delete(from);
       if (versions.Versioning)
         BlobVersions.MarkDeleted(changes, name, now);
-      await Core.ApplyAsync(changes).ConfigureAwait(false);
+      Core.Apply(changes);
     }
     await Records.SyncWalAsync(cancellationToken).ConfigureAwait(false);
     return moved.Properties(Name, to);

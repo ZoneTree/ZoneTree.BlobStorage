@@ -22,28 +22,45 @@ internal sealed class BoundedStream(Stream source, long limit) : Stream
   public override void SetLength(long value) => throw new NotSupportedException();
   public override void Write(byte[] buffer, int offset, int count) => throw new NotSupportedException();
 
-  public override int Read(byte[] buffer, int offset, int count)
-      => ReadAsync(buffer.AsMemory(offset, count)).AsTask().GetAwaiter().GetResult();
+  public override int Read(byte[] buffer, int offset, int count) => Read(buffer.AsSpan(offset, count));
+
+  public override int Read(Span<byte> buffer)
+  {
+    var prefix = Prepare(buffer, out var length);
+    return length == 0 ? prefix : prefix + Consume(source.Read(buffer.Slice(prefix, length)));
+  }
+
+  public override Task<int> ReadAsync(byte[] buffer, int offset, int count, CancellationToken cancellationToken)
+      => ReadAsync(buffer.AsMemory(offset, count), cancellationToken).AsTask();
 
   public override async ValueTask<int> ReadAsync(Memory<byte> buffer, CancellationToken cancellationToken = default)
   {
-    if (remaining == 0 || buffer.IsEmpty)
-      return 0;
-    var written = 0;
-    if (ahead >= 0)
+    var prefix = Prepare(buffer.Span, out var length);
+    if (length == 0)
+      return prefix;
+    var read = await source.ReadAsync(buffer.Slice(prefix, length), cancellationToken).ConfigureAwait(false);
+    return prefix + Consume(read);
+  }
+
+  int Prepare(Span<byte> buffer, out int length)
+  {
+    var prefix = 0;
+    if (remaining > 0 && !buffer.IsEmpty && ahead >= 0)
     {
-      buffer.Span[0] = (byte)ahead;
+      buffer[0] = (byte)ahead;
       ahead = -1;
       --remaining;
-      written = 1;
-      buffer = buffer[1..];
-      if (remaining == 0 || buffer.IsEmpty)
-        return written;
+      prefix = 1;
     }
-    var read = await source.ReadAsync(buffer[..(int)Math.Min(buffer.Length, remaining)], cancellationToken).ConfigureAwait(false);
+    length = (int)Math.Min(buffer.Length - prefix, remaining);
+    return prefix;
+  }
+
+  int Consume(int read)
+  {
     if (read == 0)
       SourceEnded = true;
     remaining -= read;
-    return written + read;
+    return read;
   }
 }

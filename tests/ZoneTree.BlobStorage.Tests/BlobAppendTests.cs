@@ -154,8 +154,8 @@ public sealed class BlobAppendTests
     Assert.That(records.TryGet(key, out var blob), Is.True);
     var partKey = BlobKeys.OfPart(BlobRecord.Decode(key, blob).WriteId, 1);
     Assert.That(records.TryGet(partKey, out var part), Is.True);
-    await records.UpsertValueAsync(BlobKeys.OfIntent(1), BlobChanges.EncodeIntent(new (byte[], byte[])[] { (partKey, part), (key, blob) }));
-    await records.DeleteKeyAsync(key);
+    records.Upsert(BlobKeys.OfIntent(1), BlobChanges.EncodeIntent(new (byte[], byte[])[] { (partKey, part), (key, blob) }));
+    records.Delete(key);
     await records.SyncWalAsync();
 
     // The store opens on its first use, and finishes the append.

@@ -335,8 +335,8 @@ public sealed class BlobVersionTests
     {
       (kept, record.MovedTo(key, kept).Encode()), (key, null), (BlobKeys.OfVersion("page", now + 1, marker.WriteId), marker.Encode())
     };
-    await records.UpsertValueAsync(BlobKeys.OfIntent(1), BlobChanges.EncodeIntent(changes));
-    await records.UpsertValueAsync(kept, changes[0].Item2);
+    records.Upsert(BlobKeys.OfIntent(1), BlobChanges.EncodeIntent(changes));
+    records.Upsert(kept, changes[0].Item2);
     await records.SyncWalAsync();
 
     await host.RestartAsync();

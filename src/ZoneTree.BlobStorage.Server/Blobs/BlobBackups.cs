@@ -4,19 +4,21 @@ namespace ZoneTree.BlobStorage.Server;
 internal sealed class BlobBackups : IDisposable
 {
   readonly BlobStoreCore core;
+  readonly BlobContainerStore.Lease lifetime;
   readonly Guid lease = Guid.NewGuid();
   readonly HashSet<long> kept;
   readonly long next;
   internal long Id => core.Id;
   internal List<(long Number, long Length)> Files { get; } = [];
 
-  internal BlobBackups(BlobStoreCore core)
+  internal BlobBackups(BlobContainerStore store)
   {
-    this.core = core;
+    core = store.Core;
     var volumes = core.Volumes.Snapshot();
     kept = volumes.Where(v => v.Record.State != BlobVolumeState.Retired).Select(v => v.Record.Number).ToHashSet();
     next = volumes.Length == 0 ? 1 : volumes[^1].Record.Number + 1;
     core.Leases.PinBackup(lease, kept);
+    lifetime = store.Acquire();
   }
 
   // Include volumes created between taking the initial lease and freezing the snapshot.
@@ -33,5 +35,9 @@ internal sealed class BlobBackups : IDisposable
     core.Leases.PinBackup(lease, Files.Select(v => v.Number));
   }
 
-  public void Dispose() => core.Leases.Release(lease);
+  public void Dispose()
+  {
+    core.Leases.Release(lease);
+    lifetime.Dispose();
+  }
 }

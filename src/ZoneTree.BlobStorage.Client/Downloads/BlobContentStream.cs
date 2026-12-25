@@ -64,8 +64,12 @@ internal sealed class BlobContentStream : Stream
   public override void SetLength(long value) => throw new NotSupportedException();
   public override void Write(byte[] buffer, int offset, int count) => throw new NotSupportedException();
 
+  // Stream.Read is synchronous. Only a remote read-ahead miss needs to wait.
   public override int Read(byte[] buffer, int offset, int count)
-      => ReadAsync(buffer.AsMemory(offset, count)).AsTask().GetAwaiter().GetResult();
+  {
+    var read = ReadAsync(buffer.AsMemory(offset, count));
+    return read.IsCompletedSuccessfully ? read.Result : read.AsTask().GetAwaiter().GetResult();
+  }
 
   public override Task<int> ReadAsync(byte[] buffer, int offset, int count, CancellationToken cancellationToken)
       => ReadAsync(buffer.AsMemory(offset, count), cancellationToken).AsTask();

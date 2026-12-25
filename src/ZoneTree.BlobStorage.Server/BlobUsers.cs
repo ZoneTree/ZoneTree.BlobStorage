@@ -115,11 +115,7 @@ internal sealed class BlobUsers(BlobDatabase database, IEnumerable<ZoneTreeBlobU
       }
       if (updated == null)
       {
-        database.RemoveGrants(change.Name);
-        if (persist)
-          await database.Metadata.DeleteUserAsync(change.Name).ConfigureAwait(false);
-        else
-          await database.Metadata.Tree.SyncWalAsync().ConfigureAwait(false);
+        await database.DeleteUserAsync(change.Name, persist).ConfigureAwait(false);
         logins.Remove(change.Name);
       }
       else

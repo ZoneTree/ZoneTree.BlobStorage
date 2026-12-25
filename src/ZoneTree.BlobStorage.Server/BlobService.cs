@@ -17,16 +17,16 @@ internal sealed class BlobService
     this.database = database;
     Serve(WireUsers.List, BlobTarget.None, null, (request, _, token) => users.ListAsync(request.Session, token));
     Serve(WireUsers.Change, BlobTarget.None, null, (request, change, token) => users.ChangeAsync(request.Session, change, token));
-    ServeNow(CreateContainer, BlobTarget.None, null, (request, creation) =>
+    Serve(CreateContainer, BlobTarget.None, null, async (request, creation, token) =>
     {
-      var item = database.Create(request.Session, creation.Name, false, creation.ExcludedFromBackups,
-          new(creation.Versioning, creation.Quota), creation.Permissions);
+      var item = await database.CreateAsync(request.Session, creation.Name, false, creation.ExcludedFromBackups,
+          new(creation.Versioning, creation.Quota), creation.Permissions, token).ConfigureAwait(false);
       return (item.Id, item.Name);
     });
-    ServeNow(GetOrCreateContainer, BlobTarget.None, null, (request, creation) =>
+    Serve(GetOrCreateContainer, BlobTarget.None, null, async (request, creation, token) =>
     {
-      var item = database.Create(request.Session, creation.Name, true, creation.ExcludedFromBackups,
-          new(creation.Versioning, creation.Quota), creation.Permissions);
+      var item = await database.CreateAsync(request.Session, creation.Name, true, creation.ExcludedFromBackups,
+          new(creation.Versioning, creation.Quota), creation.Permissions, token).ConfigureAwait(false);
       return (item.Id, item.Name);
     });
     ServeStep(WireBlobCalls.Backup, BlobTarget.None, null, (request, name, token) => request.Session.Admin
@@ -34,16 +34,16 @@ internal sealed class BlobService
     ServeNow(GetContainer, BlobTarget.Named, BlobPermissions.None, (request, _) => (request.Store.Id, request.Store.Name));
     ServeNow(ContainerProperties, BlobTarget.Named, BlobPermissions.None, (request, _) => database.Get(request.Store.Id).Properties);
     ServeNow(ListContainers, BlobTarget.None, null, (request, _) => database.List(request.Session));
-    ServeNow(DeleteContainer, BlobTarget.Named, null, (request, _) => database.Delete(request.Session, request.Name));
+    Serve(DeleteContainer, BlobTarget.Named, null, (request, _, token) => database.DeleteAsync(request.Session, request.Name, token));
     ServeNow(ServerStatistics, BlobTarget.None, null, (request, _) => request.Session.Admin ? database.Statistics() :
         throw new UnauthorizedAccessException("Server statistics require administrator access."));
     ServeNow(GetPermissions, BlobTarget.Store, BlobPermissions.Administer, (request, _) => database.Get(request.Store.Id).Permissions);
-    ServeStepNow(SetPermissions, BlobTarget.Store, BlobPermissions.Administer, (request, permissions) =>
-        database.Update(request.Store.Id, item =>
+    ServeStep(SetPermissions, BlobTarget.Store, BlobPermissions.Administer, (request, permissions, token) =>
+        database.UpdateAsync(request.Store.Id, item =>
         {
           request.Session.Demand(item, BlobPermissions.Administer);
           return item with { Permissions = permissions };
-        }));
+        }, token));
     ServeStep(SetVersioning, BlobTarget.Store, BlobPermissions.Administer,
         (request, enabled, token) => request.Store.Versions.SetVersioningAsync(enabled, token));
     ServeStep(SetQuota, BlobTarget.Store, BlobPermissions.Administer, (request, quota, token) => request.Store.Quotas.SetAsync(quota, token));
@@ -167,11 +167,12 @@ internal sealed class BlobService
     if (request.Service != WireBlobs.Service || request.Operation != WireBlobs.ReadExtent)
       throw new InvalidOperationException("Unknown stream.");
     var reader = new FormatReader(request.Payload);
-    var container = database.Get(reader.ReadLong());
-    session.Demand(container, BlobPermissions.Read);
+    var container = database.Lookup(reader.ReadLong());
+    session.Demand(container.Item, BlobPermissions.Read);
+    using var lease = container.Store.Acquire();
     var (key, writeId, index, extent, offset, count) = BlobExtentReadRequest.ReadFields(ref reader);
     reader.EnsureEnd();
-    return SocketStreamResponse.Success(BlobExtentStream.Open(database.Volumes, container.Id, key, writeId, index, extent, offset, count));
+    return SocketStreamResponse.Success(BlobExtentStream.Open(database.Volumes, container.Item.Id, key, writeId, index, extent, offset, count));
   }
 
   void Serve<T, R>(WireCall<T, R> call, BlobTarget target, BlobPermissions? required, Func<BlobRequest, T, CancellationToken, Task<R>> handler)
@@ -185,10 +186,11 @@ internal sealed class BlobService
       BlobContainerStore store = null;
       if (required.HasValue)
       {
-        var item = target == BlobTarget.Named ? database.Get(name) : database.Get(writer?.Container ?? id);
-        session.Demand(item, required.Value);
-        store = database.Store(item.Id);
+        var entry = target == BlobTarget.Named ? database.Lookup(name) : database.Lookup(writer?.Container ?? id);
+        session.Demand(entry.Item, required.Value);
+        store = entry.Store;
       }
+      using var lease = store?.Acquire();
       var fields = call.Request.Read(ref reader);
       reader.EnsureEnd();
       var reply = await handler(new BlobRequest(session, name, store, (id, writer)), fields, token).ConfigureAwait(false);

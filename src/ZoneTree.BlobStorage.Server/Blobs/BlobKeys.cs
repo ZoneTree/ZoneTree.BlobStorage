@@ -109,19 +109,8 @@ internal static class BlobKeys
   internal static bool IsBlobKey(ReadOnlySpan<byte> key)
       => Blobs.TryDecode(key, out var name) && BlobNames.IsBlob(name) || Stages.TryDecode(key, out _);
 
-  /// <summary>
-  /// The text whose stripe's lock the writes of a blob's record take: its name for a blob with one, which every
-  /// write of the name and of its earlier versions shares, its id's text after <c>s</c> for a staged blob, and how
-  /// messages name it for any other.
-  /// </summary>
-  internal static string LockOf(ReadOnlySpan<byte> key)
-  {
-    if (Blobs.TryDecode(key, out var name))
-      return name;
-    if (Versions.TryDecode(key, out var version))
-      return version.Item1;
-    return Stages.TryDecode(key, out var stage) ? Stage + UploadId(stage) : Describe(key);
-  }
+  internal static byte[] LockOf(byte[] key)
+      => Versions.TryDecode(key, out var version) ? OfBlob(version.Item1) : key;
 
   /// <summary>
   /// How messages name what a key holds: a blob, an earlier version of one, a staged blob, a part, an upload, a

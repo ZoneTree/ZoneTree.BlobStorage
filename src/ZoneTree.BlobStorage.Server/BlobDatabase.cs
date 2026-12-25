@@ -1,4 +1,5 @@
 using System.Buffers;
+using System.Collections.Immutable;
 using ZoneTree.AbstractFileStream;
 using ZoneTree.Logging;
 
@@ -11,14 +12,29 @@ internal sealed record ContainerRecord(long Id, string Name, bool Excluded, Blob
   internal BlobContainerProperties Properties => new(Name, Excluded, Settings.Versioning, Settings.Quota);
 }
 
-internal sealed partial class BlobDatabase : IDisposable
+internal sealed partial class BlobDatabase : IAsyncDisposable
 {
-  readonly Lock gate = new();
-  readonly Dictionary<long, ContainerRecord> catalog = [];
-  readonly Dictionary<string, long> names = new(StringComparer.Ordinal);
-  readonly Dictionary<long, BlobContainerStore> stores = [];
-  Task reclamation = Task.CompletedTask;
-  RequestGroup requests = new();
+  internal sealed record Entry(ContainerRecord Item, BlobContainerStore Store);
+
+  // Publish both indexes together after the catalog write is durable. Ordinary
+  // requests read a single immutable snapshot without entering the writer gate.
+  sealed record Catalog(ImmutableDictionary<string, long> Names, ImmutableDictionary<long, Entry> Entries)
+  {
+    internal Catalog Add(Entry entry) => new(Names.Add(entry.Item.Name, entry.Item.Id), Entries.Add(entry.Item.Id, entry));
+    internal Catalog Remove(ContainerRecord item) => new(Names.Remove(item.Name), Entries.Remove(item.Id));
+    internal Catalog Update(ContainerRecord item) => this with
+    {
+      Entries = Entries.SetItem(item.Id, Entries[item.Id] with { Item = item })
+    };
+
+    internal Entry Find(string name) => Names.TryGetValue(name, out var id) ? Entries[id] : null;
+  }
+
+  volatile Catalog catalog = new(ImmutableDictionary.Create<string, long>(StringComparer.Ordinal), ImmutableDictionary<long, Entry>.Empty);
+  readonly AsyncGate catalogWrites = new();
+  readonly Lock retention = new();
+  readonly AsyncGate reclaiming = new();
+  readonly List<Task> cleanups = [];
 
   internal BlobMetadata Metadata { get; }
   internal string DataDirectory { get; }
@@ -27,31 +43,39 @@ internal sealed partial class BlobDatabase : IDisposable
   internal BlobStorageOptions Options { get; }
   internal LocalVolumes Volumes { get; }
 
-  internal BlobDatabase(string directory, BlobStorageOptions options, IZoneTreeLogger logger, bool requireExisting = false)
+  BlobDatabase(string directory, BlobStorageOptions options, IZoneTreeLogger logger, BlobMetadata metadata)
   {
-    options.Validate();
-    DataDirectory = Path.GetFullPath(directory);
+    DataDirectory = directory;
     Options = options;
     Logger = logger;
-    Metadata = new BlobMetadata(DataDirectory, requireExisting);
+    Metadata = metadata;
     Volumes = new LocalVolumes(this);
+  }
+
+  internal static async Task<BlobDatabase> OpenAsync(string directory, BlobStorageOptions options, IZoneTreeLogger logger,
+      bool requireExisting = false)
+  {
+    options.Validate();
+    directory = Path.GetFullPath(directory);
+    var metadata = await BlobMetadata.OpenAsync(directory, requireExisting).ConfigureAwait(false);
+    var database = new BlobDatabase(directory, options, logger, metadata);
     try
     {
       List<long> dropped = [];
-      Metadata.ReadContainers(item =>
+      metadata.ReadContainers(item => database.catalog = database.catalog.Add(database.NewEntry(item)), dropped.Add);
+      Directory.CreateDirectory(database.Volumes.Directory);
+      foreach (var store in database.Snapshot())
       {
-        catalog.Add(item.Id, item);
-        names.Add(item.Name, item.Id);
-      }, dropped.Add);
-      Directory.CreateDirectory(Volumes.Directory);
-      foreach (var item in catalog.Values)
-        Open(item, false);
+        await store.LoadAsync().ConfigureAwait(false);
+        database.RecoverVolumes(store);
+      }
       foreach (var id in dropped)
-        ScheduleCleanup(id);
+        database.ScheduleCleanup(id);
+      return database;
     }
     catch
     {
-      Dispose();
+      await database.DisposeAsync().ConfigureAwait(false);
       throw;
     }
   }
@@ -100,14 +124,7 @@ internal sealed partial class BlobDatabase : IDisposable
     return (nextId, items);
   }
 
-  void Open(ContainerRecord item, bool create)
-  {
-    var records = new BlobRecords(Metadata.Tree, item.Id);
-    var store = BlobContainerStore.Open(this, item, records);
-    stores.Add(item.Id, store);
-    if (!create)
-      RecoverVolumes(store);
-  }
+  Entry NewEntry(ContainerRecord item) => new(item, new BlobContainerStore(this, item, new BlobRecords(Metadata.Tree, item.Id)));
 
   void RecoverVolumes(BlobContainerStore store)
   {
@@ -121,120 +138,112 @@ internal sealed partial class BlobDatabase : IDisposable
         continue;
       var end = Math.Max(BlobVolume.HeaderSize, registry.ReachedOf(volume.Number));
       Volumes.Find(store.Id, volume.Number)?.Seal(end);
-      registry.ChangeAsync(volume.Number, current => current with { State = BlobVolumeState.Sealed, End = end }).GetAwaiter().GetResult();
+      registry.Change(volume.Number, current => current with { State = BlobVolumeState.Sealed, End = end });
     }
   }
 
-  internal ContainerRecord Create(BlobSession session, string name, bool getOrCreate, bool excluded, BlobContainerSettings settings,
-      ObjectPermissions permissions)
+  internal async Task<ContainerRecord> CreateAsync(BlobSession session, string name, bool getOrCreate, bool excluded,
+      BlobContainerSettings settings, ObjectPermissions permissions, CancellationToken token)
   {
     BlobNames.ValidateContainer(name);
     settings.Quota?.Validate();
     permissions?.Validate();
-    lock (gate)
+    if (getOrCreate && catalog.Find(name) is { } found)
     {
-      if (names.TryGetValue(name, out var existing))
-      {
-        if (!getOrCreate)
-          throw new BlobContainerAlreadyExistsException($"Container '{name}' already exists.");
-        session.Demand(catalog[existing], BlobPermissions.None);
-        return catalog[existing];
-      }
-      if (!session.Admin && !session.CanCreate)
-        throw new UnauthorizedAccessException("Creating containers requires server write access.");
-      var id = checked(Metadata.Last + 1);
-      while (Path.Exists(Volumes.DirectoryOf(id)))
-        id = checked(id + 1);
-      var item = new ContainerRecord(id, name, excluded, settings, permissions ?? ObjectPermissions.Private(session.Principal));
-      // Shared WAL replay preserves the sequence advance before the catalog insert.
-      Metadata.Advance(id);
-      Open(item, true);
-      try { Metadata.Put(item); }
-      catch
-      {
-        stores.Remove(id, out var store);
-        store.Dispose();
-        throw;
-      }
-      catalog.Add(id, item);
-      names.Add(name, id);
-      Metadata.Sync();
+      session.Demand(found.Item, BlobPermissions.None);
+      return found.Item;
+    }
+    using var held = await catalogWrites.EnterAsync(token).ConfigureAwait(false);
+    if (catalog.Find(name) is { } existing)
+    {
+      if (!getOrCreate)
+        throw new BlobContainerAlreadyExistsException($"Container '{name}' already exists.");
+      session.Demand(existing.Item, BlobPermissions.None);
+      return existing.Item;
+    }
+    if (!session.Admin && !session.CanCreate)
+      throw new UnauthorizedAccessException("Creating containers requires server write access.");
+    var id = checked(Metadata.Last + 1);
+    while (Path.Exists(Volumes.DirectoryOf(id)))
+      id = checked(id + 1);
+    var item = new ContainerRecord(id, name, excluded, settings, permissions ?? ObjectPermissions.Private(session.Principal));
+    // Shared WAL replay preserves the sequence advance before the catalog insert.
+    Metadata.Advance(id);
+    var entry = NewEntry(item);
+    try
+    {
+      Metadata.Put(item);
+      await Metadata.SyncAsync().ConfigureAwait(false);
+      catalog = catalog.Add(entry);
       return item;
+    }
+    catch
+    {
+      entry.Store.Dispose();
+      throw;
     }
   }
 
-  internal void Update(long id, Func<ContainerRecord, ContainerRecord> change)
+  internal async Task UpdateAsync(long id, Func<ContainerRecord, ContainerRecord> change, CancellationToken token)
   {
-    lock (gate)
-    {
-      var updated = change(Get(id));
-      Metadata.Put(updated);
-      catalog[id] = updated;
-      Metadata.Sync();
-    }
+    using var held = await catalogWrites.EnterAsync(token).ConfigureAwait(false);
+    var updated = change(Get(id));
+    Metadata.Put(updated);
+    await Metadata.SyncAsync().ConfigureAwait(false);
+    catalog = catalog.Update(updated);
   }
 
   // The account writer serializes name reuse. Put the grant removals before the
   // login deletion in the shared WAL so a crash cannot leave a deleted name with grants.
-  internal void RemoveGrants(string name)
+  internal async Task DeleteUserAsync(string name, bool persist)
   {
-    lock (gate)
+    using var held = await catalogWrites.EnterAsync().ConfigureAwait(false);
+    var next = catalog;
+    foreach (var entry in catalog.Entries.Values)
     {
-      foreach (var item in catalog.Values.Where(c => c.Permissions.Principals.ContainsKey(name)).ToArray())
-      {
-        var grants = new Dictionary<string, BlobPermissions>(item.Permissions.Principals, StringComparer.Ordinal);
-        grants.Remove(name);
-        var updated = item with { Permissions = item.Permissions with { Principals = grants } };
-        Metadata.Put(updated);
-        catalog[item.Id] = updated;
-      }
+      var item = entry.Item;
+      if (!item.Permissions.Principals.ContainsKey(name))
+        continue;
+      var grants = new Dictionary<string, BlobPermissions>(item.Permissions.Principals, StringComparer.Ordinal);
+      grants.Remove(name);
+      var updated = item with { Permissions = item.Permissions with { Principals = grants } };
+      Metadata.Put(updated);
+      next = next.Update(updated);
     }
+    if (persist)
+      await Metadata.DeleteUserAsync(name).ConfigureAwait(false);
+    else
+      await Metadata.SyncAsync().ConfigureAwait(false);
+    catalog = next;
   }
 
-  internal bool Delete(BlobSession session, string name)
+  internal async Task<bool> DeleteAsync(BlobSession session, string name, CancellationToken token)
   {
-    lock (gate)
-    {
-      if (!names.TryGetValue(name, out var id))
-        return false;
-      var item = catalog[id];
-      session.Demand(item, BlobPermissions.Administer);
-      Metadata.Drop(id);
-      catalog.Remove(id);
-      names.Remove(name);
-      stores[id].Delete();
-      Metadata.Sync();
-      ScheduleCleanup(id);
-      return true;
-    }
+    using var held = await catalogWrites.EnterAsync(token).ConfigureAwait(false);
+    var entry = catalog.Find(name);
+    if (entry == null)
+      return false;
+    session.Demand(entry.Item, BlobPermissions.Administer);
+    Metadata.Drop(entry.Item.Id);
+    await Metadata.SyncAsync().ConfigureAwait(false);
+    catalog = catalog.Remove(entry.Item);
+    ScheduleCleanup(entry.Item.Id, entry.Store);
+    entry.Store.Delete();
+    return true;
   }
 
-  internal ContainerRecord Get(string name)
-  {
-    lock (gate)
-      return names.TryGetValue(name, out var id) ? catalog[id] : throw new BlobContainerNotFoundException($"Container '{name}' does not exist.");
-  }
+  internal Entry Lookup(string name) => catalog.Find(name)
+      ?? throw new BlobContainerNotFoundException($"Container '{name}' does not exist.");
 
-  internal ContainerRecord Get(long id)
-  {
-    lock (gate)
-      return catalog.GetValueOrDefault(id) ?? throw new BlobContainerNotFoundException($"Container {id} no longer exists.");
-  }
+  internal Entry Lookup(long id) => catalog.Entries.GetValueOrDefault(id)
+      ?? throw new BlobContainerNotFoundException($"Container {id} no longer exists.");
 
-  internal BlobContainerStore Store(long id)
-  {
-    lock (gate)
-    {
-      Get(id);
-      return stores[id];
-    }
-  }
+  internal ContainerRecord Get(string name) => Lookup(name).Item;
+  internal ContainerRecord Get(long id) => Lookup(id).Item;
+  internal BlobContainerStore Store(long id) => Lookup(id).Store;
 
-  internal string[] List(BlobSession session)
-  {
-    lock (gate)
-      return catalog.Values.Where(session.Visible).Select(item => item.Name).Order(StringComparer.Ordinal).ToArray();
-  }
+  internal string[] List(BlobSession session) => catalog.Entries.Values.Select(e => e.Item)
+      .Where(session.Visible).Select(item => item.Name).Order(StringComparer.Ordinal).ToArray();
 
   internal BlobServerStatistics Statistics()
   {
@@ -242,72 +251,38 @@ internal sealed partial class BlobDatabase : IDisposable
     return new(stats.Length, stats.Sum(s => s.Blobs), stats.Sum(s => s.Bytes), Volumes.StoredBytes(), Volumes.BytesWritten, Volumes.BytesRead);
   }
 
-  BlobContainerStore[] Snapshot()
-  {
-    lock (gate)
-      return catalog.Keys.Select(id => stores[id]).ToArray();
-  }
-
-  // A request can touch multiple containers. Only requests already in flight
-  // at deletion can still hold the old store. New traffic must not delay cleanup.
-  internal sealed class RequestGroup : IDisposable
-  {
-    // One reference belongs to the database until it switches to the next group.
-    int references = 1;
-    internal readonly TaskCompletionSource Drained = new(TaskCreationOptions.RunContinuationsAsynchronously);
-
-    internal RequestGroup Acquire()
-    {
-      Interlocked.Increment(ref references);
-      return this;
-    }
-
-    public void Dispose()
-    {
-      if (Interlocked.Decrement(ref references) == 0)
-        Drained.SetResult();
-    }
-  }
-
-  internal RequestGroup Enter()
-  {
-    lock (gate)
-      return requests.Acquire();
-  }
+  BlobContainerStore[] Snapshot() => catalog.Entries.Values.Select(entry => entry.Store).ToArray();
 
   // A session can release a multipart writer after the container was dropped.
   // Never let its final seal recreate records in a reclaimed prefix.
-  internal RequestGroup TryEnterContainer(long id)
+  internal BlobContainerStore.Lease? TryEnterContainer(long id) => catalog.Entries.GetValueOrDefault(id)?.Store.TryAcquire();
+
+  // Called by the catalog writer or during recovery. Wait for this store alone
+  // before queuing the scan so a busy store never delays another deletion.
+  void ScheduleCleanup(long id, BlobContainerStore store = null)
   {
-    lock (gate)
-      return catalog.ContainsKey(id) ? requests.Acquire() : null;
+    cleanups.RemoveAll(static task => task.IsCompleted);
+    cleanups.Add(CleanupAsync(id, store));
   }
 
-  // Called under gate or on startup. Serializing cleanup also covers older
-  // groups that could still be using a container dropped by a later request.
-  void ScheduleCleanup(long id)
+  async Task CleanupAsync(long id, BlobContainerStore store)
   {
-    stores.Remove(id, out var store);
-    var old = requests;
-    requests = new();
-    old.Dispose();
-    var previous = reclamation;
-    reclamation = Task.Run(async () =>
+    if (store != null)
+      await store.Drained.ConfigureAwait(false);
+    else
+      await Task.CompletedTask.ConfigureAwait(ConfigureAwaitOptions.ForceYielding);
+    using var held = await reclaiming.EnterAsync().ConfigureAwait(false);
+    try
     {
-      await previous.ConfigureAwait(false);
-      await old.Drained.Task.ConfigureAwait(false);
-      try
-      {
-        store?.Dispose();
-        Volumes.DeleteContainer(id);
-        FileStreamProvider.SyncDirectory(Volumes.Directory);
-        Metadata.Reclaim(id);
-      }
-      catch (Exception error)
-      {
-        Logger.LogError($"Cannot reclaim container {id}. Startup will retry.", error);
-      }
-    });
+      store?.Dispose();
+      Volumes.DeleteContainer(id);
+      FileStreamProvider.SyncDirectory(Volumes.Directory);
+      await Metadata.ReclaimAsync(id).ConfigureAwait(false);
+    }
+    catch (Exception error)
+    {
+      Logger.LogError($"Cannot reclaim container {id}. Startup will retry.", error);
+    }
   }
 
   internal async Task MaintainAsync(CancellationToken token)
@@ -335,16 +310,18 @@ internal sealed partial class BlobDatabase : IDisposable
 
   internal async Task RunRoundAsync(CancellationToken token, bool compact = true, bool sweep = true)
   {
-    using var request = Enter();
     foreach (var store in Snapshot())
     {
+      using var lease = store.TryAcquire();
+      if (lease == null)
+        continue;
       try
       {
         if (sweep)
           await store.Stages.ExpireAsync(token).ConfigureAwait(false);
         if (!compact)
           continue;
-        await store.Uploads.DeleteOrphansAsync().ConfigureAwait(false);
+        await store.Uploads.DeleteOrphansAsync(token).ConfigureAwait(false);
         await store.Compaction.CompactAsync(Options.CompactionThreshold, token).ConfigureAwait(false);
         var core = store.Core;
         foreach (var (volume, _) in core.Volumes.Snapshot())
@@ -353,33 +330,34 @@ internal sealed partial class BlobDatabase : IDisposable
               DateTime.UtcNow.Ticks - volume.RetiredTicks < Options.DownloadLease.Ticks ||
               Environment.TickCount64 - core.OpenedTicks < Options.DownloadLease.TotalMilliseconds)
             continue;
-          lock (gate)
+          lock (retention)
           {
             if (core.Leases.Keeps(volume.Number))
               continue;
             Volumes.Delete(store.Id, [volume.Number]);
           }
-          await core.Volumes.RemoveAsync(volume.Number).ConfigureAwait(false);
+          core.Volumes.Remove(volume.Number);
         }
       }
+      catch (BlobContainerNotFoundException) when (store.IsDeleted) { }
       catch (Exception error) when (!token.IsCancellationRequested)
       {
         Logger.LogError($"Maintenance of '{store.Name}' failed.", error);
       }
     }
-    if (compact)
+    if (compact || sweep)
       await Metadata.Tree.SyncWalAsync(token).ConfigureAwait(false);
   }
 
-  public void Dispose()
+  public async ValueTask DisposeAsync()
   {
     try
     {
-      reclamation.GetAwaiter().GetResult();
-      foreach (var store in stores.Values)
+      await Task.WhenAll(cleanups).ConfigureAwait(false);
+      foreach (var store in Snapshot())
         store.Dispose();
       Volumes.Dispose();
     }
-    finally { Metadata?.Dispose(); }
+    finally { Metadata.Dispose(); }
   }
 }

@@ -36,9 +36,26 @@ and syncs the WAL before acknowledging durable writes. A multi-key change
 records an intent first. Recovery finishes any remaining intents before
 rebuilding usage and quota counts.
 
-Deleting a container records its removal and retires its ID. Once outstanding
-requests drain, background cleanup reclaims its volumes and keys. Startup
-retries unfinished cleanup. Recreating the same name assigns a new ID.
+### Concurrency and deletion
+
+Requests look up a container and its permissions in an immutable catalog
+snapshot. Catalog changes take turns and become visible after WAL sync.
+A backup holds the catalog writer gate while capturing its snapshot and
+volume references, then releases it before copying data.
+
+Blob mutations use ZoneTree key locks on container-prefixed keys. A blob and
+its versions share a lock. A rename takes both names together, and completing
+an upload takes the upload ID and destination together. ZoneTree orders those
+locks and handles keys that map to the same lock stripe. Appends also queue
+by blob name while their bytes arrive. Quota reservations and volume space
+are coordinated within each container.
+
+Deleting a container retires its ID. An operation holds a reference to each
+container it uses, including the source of a copy. A backup holds references
+to the containers whose data it includes. Background cleanup waits for those
+references to drain before reclaiming the deleted container's keys and volumes.
+Work in other containers can continue. Recreating the same name assigns a
+new ID. Startup retries unfinished cleanup.
 
 ## Storage settings
 

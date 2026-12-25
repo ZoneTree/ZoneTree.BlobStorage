@@ -2,7 +2,6 @@ using ZoneTree.BlobStorage.Protocol;
 
 namespace ZoneTree.BlobStorage.Server;
 
-
 internal sealed record BlobCopySource(byte[] Record, byte[] Key, IReadOnlyList<BlobPartSummary> Parts, long[] Volumes);
 
 internal sealed class BlobCopies(BlobStoreCore core, BlobVersions versions, BlobDownloads downloads, BlobWrites writes) : BlobStorePart(core)
@@ -28,9 +27,10 @@ internal sealed class BlobCopies(BlobStoreCore core, BlobVersions versions, Blob
     var key = BlobKeys.OfBlob(name);
     // The destination's conditions are checked before any byte is copied, and again when the copy's record is written.
     BlobStoreCore.Check(options?.Conditions, Core.FindReplaced(key, out _), key);
-    var sourceContainer = Blobs.Get(sourceContainerName ?? Name);
-    session.Demand(sourceContainer, BlobPermissions.Read);
-    var store = Blobs.Store(sourceContainer.Id);
+    var sourceContainer = sourceContainerName == null ? Blobs.Lookup(Id) : Blobs.Lookup(sourceContainerName);
+    session.Demand(sourceContainer.Item, BlobPermissions.Read);
+    var store = sourceContainer.Store;
+    using var sourceLease = store.Acquire();
     var lease = Guid.NewGuid();
     var source = store.Copies.OpenSource(sourceName, sourceVersionTag, sourceConditions, lease);
     using var renewing = new CancellationTokenSource();
@@ -56,7 +56,7 @@ internal sealed class BlobCopies(BlobStoreCore core, BlobVersions versions, Blob
       {
         var extents = new BlobExtentLocation[record.Extents.Length];
         for (var index = 0; index < extents.Length; ++index)
-          extents[index] = await CopyExtentAsync(sourceContainer.Id, record.Extents[index], record.WriteId, index, key, writeId, index,
+          extents[index] = await CopyExtentAsync(store.Id, record.Extents[index], record.WriteId, index, key, writeId, index,
               holds, cancellationToken).ConfigureAwait(false);
         return (await writes.CommitAsync(key, copied.Conditions, values with { Extents = extents }, cancellationToken).ConfigureAwait(false))
             .Properties(Name, key);
@@ -70,10 +70,10 @@ internal sealed class BlobCopies(BlobStoreCore core, BlobVersions versions, Blob
           for (var index = 0; index < extents.Length; ++index)
           {
             var partIndex = BlobExtentFormat.PartIndex(summary.Number, index);
-            extents[index] = await CopyExtentAsync(sourceContainer.Id, part.Extents[index], record.WriteId, partIndex, key, writeId, partIndex,
+            extents[index] = await CopyExtentAsync(store.Id, part.Extents[index], record.WriteId, partIndex, key, writeId, partIndex,
                 holds, cancellationToken).ConfigureAwait(false);
           }
-          await Core.ApplyAsync(new BlobChanges().Put(BlobKeys.OfPart(writeId, summary.Number), part with { Extents = extents })).ConfigureAwait(false);
+          Core.Apply(new BlobChanges().Put(BlobKeys.OfPart(writeId, summary.Number), part with { Extents = extents }));
         }
         values = record.IsAppendBlob ? values with { Appends = record.Appends } : values with { Parts = [.. source.Parts] };
         return (await writes.CommitAsync(key, copied.Conditions, values, cancellationToken).ConfigureAwait(false)).Properties(Name, key);

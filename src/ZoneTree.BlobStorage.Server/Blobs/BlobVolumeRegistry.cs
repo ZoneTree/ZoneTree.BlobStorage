@@ -1,12 +1,10 @@
-using ZoneTree.BlobStorage.Protocol;
-
 namespace ZoneTree.BlobStorage.Server;
 
 internal sealed class BlobVolumeRegistry(BlobRecords records, string container)
 {
   readonly Lock Gate = new();
   // The changes of the records, each with its write, one at a time.
-  readonly AsyncGate Writes = new();
+  readonly Lock Writes = new();
   readonly Dictionary<long, Entry> Volumes = [];
   // What a scan of the records counted, until every volume's record was read.
   readonly Dictionary<long, (long Live, long Reached)> Counted = [];
@@ -129,9 +127,9 @@ internal sealed class BlobVolumeRegistry(BlobRecords records, string container)
           .Sum(entry => (entry.Record.State == BlobVolumeState.Open ? entry.Reached : entry.Record.StoredSize));
   }
 
-  internal async Task<BlobVolumeRecord> OpenAsync(long size)
+  internal BlobVolumeRecord Open(long size)
   {
-    using (await Writes.EnterAsync().ConfigureAwait(false))
+    lock (Writes)
     {
       BlobVolumeRecord record;
       lock (Gate)
@@ -141,7 +139,7 @@ internal sealed class BlobVolumeRegistry(BlobRecords records, string container)
       }
       try
       {
-        await records.UpsertValueAsync(BlobKeys.OfVolume(record.Number), record.Encode()).ConfigureAwait(false);
+        records.Upsert(BlobKeys.OfVolume(record.Number), record.Encode());
       }
       catch
       {
@@ -154,9 +152,9 @@ internal sealed class BlobVolumeRegistry(BlobRecords records, string container)
   }
 
   /// <summary>Changes a volume's record; a change that returns null leaves it as it is. Returns the record it wrote, or null.</summary>
-  internal async Task<BlobVolumeRecord> ChangeAsync(long number, Func<BlobVolumeRecord, BlobVolumeRecord> change)
+  internal BlobVolumeRecord Change(long number, Func<BlobVolumeRecord, BlobVolumeRecord> change)
   {
-    using (await Writes.EnterAsync().ConfigureAwait(false))
+    lock (Writes)
     {
       BlobVolumeRecord changed;
       lock (Gate)
@@ -168,15 +166,15 @@ internal sealed class BlobVolumeRegistry(BlobRecords records, string container)
           return null;
         entry.Record = changed;
       }
-      await records.UpsertValueAsync(BlobKeys.OfVolume(number), changed.Encode()).ConfigureAwait(false);
+      records.Upsert(BlobKeys.OfVolume(number), changed.Encode());
       return changed;
     }
   }
 
   /// <summary>Retires a sealed volume no blob or part uses any more; null if one does, or it is not sealed.</summary>
-  internal async Task<BlobVolumeRecord> RetireAsync(long number)
+  internal BlobVolumeRecord Retire(long number)
   {
-    using (await Writes.EnterAsync().ConfigureAwait(false))
+    lock (Writes)
     {
       BlobVolumeRecord retired;
       lock (Gate)
@@ -187,18 +185,18 @@ internal sealed class BlobVolumeRegistry(BlobRecords records, string container)
         retired = entry.Record with { State = BlobVolumeState.Retired, RetiredTicks = DateTime.UtcNow.Ticks };
         entry.Record = retired;
       }
-      await records.UpsertValueAsync(BlobKeys.OfVolume(number), retired.Encode()).ConfigureAwait(false);
+      records.Upsert(BlobKeys.OfVolume(number), retired.Encode());
       return retired;
     }
   }
   /// <summary>Forgets a retired volume whose file was deleted, with its record.</summary>
-  internal async Task RemoveAsync(long number)
+  internal void Remove(long number)
   {
-    using (await Writes.EnterAsync().ConfigureAwait(false))
+    lock (Writes)
     {
       lock (Gate)
         Volumes.Remove(number);
-      await records.DeleteKeyAsync(BlobKeys.OfVolume(number)).ConfigureAwait(false);
+      records.Delete(BlobKeys.OfVolume(number));
     }
   }
 }

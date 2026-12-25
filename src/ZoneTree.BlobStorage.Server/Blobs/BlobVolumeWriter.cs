@@ -10,7 +10,6 @@ internal sealed class BlobVolumeWriter(BlobDatabase blobs, long container, BlobV
 
   readonly Lock Gate = new();
   BlobWriterVolume current;
-  TaskCompletionSource<BlobWriterVolume> opening;
 
   internal long Container => container;
 
@@ -20,7 +19,8 @@ internal sealed class BlobVolumeWriter(BlobDatabase blobs, long container, BlobV
     var length = header.Length + payload.Length;
     for (var attempt = 1; ; ++attempt)
     {
-      var volume = await CurrentAsync(cancellationToken).ConfigureAwait(false);
+      cancellationToken.ThrowIfCancellationRequested();
+      var volume = Current();
       if (!volume.TryReserve(length, out var offset))
       {
         Replace(volume);
@@ -48,41 +48,15 @@ internal sealed class BlobVolumeWriter(BlobDatabase blobs, long container, BlobV
     }
   }
 
-  Task<BlobWriterVolume> CurrentAsync(CancellationToken cancellationToken)
+  BlobWriterVolume Current()
   {
-    TaskCompletionSource<BlobWriterVolume> started = null;
-    Task<BlobWriterVolume> waiting;
     lock (Gate)
     {
       if (current is { IsFilling: true })
-        return Task.FromResult(current);
-      if (opening == null)
-        opening = started = new TaskCompletionSource<BlobWriterVolume>(TaskCreationOptions.RunContinuationsAsynchronously);
-      waiting = opening.Task;
-    }
-    if (started != null)
-      _ = OpenAsync(started);
-    return waiting.WaitAsync(cancellationToken);
-  }
-
-  async Task OpenAsync(TaskCompletionSource<BlobWriterVolume> opened)
-  {
-    try
-    {
-      var record = await registry.OpenAsync(blobs.Options.VolumeSize).ConfigureAwait(false);
-      var volume = new BlobWriterVolume(blobs, container, record.Number, record.Size, registry);
-      lock (Gate)
-      {
-        current = volume;
-        opening = null;
-      }
-      opened.SetResult(volume);
-    }
-    catch (Exception error)
-    {
-      lock (Gate)
-        opening = null;
-      opened.SetException(error);
+        return current;
+      blobs.Volumes.EnsureDirectory(container);
+      var record = registry.Open(blobs.Options.VolumeSize);
+      return current = new BlobWriterVolume(blobs, container, record.Number, record.Size, registry);
     }
   }
 
@@ -95,7 +69,6 @@ internal sealed class BlobVolumeWriter(BlobDatabase blobs, long container, BlobV
         current = null;
     }
   }
-
 }
 
 internal sealed class BlobWriterVolume(BlobDatabase blobs, long container, long number, long size, BlobVolumeRegistry registry)
@@ -184,7 +157,6 @@ internal sealed class BlobWriterVolume(BlobDatabase blobs, long container, long 
     if (activity == null)
       return;
     blobs.Volumes.Find(container, number)?.Seal(end);
-    registry.ChangeAsync(number, record => record with { State = BlobVolumeState.Sealed, End = end })
-        .GetAwaiter().GetResult();
+    registry.Change(number, record => record with { State = BlobVolumeState.Sealed, End = end });
   }
 }

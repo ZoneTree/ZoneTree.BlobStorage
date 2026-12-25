@@ -153,7 +153,7 @@ public sealed class OnlineUserTests
   {
     var old = ZoneTreeBlobUser.Create("owner", Secret, isAdmin: true);
     var next = ZoneTreeBlobUser.Create("owner", "new", isAdmin: true);
-    using var stale = new BlobSession(old, 1);
+    await using var stale = new BlobSession(old, 1);
     var accounts = new BlobUsers(server.Database, [next], persist: false);
     await Assert.ThrowsAsync<UnauthorizedAccessException>(() => accounts.ListAsync(stale, default));
     stale.Revoke();
@@ -200,7 +200,7 @@ public sealed class OnlineUserTests
         key => key == "ZTBLOBD_ADMIN_PASSWORD" ? Secret : null, default);
     Assert.That(result, Is.Not.Zero);
     await ZoneTreeBlobServer.InitializeAsync(data, ZoneTreeBlobUser.Create("admin", Secret, isAdmin: true));
-    using var metadata = new BlobMetadata(data, true);
+    using var metadata = await BlobMetadata.OpenAsync(data, true);
     Assert.That(metadata.ReadUsers().Single().Name, Is.EqualTo("admin"));
   }
 }

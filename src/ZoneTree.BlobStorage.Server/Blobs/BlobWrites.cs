@@ -78,13 +78,13 @@ internal sealed class BlobWrites(BlobStoreCore core, BlobVersions versions) : Bl
   internal async Task<BlobRecord> CommitAsync(byte[] key, BlobConditions conditions, BlobRecordValues values, CancellationToken cancellationToken)
   {
     BlobRecord stored;
-    using (await Core.LockKeyAsync(key).ConfigureAwait(false))
+    using (await Records.LockAsync(key, cancellationToken).ConfigureAwait(false))
     {
       Core.ThrowIfDeleted();
       var existing = Core.FindReplaced(key, out _);
       BlobStoreCore.Check(conditions, existing, key);
       stored = values.Build(existing);
-      await Core.ApplyAsync(versions.Replace(new BlobChanges(), key, existing, stored, stored.ModifiedTicks)).ConfigureAwait(false);
+      Core.Apply(versions.Replace(new BlobChanges(), key, existing, stored, stored.ModifiedTicks));
     }
     await Records.SyncWalAsync(cancellationToken).ConfigureAwait(false);
     Counts.Uploaded(stored.Size);
@@ -106,7 +106,7 @@ internal sealed class BlobWrites(BlobStoreCore core, BlobVersions versions) : Bl
   {
     Core.ThrowUnlessWritable(name);
     var key = BlobKeys.OfBlob(name);
-    using (await Core.LockKeyAsync(key).ConfigureAwait(false))
+    using (await Records.LockAsync(key, cancellationToken).ConfigureAwait(false))
     {
       Core.ThrowIfDeleted();
       var existing = Core.FindReplaced(key, out var exists);
@@ -119,7 +119,7 @@ internal sealed class BlobWrites(BlobStoreCore core, BlobVersions versions) : Bl
       changes.Delete(key);
       if (kept)
         BlobVersions.MarkDeleted(changes, name, now);
-      await Core.ApplyAsync(changes).ConfigureAwait(false);
+      Core.Apply(changes);
     }
     await Records.SyncWalAsync(cancellationToken).ConfigureAwait(false);
     Counts.Deleted();

@@ -1,6 +1,6 @@
 namespace ZoneTree.BlobStorage.Server;
 
-internal sealed class BlobSession(ZoneTreeBlobUser user, int maxUploads) : IDisposable
+internal sealed class BlobSession(ZoneTreeBlobUser user, int maxUploads) : IAsyncDisposable
 {
   ZoneTreeBlobUser current = user;
   internal string Principal { get; } = user.Name;
@@ -50,9 +50,10 @@ internal sealed class BlobSession(ZoneTreeBlobUser user, int maxUploads) : IDisp
 
   internal void EndUpload(long id)
   {
+    BlobPieceWriter writer;
     lock (gate)
-      if (writes.Remove(id, out var writer))
-        writer.Dispose();
+      writes.Remove(id, out writer);
+    writer?.Dispose();
   }
 
   internal void Hold(BlobContainerStore store, Guid id)
@@ -72,20 +73,27 @@ internal sealed class BlobSession(ZoneTreeBlobUser user, int maxUploads) : IDisp
       ephemeral.Remove(id);
   }
 
-  public void Dispose()
+  public async ValueTask DisposeAsync()
   {
+    BlobPieceWriter[] writers;
+    KeyValuePair<Guid, BlobContainerStore>[] uploads;
     lock (gate)
     {
       if (disposed)
         return;
       disposed = true;
-      foreach (var writer in writes.Values)
-        writer.Dispose();
-      foreach (var (id, store) in ephemeral)
-        if (!store.IsDeleted)
-          store.Uploads.DiscardEndedAsync(id).GetAwaiter().GetResult();
+      writers = [.. writes.Values];
+      uploads = [.. ephemeral];
       writes.Clear();
       ephemeral.Clear();
+    }
+    foreach (var writer in writers)
+      writer.Dispose();
+    foreach (var (id, store) in uploads)
+    {
+      using var lease = store.TryAcquire();
+      if (lease != null)
+        await store.Uploads.DiscardEndedAsync(id).ConfigureAwait(false);
     }
   }
 }

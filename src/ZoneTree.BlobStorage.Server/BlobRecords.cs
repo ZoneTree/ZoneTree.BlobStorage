@@ -1,4 +1,5 @@
 using ZoneTree.Composite;
+using ZoneTree.Threading;
 
 namespace ZoneTree.BlobStorage.Server;
 
@@ -22,17 +23,16 @@ internal sealed class BlobRecords
 
   internal bool TryGet(byte[] key, out byte[] value) => tree.TryGet(Key(key), out value);
 
-  internal ValueTask UpsertValueAsync(byte[] key, byte[] value)
-  {
-    tree.Upsert(Key(key), value);
-    return ValueTask.CompletedTask;
-  }
+  internal void Upsert(byte[] key, byte[] value) => tree.Upsert(Key(key), value);
 
-  internal ValueTask DeleteKeyAsync(byte[] key)
-  {
-    tree.ForceDelete(Key(key));
-    return ValueTask.CompletedTask;
-  }
+  internal void Delete(byte[] key) => tree.ForceDelete(Key(key));
+
+  // Compaction of an archived version must coordinate with writes to its live name.
+  internal ValueTask<HybridLockScope> LockAsync(byte[] key, CancellationToken token = default)
+      => tree.LockAsync(Key(BlobKeys.LockOf(key)), token);
+
+  internal ValueTask<HybridLockScope> LockManyAsync(byte[] first, byte[] second, CancellationToken token)
+      => tree.LockManyAsync([Key(BlobKeys.LockOf(first)), Key(BlobKeys.LockOf(second))], token);
 
   internal Task SyncWalAsync(CancellationToken token = default) => tree.SyncWalAsync(token);
 

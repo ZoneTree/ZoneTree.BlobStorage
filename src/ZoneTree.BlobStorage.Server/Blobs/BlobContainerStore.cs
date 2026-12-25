@@ -6,7 +6,7 @@ internal sealed class BlobContainerStore : IDisposable
 {
   internal readonly BlobStoreCore Core;
 
-  BlobContainerStore(BlobDatabase blobs, ContainerRecord record, BlobRecords records)
+  internal BlobContainerStore(BlobDatabase blobs, ContainerRecord record, BlobRecords records)
   {
     Core = new BlobStoreCore(blobs, record, records);
     Versions = new BlobVersions(Core);
@@ -62,12 +62,36 @@ internal sealed class BlobContainerStore : IDisposable
   /// <summary>The compaction of sealed volumes.</summary>
   internal BlobCompaction Compaction { get; }
 
-  /// <summary>Opens a container's store: finishes the changes a store that stopped left, then counts from a scan of its records.</summary>
-  internal static BlobContainerStore Open(BlobDatabase blobs, ContainerRecord record, BlobRecords records)
+  // The catalog owns one reference. After removal only existing operations can
+  // keep this store alive, even if another container takes the same name.
+  int references = 1;
+  readonly TaskCompletionSource drained = new(TaskCreationOptions.RunContinuationsAsynchronously);
+  internal Task Drained => drained.Task;
+
+  internal readonly struct Lease(BlobContainerStore store) : IDisposable
   {
-    var store = new BlobContainerStore(blobs, record, records);
-    store.Load();
-    return store;
+    public void Dispose() => store?.Release();
+  }
+
+  internal Lease? TryAcquire()
+  {
+    var count = Volatile.Read(ref references);
+    while (count > 0 && !Core.IsDeleted)
+    {
+      var previous = Interlocked.CompareExchange(ref references, count + 1, count);
+      if (previous == count)
+        return new Lease(this);
+      count = previous;
+    }
+    return null;
+  }
+
+  internal Lease Acquire() => TryAcquire() ?? throw new BlobContainerNotFoundException($"Container '{Name}' was deleted.");
+
+  void Release()
+  {
+    if (Interlocked.Decrement(ref references) == 0)
+      drained.SetResult();
   }
 
   /// <summary>
@@ -77,7 +101,7 @@ internal sealed class BlobContainerStore : IDisposable
   /// staged blobs, and finds the parts no upload or blob keeps, and the uploads that ended with their connections,
   /// which it discards.
   /// </summary>
-  void Load()
+  internal async Task LoadAsync()
   {
     Core.FinishIntents();
     var multipart = new HashSet<Guid>();
@@ -149,13 +173,17 @@ internal sealed class BlobContainerStore : IDisposable
         Core.QueueOrphan(writeId);
     }
     foreach (var writeId in ephemeral)
-      Uploads.DiscardEndedAsync(writeId).GetAwaiter().GetResult();
+      await Uploads.DiscardEndedAsync(writeId).ConfigureAwait(false);
   }
 
   internal BlobContainerStatistics Statistics() => Core.Counts.Statistics(Name, Core.Volumes.StoredBytes());
 
   /// <summary>Ends the store of a deleted container: its requests fail.</summary>
-  internal void Delete() => Core.Delete();
+  internal void Delete()
+  {
+    Core.Delete();
+    Release();
+  }
 
   /// <summary>Stops container maintenance after the current round. The database owns the shared tree.</summary>
   public void Dispose()

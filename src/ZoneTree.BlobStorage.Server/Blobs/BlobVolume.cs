@@ -97,7 +97,7 @@ internal sealed class BlobVolume
     var file = VolumeFile.Open(files, path, create: true);
     try
     {
-      file.WriteAsync(0, Header(containerId, number, size), default, default).AsTask().GetAwaiter().GetResult();
+      file.WriteHeader(Header(containerId, number, size));
       file.Flush();
       files.SyncDirectory(directory);
       return new BlobVolume(file, path, containerId, number, size, HeaderSize, startSealed: false, deleted);
@@ -120,7 +120,7 @@ internal sealed class BlobVolume
     {
       var length = file.Length;
       var header = new byte[HeaderFields + sizeof(ulong)];
-      var read = file.ReadAsync(0, header, default).AsTask().GetAwaiter().GetResult();
+      var read = file.Read(0, header);
       var valid = read == header.Length &&
           BinaryPrimitives.ReadUInt64LittleEndian(header) == Magic &&
           BinaryPrimitives.ReadUInt32LittleEndian(header.AsSpan(8)) == Format &&
@@ -218,6 +218,8 @@ internal sealed class BlobVolume
 
   /// <summary>Makes the writes that completed before the call durable.</summary>
   internal Task FlushAsync() => Flusher.FlushAsync();
+
+  internal int Read(long offset, Span<byte> buffer) => File.Read(offset, buffer);
 
   internal ValueTask<int> ReadAsync(long offset, Memory<byte> buffer, CancellationToken cancellationToken)
       => File.ReadAsync(offset, buffer, cancellationToken);

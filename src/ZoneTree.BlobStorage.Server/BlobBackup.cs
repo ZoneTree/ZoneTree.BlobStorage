@@ -26,23 +26,26 @@ internal sealed partial class BlobDatabase
       ContainerRecord[] items;
       long last;
       IZoneTreeIterator<byte[], byte[]> snapshot;
-      lock (gate)
+      using (await catalogWrites.EnterAsync(token).ConfigureAwait(false))
       {
-        items = [.. catalog.Values.OrderBy(item => item.Id)];
-        last = Metadata.Last;
-        foreach (var item in items)
-          if (!item.Excluded)
-            sources.Add(new BlobBackups(stores[item.Id].Core));
-        snapshot = Metadata.Tree.CreateIterator(IteratorType.Snapshot, contributeToTheBlockCache: false);
-        try
+        lock (retention)
         {
-          foreach (var source in sources)
-            source.Capture();
-        }
-        catch
-        {
-          snapshot.Dispose();
-          throw;
+          items = [.. catalog.Entries.Values.Select(entry => entry.Item).OrderBy(item => item.Id)];
+          last = Metadata.Last;
+          foreach (var item in items)
+            if (!item.Excluded)
+              sources.Add(new BlobBackups(Store(item.Id)));
+          snapshot = Metadata.Tree.CreateIterator(IteratorType.Snapshot, contributeToTheBlockCache: false);
+          try
+          {
+            foreach (var source in sources)
+              source.Capture();
+          }
+          catch
+          {
+            snapshot.Dispose();
+            throw;
+          }
         }
       }
       using (snapshot)
@@ -114,7 +117,7 @@ internal sealed partial class BlobDatabase
     try
     {
       var files = new LocalFileStreamProvider();
-      using (var metadata = new BlobMetadata(pending))
+      using (var metadata = await BlobMetadata.OpenAsync(pending).ConfigureAwait(false))
       {
         if (last > 0)
           metadata.Advance(last);
@@ -138,7 +141,7 @@ internal sealed partial class BlobDatabase
         files.SyncDirectory(Path.Combine(pending, "blobs"));
       files.SyncDirectory(pending);
       // Replay captured intents and check live volume lengths before publishing the root.
-      using (var restored = new BlobDatabase(pending, new BlobStorageOptions(), new Logging.ConsoleLogger()))
+      await using (var restored = await OpenAsync(pending, new BlobStorageOptions(), new Logging.ConsoleLogger()).ConfigureAwait(false))
       {
         foreach (var store in restored.Snapshot())
           foreach (var (record, live) in store.Core.Volumes.Snapshot())

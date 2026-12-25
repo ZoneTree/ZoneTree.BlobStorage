@@ -1,5 +1,4 @@
 using System.Collections.Concurrent;
-using ZoneTree.BlobStorage.Protocol;
 using ZoneTree.Logging;
 
 namespace ZoneTree.BlobStorage.Server;
@@ -12,10 +11,6 @@ namespace ZoneTree.BlobStorage.Server;
 /// </summary>
 internal sealed class BlobStoreCore : IDisposable
 {
-  const int StripeCount = 256;
-
-  // The locks of the blobs' stripes, which a write holds through its check and its records' change.
-  readonly AsyncGate[] Stripes = new AsyncGate[StripeCount];
   // The versions whose parts no record holds any more, which go once no download reads them.
   readonly ConcurrentDictionary<Guid, byte> OrphanWrites = new();
   long lastIntent;
@@ -33,8 +28,6 @@ internal sealed class BlobStoreCore : IDisposable
     Volumes = new BlobVolumeRegistry(records, record.Name);
     Writer = new BlobVolumeWriter(blobs, Id, Volumes);
     Leases = new BlobDownloadLeases(Options.DownloadLease);
-    for (var index = 0; index < StripeCount; ++index)
-      Stripes[index] = new AsyncGate();
   }
 
   internal BlobDatabase Blobs { get; }
@@ -47,7 +40,7 @@ internal sealed class BlobStoreCore : IDisposable
 
   internal string Name { get; }
 
-  /// <summary>The container's view of the shared tree. Blob changes go through <see cref="ApplyAsync"/>. The volume registry manages volume records.</summary>
+  /// <summary>The container's view of the shared tree. Blob changes go through <see cref="Apply"/>. The volume registry manages volume records.</summary>
   internal BlobRecords Records { get; }
 
   internal BlobVolumeRegistry Volumes { get; }
@@ -132,44 +125,6 @@ internal sealed class BlobStoreCore : IDisposable
     ThrowIfDeleted();
   }
 
-  static int StripeIndexOf(string text) => (int)((uint)StringComparer.Ordinal.GetHashCode(text) % StripeCount);
-
-  /// <summary>Takes the lock of a text's stripe: a blob's name, a staged blob's key, or an upload's id.</summary>
-  internal ValueTask<AsyncGate.Held> LockAsync(string text) => Stripes[StripeIndexOf(text)].EnterAsync();
-
-  /// <summary>Takes the lock of the stripe of the blob under a key, which its earlier versions share.</summary>
-  internal ValueTask<AsyncGate.Held> LockKeyAsync(byte[] key) => LockAsync(BlobKeys.LockOf(key));
-
-  /// <summary>Takes the locks of two texts' stripes, in the order of the stripes, or the one lock they share.</summary>
-  internal async ValueTask<Locks> LockAsync(string first, string second)
-  {
-    var (low, high) = (StripeIndexOf(first), StripeIndexOf(second));
-    if (low == high)
-      return new Locks(await Stripes[low].EnterAsync().ConfigureAwait(false), default);
-    if (low > high)
-      (low, high) = (high, low);
-    var held = await Stripes[low].EnterAsync().ConfigureAwait(false);
-    try
-    {
-      return new Locks(held, await Stripes[high].EnterAsync().ConfigureAwait(false));
-    }
-    catch
-    {
-      held.Dispose();
-      throw;
-    }
-  }
-
-  /// <summary>Two stripes' locks, held until disposed.</summary>
-  internal readonly struct Locks(AsyncGate.Held first, AsyncGate.Held second) : IDisposable
-  {
-    public void Dispose()
-    {
-      second.Dispose();
-      first.Dispose();
-    }
-  }
-
   /// <summary>Reads the record of the blob under a key; null if none is there.</summary>
   /// <exception cref="BlobCorruptionException">The record cannot be read.</exception>
   internal BlobRecord Find(byte[] key) => Records.TryGet(key, out var value) ? BlobRecord.Decode(key, value) : null;
@@ -229,18 +184,8 @@ internal sealed class BlobStoreCore : IDisposable
 
   internal BlobContainerSettings Settings => Blobs.Get(Id).Settings;
 
-  // The changes of the container's settings take turns, so each builds on the one before.
-  readonly AsyncGate SettingsGate = new();
-
-  internal async Task ChangeSettingsAsync(Func<BlobContainerSettings, BlobContainerSettings> change, CancellationToken cancellationToken)
-  {
-    ThrowUnlessWritable();
-    using (await SettingsGate.EnterAsync(cancellationToken).ConfigureAwait(false))
-    {
-      ThrowIfDeleted();
-      Blobs.Update(Id, item => item with { Settings = change(item.Settings) });
-    }
-  }
+  internal Task ChangeSettingsAsync(Func<BlobContainerSettings, BlobContainerSettings> change, CancellationToken cancellationToken)
+      => Blobs.UpdateAsync(Id, item => item with { Settings = change(item.Settings) }, cancellationToken);
 
   /// <summary>
   /// Applies a change of the records, under the locks of the blobs it changes, and counts it: a change of one key
@@ -251,7 +196,7 @@ internal sealed class BlobStoreCore : IDisposable
   /// </summary>
   /// <exception cref="BlobQuotaExceededException">The change would take the container past a bound of its quota.</exception>
   /// <exception cref="InvalidOperationException">A volume the new records' extents are in was retired, or the store has an unfinished change.</exception>
-  internal async Task ApplyAsync(BlobChanges changes)
+  internal void Apply(BlobChanges changes)
   {
     var items = changes.Items;
     if (items.Count == 0)
@@ -284,18 +229,18 @@ internal sealed class BlobStoreCore : IDisposable
     {
       if (items.Count == 1)
       {
-        await WriteAsync(encoded[0].Key, encoded[0].Encoded).ConfigureAwait(false);
+        Write(encoded[0].Key, encoded[0].Encoded);
         committed = true;
       }
       else
       {
         var intent = BlobKeys.OfIntent(Interlocked.Increment(ref lastIntent));
-        await Records.UpsertValueAsync(intent, BlobChanges.EncodeIntent(encoded)).ConfigureAwait(false);
+        Records.Upsert(intent, BlobChanges.EncodeIntent(encoded));
         // The intent holds the whole change from here on: a store that opens on it finishes it.
         committed = true;
         foreach (var (key, value) in encoded)
-          await WriteAsync(key, value).ConfigureAwait(false);
-        await Records.DeleteKeyAsync(intent).ConfigureAwait(false);
+          Write(key, value);
+        Records.Delete(intent);
       }
     }
     catch
@@ -318,7 +263,7 @@ internal sealed class BlobStoreCore : IDisposable
   /// apply, as the records and the counts hold them now, so a write whose plan does not fit stores none. The change's
   /// admission as it applies decides: writes that run at once may fill the room meanwhile.
   /// </summary>
-  /// <param name="plan">Makes the change the write plans, which it judges as <see cref="ApplyAsync"/> would; null for none. It runs only for a container with a quota.</param>
+  /// <param name="plan">Makes the change the write plans, which it judges as <see cref="Apply"/> would; null for none. It runs only for a container with a quota.</param>
   /// <exception cref="BlobQuotaExceededException">The change would take the container past a bound of its quota.</exception>
   internal void ThrowUnlessRoomFor(Func<BlobChanges> plan)
   {
@@ -328,7 +273,13 @@ internal sealed class BlobStoreCore : IDisposable
     Counts.ThrowUnlessRoom(UsageOf(items, items.Select(item => ReadOld(item.Key)).ToArray()).Change, quota, Name);
   }
 
-  ValueTask WriteAsync(byte[] key, byte[] value) => value == null ? Records.DeleteKeyAsync(key) : Records.UpsertValueAsync(key, value);
+  void Write(byte[] key, byte[] value)
+  {
+    if (value == null)
+      Records.Delete(key);
+    else
+      Records.Upsert(key, value);
+  }
 
   void Uncount(IEnumerable<BlobExtentLocation[]> counted)
   {
@@ -491,16 +442,8 @@ internal sealed class BlobStoreCore : IDisposable
         continue;
       }
       foreach (var (changed, bytes) in changes)
-        WaitFor(bytes == null ? Records.DeleteKeyAsync(changed) : Records.UpsertValueAsync(changed, bytes));
-      WaitFor(Records.DeleteKeyAsync(key));
+        Write(changed, bytes);
+      Records.Delete(key);
     }
-  }
-
-  static void WaitFor(ValueTask write)
-  {
-    if (write.IsCompleted)
-      write.GetAwaiter().GetResult();
-    else
-      write.AsTask().GetAwaiter().GetResult();
   }
 }

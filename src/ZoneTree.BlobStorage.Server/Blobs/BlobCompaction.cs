@@ -38,7 +38,7 @@ internal sealed class BlobCompaction(BlobStoreCore core) : BlobStorePart(core)
   /// <summary>Retires a sealed volume that no record points at any more; false if one does.</summary>
   async Task<bool> RetireAsync(long number, CancellationToken cancellationToken)
   {
-    if (await Volumes.RetireAsync(number).ConfigureAwait(false) == null)
+    if (Volumes.Retire(number) == null)
       return false;
     await Records.SyncWalAsync(cancellationToken).ConfigureAwait(false);
     return true;
@@ -274,30 +274,30 @@ internal sealed class BlobCompaction(BlobStoreCore core) : BlobStorePart(core)
     foreach (var move in moves)
     {
       if (BlobExtentFormat.IsPartIndex(move.Index))
-        await PointPartAsync(move).ConfigureAwait(false);
+        await PointPartAsync(move, cancellationToken).ConfigureAwait(false);
       else
-        await PointBlobAsync(move).ConfigureAwait(false);
+        await PointBlobAsync(move, cancellationToken).ConfigureAwait(false);
     }
     await Records.SyncWalAsync(cancellationToken).ConfigureAwait(false);
   }
 
-  async Task PointBlobAsync(Move move)
+  async Task PointBlobAsync(Move move, CancellationToken cancellationToken)
   {
-    using (await Core.LockKeyAsync(move.Key).ConfigureAwait(false))
+    using (await Records.LockAsync(move.Key, cancellationToken).ConfigureAwait(false))
     {
       Core.ThrowIfDeleted();
       var record = Core.FindReplaced(move.Key, out _);
       if (record?.WriteId != move.WriteId || record.Extents == null || move.Index >= record.Extents.Length || record.Extents[move.Index] != move.From)
         return;
-      await Core.ApplyAsync(new BlobChanges().Put(move.Key, record.WithExtent(move.Index, move.To))).ConfigureAwait(false);
+      Core.Apply(new BlobChanges().Put(move.Key, record.WithExtent(move.Index, move.To)));
     }
   }
 
-  async Task PointPartAsync(Move move)
+  async Task PointPartAsync(Move move, CancellationToken cancellationToken)
   {
     var (number, index) = BlobExtentFormat.SplitPartIndex(move.Index);
     var key = BlobKeys.OfPart(move.WriteId, number);
-    using (await Core.LockAsync(BlobKeys.UploadId(move.WriteId)).ConfigureAwait(false))
+    using (await Records.LockAsync(BlobKeys.OfUpload(move.WriteId), cancellationToken).ConfigureAwait(false))
     {
       Core.ThrowIfDeleted();
       if (!Records.TryGet(key, out var value))
@@ -305,7 +305,7 @@ internal sealed class BlobCompaction(BlobStoreCore core) : BlobStorePart(core)
       var part = BlobPartRecord.Decode(key, value);
       if (index >= part.Extents.Length || part.Extents[index] != move.From)
         return;
-      await Core.ApplyAsync(new BlobChanges().Put(key, part.WithExtent(index, move.To))).ConfigureAwait(false);
+      Core.Apply(new BlobChanges().Put(key, part.WithExtent(index, move.To)));
     }
   }
 

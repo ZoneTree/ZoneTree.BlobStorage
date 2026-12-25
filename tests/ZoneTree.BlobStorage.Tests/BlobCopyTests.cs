@@ -222,8 +222,8 @@ public sealed class BlobCopyTests
     var to = BlobKeys.OfBlob("after");
     Assert.That(records.TryGet(from, out var value), Is.True);
     var moved = BlobRecord.Decode(from, value).MovedTo(from, to).Encode();
-    await records.UpsertValueAsync(BlobKeys.OfIntent(1), BlobChanges.EncodeIntent(new (byte[], byte[])[] { (to, moved), (from, null) }));
-    await records.UpsertValueAsync(to, moved);
+    records.Upsert(BlobKeys.OfIntent(1), BlobChanges.EncodeIntent(new (byte[], byte[])[] { (to, moved), (from, null) }));
+    records.Upsert(to, moved);
     await records.SyncWalAsync();
 
     await host.RestartAsync();

@@ -61,8 +61,31 @@ internal sealed class BlobExtentStream : Stream
   public override void SetLength(long value) => throw new NotSupportedException();
   public override void Write(byte[] buffer, int offset, int count) => throw new NotSupportedException();
 
-  public override int Read(byte[] buffer, int offset, int count)
-      => ReadAsync(buffer.AsMemory(offset, count)).AsTask().GetAwaiter().GetResult();
+  public override int Read(byte[] buffer, int offset, int count) => Read(buffer.AsSpan(offset, count));
+
+  public override int Read(Span<byte> destination)
+  {
+    if (destination.IsEmpty || position >= End)
+      return 0;
+    try
+    {
+      if (NeedsBuffer)
+      {
+        if (header == null)
+        {
+          var bytes = new byte[Location.HeaderLength];
+          CheckHeader(bytes, Volume.Read(Location.Offset, bytes));
+        }
+        var range = PrepareBuffer();
+        CheckBlocks(range, Volume.Read(Location.PayloadOffset + range.Start, buffer.AsSpan(0, range.Length)));
+      }
+      return CopyBytes(destination);
+    }
+    catch (Exception error) when (error is not SocketProtocolException and not OperationCanceledException)
+    {
+      throw new SocketProtocolException(WireErrors.CodeOf(error), error.Message);
+    }
+  }
 
   public override Task<int> ReadAsync(byte[] buffer, int offset, int count, CancellationToken cancellationToken)
       => ReadAsync(buffer.AsMemory(offset, count), cancellationToken).AsTask();
@@ -73,14 +96,19 @@ internal sealed class BlobExtentStream : Stream
       return 0;
     try
     {
-      if (position < bufferStart || position >= bufferStart + bufferLength)
-        await FillAsync(cancellationToken).ConfigureAwait(false);
-      var available = buffer.AsSpan((int)(position - bufferStart), (int)Math.Min(bufferLength - (position - bufferStart), End - position));
-      var read = Math.Min(available.Length, destination.Length);
-      available[..read].CopyTo(destination.Span);
-      position += read;
-      Volumes.CountRead(read);
-      return read;
+      if (NeedsBuffer)
+      {
+        if (header == null)
+        {
+          var bytes = new byte[Location.HeaderLength];
+          CheckHeader(bytes, await Volume.ReadAsync(Location.Offset, bytes, cancellationToken).ConfigureAwait(false));
+        }
+        var range = PrepareBuffer();
+        var read = await Volume.ReadAsync(Location.PayloadOffset + range.Start, buffer.AsMemory(0, range.Length), cancellationToken)
+            .ConfigureAwait(false);
+        CheckBlocks(range, read);
+      }
+      return CopyBytes(destination.Span);
     }
     catch (Exception error) when (error is not SocketProtocolException and not OperationCanceledException)
     {
@@ -88,11 +116,22 @@ internal sealed class BlobExtentStream : Stream
     }
   }
 
-  /// <summary>Reads the blocks from the one that holds the next byte, and checks them.</summary>
-  async ValueTask FillAsync(CancellationToken cancellationToken)
+  bool NeedsBuffer => position < bufferStart || position >= bufferStart + bufferLength;
+
+  int CopyBytes(Span<byte> destination)
   {
-    if (header == null)
-      await ReadHeaderAsync(cancellationToken).ConfigureAwait(false);
+    var offset = (int)(position - bufferStart);
+    var read = (int)Math.Min(Math.Min(bufferLength - offset, destination.Length), End - position);
+    buffer.AsSpan(offset, read).CopyTo(destination);
+    position += read;
+    Volumes.CountRead(read);
+    return read;
+  }
+
+  readonly record struct BlockRange(int First, int Last, long Start, int Length);
+
+  BlockRange PrepareBuffer()
+  {
     var firstBlock = (int)(position / BlobExtentFormat.BlockSize);
     var lastBlock = (int)((End - 1) / BlobExtentFormat.BlockSize);
     lastBlock = Math.Min(lastBlock, firstBlock + ReadBlocks - 1);
@@ -100,7 +139,12 @@ internal sealed class BlobExtentStream : Stream
     var length = (int)(Math.Min(Location.PayloadLength, (long)(lastBlock + 1) * BlobExtentFormat.BlockSize) - start);
     buffer ??= ArrayPool<byte>.Shared.Rent(ReadBlocks * BlobExtentFormat.BlockSize);
     bufferLength = 0;
-    var read = await Volume.ReadAsync(Location.PayloadOffset + start, buffer.AsMemory(0, length), cancellationToken).ConfigureAwait(false);
+    return new(firstBlock, lastBlock, start, length);
+  }
+
+  void CheckBlocks(BlockRange range, int read)
+  {
+    var (firstBlock, lastBlock, start, length) = range;
     if (read != length)
       throw Corrupt($"its copy of volume {Location.Volume} ends before its bytes do");
     for (var block = firstBlock; block <= lastBlock; ++block)
@@ -114,10 +158,8 @@ internal sealed class BlobExtentStream : Stream
     bufferLength = length;
   }
 
-  async ValueTask ReadHeaderAsync(CancellationToken cancellationToken)
+  void CheckHeader(byte[] bytes, int read)
   {
-    var bytes = new byte[Location.HeaderLength];
-    var read = await Volume.ReadAsync(Location.Offset, bytes, cancellationToken).ConfigureAwait(false);
     // A part's extents are of the upload's version, whatever name its client gave; a blob's in one request name it.
     if (read != bytes.Length || !BlobExtentFormat.TryRead(bytes, out var parsed) || parsed.Length != Location.HeaderLength ||
         parsed.WriteId != WriteId || parsed.Index != Index || parsed.PayloadLength != Location.PayloadLength ||

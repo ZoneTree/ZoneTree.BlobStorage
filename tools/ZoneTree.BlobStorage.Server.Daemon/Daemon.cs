@@ -141,7 +141,7 @@ internal static partial class Cli
       if (command == "user")
       {
         var name = Required("user");
-        using var metadata = new BlobMetadata(root.Data, requireExisting: true);
+        using var metadata = await BlobMetadata.OpenAsync(root.Data, requireExisting: true).ConfigureAwait(false);
         await BlobUsers.ResetOfflineAsync(metadata, name, Password(name),
             Get("create-containers") is { } create ? bool.Parse(create) : null);
         ui.Done($"Updated {name}");
