@@ -183,11 +183,45 @@ The permissions call replaces the entire grant set. Individual grants add to
 `Everyone`. Read permits listing, downloading and reading history. Write permits
 mutations including deletion. Administer controls grants, versioning, quotas
 and removal of the container. Each permission is independent. Administrators
-have server-wide access. Create the login separately with [ztblobd user](ztblobd.md).
+have server-wide access. Create logins with [ztblobd user](ztblobd.md#accounts)
+or the account API below.
 
 A quota breach raises `BlobQuotaExceededException`. Lowering a quota does
 not remove data. Deletes and writes that add nothing to the exceeded bound
 remain possible. Pass `null` to remove the quota.
+
+## Manage accounts online
+
+Both `ZoneTreeBlobClient` and `ZoneTreeBlobServer` implement
+[`IBlobUserManagement`](../src/ZoneTree.BlobStorage/IBlobUserManagement.cs).
+Remote administration requires an enabled administrator. The embedded host
+can call these methods directly. The login list includes names, grants and
+disabled status only. The client derives a salted SCRAM verifier locally for
+password changes and account creation.
+
+```csharp
+IBlobUserManagement users = client;
+var initialPassword = Environment.GetEnvironmentVariable("ZTBLOBD_USER_PASSWORD")
+    ?? throw new InvalidOperationException("Set ZTBLOBD_USER_PASSWORD.");
+await users.CreateUserAsync("ingest", initialPassword);
+await users.SetPermissionsAsync("ingest", new() { CanCreate = true });
+foreach (var account in await users.GetUsersAsync())
+    Console.WriteLine($"{account.Name} disabled={account.IsDisabled}");
+```
+
+| Method | Effect |
+| --- | --- |
+| `SetPermissionsAsync` | Replaces both `IsAdmin` and `CanCreate`. Omitted flags default to false. Connected users see the change on the next request. |
+| `ChangePasswordAsync` | Preserves grants and disabled status. Reconnect with the new password. |
+| `DisableUserAsync` / `EnableUserAsync` | Blocks or allows login while preserving existing grants. |
+| `DisconnectUserAsync` | Ends current sessions. The user can sign in again. |
+| `DeleteUserAsync` | Removes the login and its explicit grants from all containers. Blobs and grants to `Everyone` remain. |
+
+Password changes, disabling, deletion and forced disconnects revoke all
+sessions for the affected user. In-flight operations may already have
+committed. If the affected account is your own, the client closes after
+acknowledgement. Open a new connection for further calls. The server rejects
+any attempt to remove, disable or demote the last enabled administrator.
 
 ## Limits
 

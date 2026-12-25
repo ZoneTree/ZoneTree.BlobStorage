@@ -136,7 +136,7 @@ internal sealed class BlobMetadata : IDisposable
     var buffer = new ArrayBufferWriter<byte>();
     CheckedRecords.Write(buffer, user, static (writer, login) =>
     {
-      writer.WriteByte(1);
+      writer.WriteByte(2);
       writer.WriteString(login.Name);
       writer.WriteBytes(login.Salt.Span);
       writer.WriteVarUInt((ulong)login.Iterations);
@@ -144,6 +144,7 @@ internal sealed class BlobMetadata : IDisposable
       writer.WriteBytes(login.ServerKey.Span);
       writer.WriteBool(login.IsAdmin);
       writer.WriteBool(login.CanCreate);
+      writer.WriteBool(login.IsDisabled);
     });
     return buffer.WrittenSpan.ToArray();
   }
@@ -159,13 +160,13 @@ internal sealed class BlobMetadata : IDisposable
       if (!CheckedRecords.TryRead(rows.CurrentValue, ref position, out var payload) || position != rows.CurrentValue.Length)
         throw new InvalidDataException("Damaged login record.");
       var reader = new FormatReader(payload);
-      if (reader.ReadByte() != 1)
+      if (reader.ReadByte() != 2)
         throw new InvalidDataException("Unknown login record version.");
       var name = reader.ReadString();
       if (!rows.CurrentKey.AsSpan().SequenceEqual(UserKey(name)))
         throw new InvalidDataException("Login record does not match its key.");
       users.Add(ZoneTreeBlobUser.FromCredential(name, reader.ReadBytes().Span, reader.ReadInt(),
-          reader.ReadBytes().Span, reader.ReadBytes().Span, reader.ReadBool(), reader.ReadBool()));
+          reader.ReadBytes().Span, reader.ReadBytes().Span, reader.ReadBool(), reader.ReadBool(), reader.ReadBool()));
       reader.EnsureEnd();
     }
     return [.. users];
@@ -174,6 +175,12 @@ internal sealed class BlobMetadata : IDisposable
   internal Task SetUserAsync(ZoneTreeBlobUser user)
   {
     Tree.Upsert(UserKey(user.Name), EncodeUser(user));
+    return Tree.SyncWalAsync();
+  }
+
+  internal Task DeleteUserAsync(string name)
+  {
+    Tree.ForceDelete(UserKey(name));
     return Tree.SyncWalAsync();
   }
 

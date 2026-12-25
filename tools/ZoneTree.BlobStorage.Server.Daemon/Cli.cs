@@ -110,7 +110,19 @@ internal static partial class Cli
     var rest = args.Length > 0 && args[0] == command ? args[1..] : args;
     if (command is "init" or "run" or "user" or "backup" or "restore")
     {
-      var options = LocalOptions(command);
+      string action = null;
+      string target = null;
+      if (command == "user" && rest.Length > 0 && !rest[0].StartsWith('-'))
+      {
+        action = rest[0];
+        rest = rest[1..];
+        if (rest.Length > 0 && !rest[0].StartsWith('-'))
+        {
+          target = rest[0];
+          rest = rest[1..];
+        }
+      }
+      var options = LocalOptions(command, action);
       var parsed = TryParseFlags(rest, options, out var flags, out var error, allowFlagValues: false);
       var terminal = CliTerminal.ConsoleTerminal(false, noColor || flags.ContainsKey("no-color"), environment);
       if (!parsed)
@@ -123,7 +135,7 @@ internal static partial class Cli
         terminal.Welcome();
         return 0;
       }
-      return await LocalAsync(command, flags, environment, stop, terminal).ConfigureAwait(false);
+      return await LocalAsync(command, flags, environment, stop, terminal, action, target).ConfigureAwait(false);
     }
 
     noColor |= rest.Contains("--no-color");

@@ -170,10 +170,18 @@ For externally managed logins, supply `Users` on each start. You can load
 verifiers with `ZoneTreeBlobUser.FromCredential`. Container grants follow
 case-sensitive names, including when you supply a temporary login.
 
+The embedded host can [manage users online](client.md#manage-accounts-online)
+through `server.CreateUserAsync`, `server.GetUsersAsync` and the other
+`IBlobUserManagement` methods. With persisted accounts, a successful change
+is synced to the shared WAL. With a supplied `Users` list, changes to
+logins last for that run only. Container grants are always persistent, so
+deleting a temporary account also removes its explicit container grants.
+Use `DisconnectUserAsync` to end sessions while preserving those grants.
+
 ### Switch to the daemon
 
 Dispose the embedded server before running `ztblobd run --data ./data` or
-[updating accounts](ztblobd.md#accounts). If the app created the store,
+[offline recovery](ztblobd.md#offline-recovery). If the app created the store,
 create `./data/ztblobd.json` once with `{}` for the default loopback listener
 or supply a [configuration file](ztblobd.md#configuration) with `--config`.
 Keep any existing configuration. Skip `ztblobd init` for an existing store.

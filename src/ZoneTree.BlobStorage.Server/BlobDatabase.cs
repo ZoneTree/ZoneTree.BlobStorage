@@ -174,6 +174,23 @@ internal sealed partial class BlobDatabase : IDisposable
     }
   }
 
+  // The account writer serializes name reuse. Put the grant removals before the
+  // login deletion in the shared WAL so a crash cannot leave a deleted name with grants.
+  internal void RemoveGrants(string name)
+  {
+    lock (gate)
+    {
+      foreach (var item in catalog.Values.Where(c => c.Permissions.Principals.ContainsKey(name)).ToArray())
+      {
+        var grants = new Dictionary<string, BlobPermissions>(item.Permissions.Principals, StringComparer.Ordinal);
+        grants.Remove(name);
+        var updated = item with { Permissions = item.Permissions with { Principals = grants } };
+        Metadata.Put(updated);
+        catalog[item.Id] = updated;
+      }
+    }
+  }
+
   internal bool Delete(BlobSession session, string name)
   {
     lock (gate)

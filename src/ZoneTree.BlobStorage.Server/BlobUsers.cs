@@ -1,55 +1,133 @@
+using System.Collections.Concurrent;
+using PureGate.Socket.Transport;
+
 namespace ZoneTree.BlobStorage.Server;
 
-/// <summary>A login backed by a SCRAM-SHA-256 verifier.</summary>
-public sealed class ZoneTreeBlobUser
+/// <summary>Serializes account changes, authentication and session registration. Blob requests
+/// read their session's current grants without acquiring this gate.</summary>
+internal sealed class BlobUsers(BlobDatabase database, IEnumerable<ZoneTreeBlobUser> users, bool persist)
 {
-  internal ScramCredential Credential { get; }
-  /// <summary>Case-sensitive account name used by container permissions.</summary>
-  public string Name { get; }
-  /// <summary>Whether the user may administer the server and access all containers.</summary>
-  public bool IsAdmin { get; }
-  /// <summary>Whether the user has an explicit grant to create containers.</summary>
-  public bool CanCreate { get; }
-  /// <summary>SCRAM salt for use when persisting this account.</summary>
-  public ReadOnlyMemory<byte> Salt => Credential.Salt;
-  /// <summary>Iteration count used to derive this account's SCRAM credential.</summary>
-  public int Iterations => Credential.Iterations;
-  /// <summary>SCRAM verifier for client proofs. Store as sensitive account data.</summary>
-  public ReadOnlyMemory<byte> StoredKey => Credential.StoredKey;
-  /// <summary>SCRAM key for server signatures. Store as sensitive account data.</summary>
-  public ReadOnlyMemory<byte> ServerKey => Credential.ServerKey;
-
-  ZoneTreeBlobUser(string name, ScramCredential credential, bool isAdmin, bool canCreate)
-  {
-    ArgumentException.ThrowIfNullOrWhiteSpace(name);
-    if (name.Any(char.IsControl))
-      throw new ArgumentException("Control characters in a user name.", nameof(name));
-    Name = name;
-    Credential = credential;
-    IsAdmin = isAdmin;
-    CanCreate = canCreate;
-  }
-
-  /// <summary>Derives a new login verifier using a fresh salt.</summary>
-  public static ZoneTreeBlobUser Create(string name, string password, bool isAdmin = false, bool canCreate = false)
-  {
-    ArgumentException.ThrowIfNullOrEmpty(password);
-    return new(name, Scram.Derive(password, Scram.NewSalt(), Scram.DefaultIterations), isAdmin, canCreate);
-  }
-
-  /// <summary>Loads a previously saved verifier and its grants without needing the original password.</summary>
-  public static ZoneTreeBlobUser FromCredential(string name, ReadOnlySpan<byte> salt, int iterations,
-      ReadOnlySpan<byte> storedKey, ReadOnlySpan<byte> serverKey, bool isAdmin = false, bool canCreate = false)
-  {
-    if (storedKey.Length != 32 || serverKey.Length != 32 || iterations < Scram.DefaultIterations || salt.IsEmpty)
-      throw new ArgumentException("Invalid SCRAM-SHA-256 verifier.");
-    return new(name, new ScramCredential(salt.ToArray(), iterations, storedKey.ToArray(), serverKey.ToArray()), isAdmin, canCreate);
-  }
-}
-
-internal sealed class BlobUsers(IEnumerable<ZoneTreeBlobUser> users)
-{
+  readonly AsyncGate gate = new();
   readonly Dictionary<string, ZoneTreeBlobUser> logins = users.ToDictionary(u => u.Name, StringComparer.Ordinal);
-  internal ValueTask<ZoneTreeBlobUser> FindAsync(string name, CancellationToken token)
-      => ValueTask.FromResult(logins.GetValueOrDefault(name ?? string.Empty));
+  internal readonly ConcurrentDictionary<SocketPeer, BlobSession> Connections = new();
+  bool stopped;
+
+  internal async ValueTask<ZoneTreeBlobUser> FindAsync(string name, CancellationToken token)
+  {
+    using var held = await gate.EnterAsync(token).ConfigureAwait(false);
+    return !stopped && logins.TryGetValue(name ?? string.Empty, out var user) && !user.IsDisabled ? user : null;
+  }
+
+  internal async ValueTask RegisterAsync(SocketPeer peer, int maxUploads, CancellationToken token)
+  {
+    using var held = await gate.EnterAsync(token).ConfigureAwait(false);
+    var identity = peer.RemoteNodeId;
+    if (stopped || identity.Length <= 32 || !logins.TryGetValue(identity[32..], out var user) ||
+        user.IsDisabled || !identity.AsSpan(0, 32).SequenceEqual(user.Identity))
+      throw new UnauthorizedAccessException("Login changed during authentication.");
+    Connections[peer] = new BlobSession(user, maxUploads);
+  }
+
+  internal async Task StopAsync()
+  {
+    using var held = await gate.EnterAsync().ConfigureAwait(false);
+    stopped = true;
+  }
+
+  void Authorize(BlobSession caller)
+  {
+    ObjectDisposedException.ThrowIf(stopped, this);
+    // Only the in-process host has no remote session. Recheck under the writer gate.
+    if (caller != null && (!caller.Admin || caller.User != logins.GetValueOrDefault(caller.Principal)))
+      throw new UnauthorizedAccessException("Account management requires administrator access.");
+  }
+
+  internal async Task<IReadOnlyList<BlobUserInfo>> ListAsync(BlobSession caller, CancellationToken token)
+  {
+    using var held = await gate.EnterAsync(token).ConfigureAwait(false);
+    Authorize(caller);
+    return logins.Values.OrderBy(u => u.Name, StringComparer.Ordinal)
+        .Select(u => new BlobUserInfo(u.Name, u.IsAdmin, u.CanCreate, u.IsDisabled)).ToArray();
+  }
+
+  // Offline recovery runs under the same exclusive storage lock as initialization.
+  internal static Task ResetOfflineAsync(BlobMetadata metadata, string name, string password, bool? canCreate)
+  {
+    var accounts = metadata.ReadUsers();
+    if (!accounts.Any(u => u.IsAdmin && !u.IsDisabled))
+      throw new InvalidOperationException("Initialize the first administrator with ZoneTreeBlobServer.InitializeAsync.");
+    var old = accounts.FirstOrDefault(u => u.Name == name);
+    var grants = new BlobUserPermissions { IsAdmin = old?.IsAdmin ?? false, CanCreate = canCreate ?? old?.CanCreate ?? false };
+    var change = UserChange.WithPassword(old == null ? UserAction.Create : UserAction.Password, name, password, grants);
+    return metadata.SetUserAsync(Apply(change, old));
+  }
+
+  static ZoneTreeBlobUser Apply(UserChange change, ZoneTreeBlobUser old)
+  {
+    if (change.Action == UserAction.Create && old != null)
+      throw new InvalidOperationException("The user already exists.");
+    if (change.Action != UserAction.Create && old == null)
+      throw new InvalidOperationException("The user does not exist.");
+    if (change.Action == UserAction.Delete)
+      return null;
+    if (!Enum.IsDefined(change.Action))
+      throw new ArgumentException("Unknown account operation.");
+
+    var credential = old?.Credential;
+    if ((change.Action is UserAction.Password or UserAction.Create) &&
+        !Scram.TryParseVerifier(change.Verifier, out credential))
+      throw new ArgumentException("Invalid SCRAM credential.");
+    var disabled = change.Action switch
+    {
+      UserAction.Disable => true,
+      UserAction.Enable => false,
+      _ => old?.IsDisabled ?? false
+    };
+    return new(change.Name, credential, change.Grants?.IsAdmin ?? old.IsAdmin, change.Grants?.CanCreate ?? old.CanCreate, disabled);
+  }
+
+  internal async Task<bool> ChangeAsync(BlobSession caller, UserChange change, CancellationToken token)
+  {
+    List<SocketPeer> close = [];
+    var closeCaller = false;
+    using (await gate.EnterAsync(token).ConfigureAwait(false))
+    {
+      Authorize(caller);
+      ArgumentException.ThrowIfNullOrWhiteSpace(change.Name);
+      var old = logins.GetValueOrDefault(change.Name);
+      var updated = Apply(change, old);
+      if (old is { IsAdmin: true, IsDisabled: false } && updated is not { IsAdmin: true, IsDisabled: false } &&
+          !logins.Values.Any(u => u != old && u.IsAdmin && !u.IsDisabled))
+        throw new InvalidOperationException("Keep at least one enabled administrator.");
+
+      // Once a mutation starts, finish its WAL sync even if the caller disconnects.
+      var revoke = change.Action is UserAction.Password or UserAction.Disable or UserAction.Delete or UserAction.Disconnect;
+      if (updated != null && persist && change.Action != UserAction.Disconnect)
+        await database.Metadata.SetUserAsync(updated).ConfigureAwait(false);
+      foreach (var (peer, session) in Connections)
+      {
+        if (session.Principal != change.Name || !session.TryUpdate(old, revoke ? null : updated) || !revoke)
+          continue;
+        if (session == caller)
+          closeCaller = true;
+        else
+          close.Add(peer);
+      }
+      if (updated == null)
+      {
+        database.RemoveGrants(change.Name);
+        if (persist)
+          await database.Metadata.DeleteUserAsync(change.Name).ConfigureAwait(false);
+        else
+          await database.Metadata.Tree.SyncWalAsync().ConfigureAwait(false);
+        logins.Remove(change.Name);
+      }
+      else
+        logins[change.Name] = updated;
+    }
+
+    // Authorization is already revoked. Never hold the account gate over socket I/O.
+    await Task.WhenAll(close.Select(peer => peer.CloseGracefullyAsync().AsTask())).ConfigureAwait(false);
+    return closeCaller;
+  }
 }

@@ -8,15 +8,15 @@ namespace ZoneTree.BlobStorage.Server.Daemon;
 
 internal static partial class Cli
 {
-  static IEnumerable<(string Flag, bool IsSwitch, bool IsList)> LocalOptions(string command)
+  static IEnumerable<(string Flag, bool IsSwitch, bool IsList)> LocalOptions(string command, string action)
   {
     yield return ("data", false, false);
     yield return ("no-color", true, false);
-    if (command is "run" or "backup")
+    if (command is "run" or "backup" || action != null)
       yield return ("config", false, false);
     if (command != "run")
       yield return ("admin-password-file", false, false);
-    if (command is "backup" or "init" or "restore")
+    if (command is "backup" or "init" or "restore" || action != null)
       yield return ("admin", false, false);
     if (command is "run" or "init" or "restore")
     {
@@ -30,7 +30,12 @@ internal static partial class Cli
     if (command == "user")
     {
       yield return ("user", false, false);
-      yield return ("create-containers", true, false);
+      if (action is null or "create" or "permissions")
+        yield return ("create-containers", true, false);
+      if (action is "create" or "permissions")
+        yield return ("administrator", true, false);
+      if (action is "create" or "password")
+        yield return ("password-file", false, false);
     }
     if (command == "restore")
       yield return ("from", false, false);
@@ -57,14 +62,18 @@ internal static partial class Cli
   }
 
   static async Task<int> LocalAsync(string command, Dictionary<string, List<string>> flags, Func<string, string> env,
-      CancellationToken token, CliTerminal ui)
+      CancellationToken token, CliTerminal ui, string action, string target)
   {
     string Get(string flag) => flags.GetValueOrDefault(flag)?.Single();
     string Required(string flag) => !string.IsNullOrWhiteSpace(Get(flag)) ? Get(flag) : throw new ArgumentException($"Missing --{flag}.");
-    string Password(string user)
+    string Password(string user, bool newPassword = false)
     {
-      var password = Get("admin-password-file") is { } path ? File.ReadAllText(path).TrimEnd('\r', '\n')
-          : env("ZTBLOBD_ADMIN_PASSWORD") ?? (command == "backup" && !Console.IsInputRedirected ? Prompt("Password: ") : ReadPassword(user));
+      var password = Get(newPassword ? "password-file" : "admin-password-file") is { } path
+          ? File.ReadAllText(path).TrimEnd('\r', '\n')
+          : env(newPassword ? "ZTBLOBD_USER_PASSWORD" : "ZTBLOBD_ADMIN_PASSWORD");
+      if (password == null)
+        password = !newPassword && (command == "backup" || action != null) && !Console.IsInputRedirected
+            ? Prompt($"Administrator password for {user}: ") : ReadPassword(user);
       if (string.IsNullOrEmpty(password) || password.Contains('\r') || password.Contains('\n'))
         throw new ArgumentException("Supply a single non-empty password line.");
       return password;
@@ -72,7 +81,7 @@ internal static partial class Cli
 
     try
     {
-      var file = command is "run" or "backup" ? Get("config") ?? env("ZTBLOBD_CONFIG") : null;
+      var file = command is "run" or "backup" || action != null ? Get("config") ?? env("ZTBLOBD_CONFIG") : null;
       var directory = Get("data") ?? env("ZTBLOBD_DATA_ROOT") ?? (file == null ? null : Path.GetDirectoryName(Path.GetFullPath(file)));
       if (directory == null && command == "run" && File.Exists("ztblobd.json"))
         directory = ".";
@@ -80,9 +89,15 @@ internal static partial class Cli
         return ui.Failure(command, "Supply --data or set ZTBLOBD_DATA_ROOT.", 2);
       var root = new DataRoot(directory);
       var admin = Get("admin") ?? "admin";
-      if (command == "backup")
+      if (command == "backup" || action != null)
       {
-        var name = Required("name");
+        var name = command == "backup" ? Required("name") : target ?? Get("user");
+        if (action != null)
+        {
+          if (target != null && flags.ContainsKey("user"))
+            throw new ArgumentException("Supply the account name only once.");
+          ValidateUserAction(action, name, flags);
+        }
         var config = Configure(root, root.ReadConfig(file), flags, env);
         var endpoints = config.EndPoints(root.Root);
         var socket = endpoints.OfType<UnixDomainSocketEndPoint>().FirstOrDefault();
@@ -96,6 +111,13 @@ internal static partial class Cli
           UserName = admin,
           Password = Password(admin)
         }, token);
+        if (action != null)
+        {
+          await ManageUserAsync(client, action, name, flags, () => Password(name, newPassword: true), token);
+          if (action != "list")
+            ui.Done($"User {action} completed for {name}");
+          return 0;
+        }
         await client.BackupAsync(name, token);
         Console.WriteLine(Path.Combine(root.Data, "backups", name));
         return 0;
@@ -120,11 +142,8 @@ internal static partial class Cli
       {
         var name = Required("user");
         using var metadata = new BlobMetadata(root.Data, requireExisting: true);
-        var users = metadata.ReadUsers();
-        var previous = users.FirstOrDefault(u => u.Name == name);
-        var login = ZoneTreeBlobUser.Create(name, Password(name), previous?.IsAdmin == true,
-            bool.Parse(Get("create-containers") ?? (previous?.CanCreate ?? false).ToString()));
-        await metadata.SetUserAsync(login);
+        await BlobUsers.ResetOfflineAsync(metadata, name, Password(name),
+            Get("create-containers") is { } create ? bool.Parse(create) : null);
         ui.Done($"Updated {name}");
         return 0;
       }

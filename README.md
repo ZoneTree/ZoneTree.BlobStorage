@@ -21,6 +21,7 @@ data directory. Clients connect over TCP or a Unix socket.
 | Recover previous content | Enable versioning per container. List history, read or restore older versions, and remove delete markers. |
 | Handle temporary data | Stage unnamed blobs, share durable references with authorized clients, and expire them automatically. |
 | Control access and usage | SCRAM-SHA-256 logins, TLS, per-container grants, byte and object quotas, and usage statistics. |
+| Manage accounts online | Create, list, disable and delete logins, rotate passwords, change server grants and disconnect sessions from the CLI, client or embedded host. |
 | Reclaim space | Inline small objects, verify checksums on reads, and compact sealed volumes while readers hold leases. |
 | Operate a server | Named systemd services, installation previews, startup controls, logs, socket activation and executable upgrades with rollback. |
 | Back up online | Capture one metadata snapshot, exclude disposable data, and restore into a fresh root. |
@@ -63,6 +64,15 @@ ztblobd run --data "$HOME/ztblob"
 
 Initialization prompts for a password. The default listener is
 `127.0.0.1:7800`. Use Ctrl+C or SIGTERM to stop the daemon.
+
+With the server running, manage [accounts](https://github.com/ZoneTree/ZoneTree.BlobStorage/blob/main/docs/ztblobd.md#accounts)
+from another terminal. The CLI prompts for the administrator password and,
+when creating an account, the new user's password.
+
+```sh
+ztblobd user create reader --data "$HOME/ztblob"
+ztblobd user list --data "$HOME/ztblob"
+```
 
 To [embed the server](https://github.com/ZoneTree/ZoneTree.BlobStorage/blob/main/docs/storage.md#embed-the-server)
 with the same accounts and blobs, stop the daemon, set `DataDirectory` to

@@ -38,7 +38,7 @@ public sealed class ZoneTreeBlobServerOptions
 }
 
 /// <summary>Hosts a single writable data directory over TCP and Unix sockets.</summary>
-public sealed class ZoneTreeBlobServer : IAsyncDisposable
+public sealed partial class ZoneTreeBlobServer : IAsyncDisposable
 {
   readonly BlobDatabase database;
   readonly List<SocketListener> listeners = [];
@@ -56,7 +56,7 @@ public sealed class ZoneTreeBlobServer : IAsyncDisposable
       var accounts = options.Users ?? database.Metadata.ReadUsers();
       if (accounts.Count == 0)
         throw new InvalidDataException("No persisted accounts. Call ZoneTreeBlobServer.InitializeAsync or supply Users.");
-      users = new BlobUsers(accounts);
+      users = new BlobUsers(database, accounts, persist: options.Users is null);
       handler = new BlobHandler(database, users, options.MaxUploadsPerConnection);
       maintenance = database.MaintainAsync(stopping.Token);
     }
@@ -86,8 +86,8 @@ public sealed class ZoneTreeBlobServer : IAsyncDisposable
   {
     ArgumentException.ThrowIfNullOrWhiteSpace(dataDirectory);
     ArgumentNullException.ThrowIfNull(administrator);
-    if (!administrator.IsAdmin)
-      throw new ArgumentException("The first persisted account must be an administrator.", nameof(administrator));
+    if (!administrator.IsAdmin || administrator.IsDisabled)
+      throw new ArgumentException("The first persisted account must be an enabled administrator.", nameof(administrator));
     cancellationToken.ThrowIfCancellationRequested();
     using var metadata = new BlobMetadata(Path.GetFullPath(dataDirectory));
     if (metadata.ReadUsers().Length != 0)
@@ -164,6 +164,7 @@ public sealed class ZoneTreeBlobServer : IAsyncDisposable
     await stopping.CancelAsync().ConfigureAwait(false);
     foreach (var listener in listeners)
       await listener.DisposeAsync().ConfigureAwait(false);
+    await users.StopAsync().ConfigureAwait(false);
     await handler.DrainAsync().ConfigureAwait(false);
     try { await maintenance.ConfigureAwait(false); }
     catch (OperationCanceledException) when (stopping.IsCancellationRequested) { }
@@ -177,20 +178,16 @@ public sealed class ZoneTreeBlobServer : IAsyncDisposable
 
 internal sealed class BlobHandler(BlobDatabase database, BlobUsers users, int maxUploads) : ISocketPeerHandler
 {
-  readonly BlobService service = new(database);
-  internal readonly ConcurrentDictionary<SocketPeer, BlobSession> Connections = new();
+  readonly BlobService service = new(database, users);
+  internal ConcurrentDictionary<SocketPeer, BlobSession> Connections => users.Connections;
   readonly ConcurrentDictionary<SocketPeer, Task> closing = new();
 
-  public async ValueTask OnConnectedAsync(SocketPeer peer, CancellationToken cancellationToken)
-  {
-    var user = await users.FindAsync(peer.RemoteNodeId, cancellationToken).ConfigureAwait(false)
-        ?? throw new UnauthorizedAccessException();
-    Connections[peer] = new BlobSession(user.Name, user.IsAdmin, user.CanCreate, maxUploads);
-  }
+  public ValueTask OnConnectedAsync(SocketPeer peer, CancellationToken cancellationToken)
+      => users.RegisterAsync(peer, maxUploads, cancellationToken);
 
   public async ValueTask<SocketResponse> HandleRequestAsync(SocketPeer peer, SocketRequest request, CancellationToken cancellationToken)
   {
-    if (!Connections.TryGetValue(peer, out var session))
+    if (!Connections.TryGetValue(peer, out var session) || session.IsRevoked)
       return SocketResponse.Failed(SocketProtocolError.ConnectionClosed, "Connection closed.");
     using var activity = database.Enter();
     try
@@ -208,7 +205,7 @@ internal sealed class BlobHandler(BlobDatabase database, BlobUsers users, int ma
 
   public ValueTask<SocketStreamResponse> HandleStreamAsync(SocketPeer peer, SocketStreamRequest request, CancellationToken cancellationToken)
   {
-    if (!Connections.TryGetValue(peer, out var session))
+    if (!Connections.TryGetValue(peer, out var session) || session.IsRevoked)
       return ValueTask.FromResult(SocketStreamResponse.Failed(SocketProtocolError.ConnectionClosed, "Connection closed."));
     using var activity = database.Enter();
     try { return ValueTask.FromResult(service.ReadExtent(session, request)); }
@@ -217,7 +214,10 @@ internal sealed class BlobHandler(BlobDatabase database, BlobUsers users, int ma
 
   public ValueTask OnDisconnectedAsync(SocketPeer peer, Exception exception)
   {
-    if (Connections.TryRemove(peer, out var session))
+    if (!Connections.TryGetValue(peer, out var session))
+      return ValueTask.CompletedTask;
+    session.Revoke();
+    if (Connections.TryRemove(peer, out _))
     {
       closing[peer] = CloseAsync(peer, session);
       _ = ForgetAsync(peer);

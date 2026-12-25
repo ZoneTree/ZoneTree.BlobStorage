@@ -46,7 +46,7 @@ sealed class ScramServerAuthenticator(BlobUsers users) : ISocketAuthenticator
         && Scram.VerifyProof(user.Credential, Scram.AuthMessage(user.Name, remoteHello.Nonce, localChallenge.Nonce, localChallenge.Signature), remoteProof?.Signature))
     {
       backoff.Succeeded(name);
-      return SocketAuthenticationResult.Success(user.Name);
+      return SocketAuthenticationResult.Success(user.Identity + user.Name);
     }
     backoff.Failed(name);
     return SocketAuthenticationResult.Failed("authentication failed");

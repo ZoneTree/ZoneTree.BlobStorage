@@ -12,9 +12,11 @@ internal sealed class BlobService
   readonly BlobDatabase database;
   readonly Dictionary<string, Func<BlobSession, ReadOnlyMemory<byte>, CancellationToken, Task<SocketResponse>>> operations = new();
 
-  internal BlobService(BlobDatabase database)
+  internal BlobService(BlobDatabase database, BlobUsers users)
   {
     this.database = database;
+    Serve(WireUsers.List, BlobTarget.None, null, (request, _, token) => users.ListAsync(request.Session, token));
+    Serve(WireUsers.Change, BlobTarget.None, null, (request, change, token) => users.ChangeAsync(request.Session, change, token));
     ServeNow(CreateContainer, BlobTarget.None, null, (request, creation) =>
     {
       var item = database.Create(request.Session, creation.Name, false, creation.ExcludedFromBackups,
@@ -37,7 +39,11 @@ internal sealed class BlobService
         throw new UnauthorizedAccessException("Server statistics require administrator access."));
     ServeNow(GetPermissions, BlobTarget.Store, BlobPermissions.Administer, (request, _) => database.Get(request.Store.Id).Permissions);
     ServeStepNow(SetPermissions, BlobTarget.Store, BlobPermissions.Administer, (request, permissions) =>
-        database.Update(request.Store.Id, item => item with { Permissions = permissions }));
+        database.Update(request.Store.Id, item =>
+        {
+          request.Session.Demand(item, BlobPermissions.Administer);
+          return item with { Permissions = permissions };
+        }));
     ServeStep(SetVersioning, BlobTarget.Store, BlobPermissions.Administer,
         (request, enabled, token) => request.Store.Versions.SetVersioningAsync(enabled, token));
     ServeStep(SetQuota, BlobTarget.Store, BlobPermissions.Administer, (request, quota, token) => request.Store.Quotas.SetAsync(quota, token));

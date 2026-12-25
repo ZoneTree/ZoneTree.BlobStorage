@@ -111,7 +111,7 @@ sealed partial class CliTerminal
         Section("Local server");
         Item("init", "Create a blob store and its first administrator.");
         Item("run", "Start the server in the foreground.");
-        Item("user", "Create a user or change a password while stopped.");
+        Item("user", "Manage live accounts and recover passwords offline.");
         Item("backup", "Back up a running server.");
         Item("restore", "Restore a backup into a new data directory.");
         Section("Linux service");
@@ -160,13 +160,31 @@ sealed partial class CliTerminal
         break;
 
       case "user":
-        Title("Manage an account offline");
-        Example($"{exe} user --data ./data --user alice --create-containers");
-        Detail("Stop the server first. Existing users keep their permissions when you reset the password.");
+        Title("Manage accounts on a running server");
+        Example($"{exe} user list --data ./data");
+        Example($"{exe} user create alice --data ./data --create-containers");
+        Example($"{exe} user permissions alice --data ./data --administrator=false --create-containers=false");
+        Item("list", "Show names, server grants and disabled status.");
+        Item("create <name>", "Create an enabled account.");
+        Item("password <name>", "Change a password and revoke sessions.");
+        Item("permissions <name>", "Replace both server grants. Specify both flags.");
+        Item("disable <name>", "Block login and revoke sessions.");
+        Item("enable <name>", "Allow login again.");
+        Item("disconnect <name>", "End all sessions without changing the login.");
+        Item("delete <name>", "Remove the account and its explicit container grants.");
+        Section("Online options");
         Item("--data <dir>", "Data root [ZTBLOBD_DATA_ROOT]", 27);
-        Item("--user <name>", "Account to create or update.", 27);
-        Item("--create-containers", "Grant creation rights. Use =false to revoke them.");
+        Item("--config <file>", "Configuration file [ZTBLOBD_CONFIG]", 27);
+        Item("--admin <name>", "Administrator login [admin]", 27);
         PasswordHelp();
+        Item("--password-file <file>", "New password for create or password [ZTBLOBD_USER_PASSWORD]", 27);
+        Item("--administrator", "Grant administration. Use =false to revoke.", 27);
+        Item("--create-containers", "Grant container creation. Use =false to revoke.", 27);
+        Detail("With redirected input, supply the administrator password first, then the new password if needed.");
+        Section("Offline recovery");
+        Example($"{exe} user --data ./data --user alice --create-containers");
+        Detail("Stop the server first. This form creates or resets a login. --admin-password-file supplies that account's new password.");
+        Item("--user <name>", "Account to create or update.", 27);
         break;
 
       case "backup":

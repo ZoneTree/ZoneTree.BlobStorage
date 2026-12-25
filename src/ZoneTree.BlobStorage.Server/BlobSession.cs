@@ -1,14 +1,24 @@
 namespace ZoneTree.BlobStorage.Server;
 
-internal sealed class BlobSession(string principal, bool admin, bool canCreate, int maxUploads) : IDisposable
+internal sealed class BlobSession(ZoneTreeBlobUser user, int maxUploads) : IDisposable
 {
-  internal string Principal => principal;
-  internal bool Admin => admin;
-  internal bool CanCreate => canCreate;
-  internal bool Visible(ContainerRecord item) => admin || item.Permissions.Of(principal) != BlobPermissions.None;
+  ZoneTreeBlobUser current = user;
+  internal string Principal { get; } = user.Name;
+  internal ZoneTreeBlobUser User => Volatile.Read(ref current) ?? throw new UnauthorizedAccessException("The session was revoked.");
+  internal bool Admin => User.IsAdmin;
+  internal bool CanCreate => User.CanCreate;
+  internal bool IsRevoked => Volatile.Read(ref current) == null;
+  internal void Revoke() => Interlocked.Exchange(ref current, null);
+
+  // Disconnect can race a grant update. Never revive a revoked session or
+  // attach it to a new login that happens to have the same name.
+  internal bool TryUpdate(ZoneTreeBlobUser previous, ZoneTreeBlobUser next) =>
+      previous != null && Interlocked.CompareExchange(ref current, next, previous) == previous;
+
+  internal bool Visible(ContainerRecord item) => Admin || item.Permissions.Of(Principal) != BlobPermissions.None;
   internal void Demand(ContainerRecord item, BlobPermissions required)
   {
-    if (!admin && (required == BlobPermissions.None ? !Visible(item) : (item.Permissions.Of(principal) & required) != required))
+    if (!Admin && (required == BlobPermissions.None ? !Visible(item) : (item.Permissions.Of(Principal) & required) != required))
       throw new UnauthorizedAccessException($"Permission denied for container '{item.Name}'.");
   }
 

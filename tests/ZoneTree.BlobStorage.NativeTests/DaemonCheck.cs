@@ -38,6 +38,21 @@ internal sealed class DaemonCheck(string executable)
     await ServeAsync(data, async client =>
     {
       await CommandAsync(false, "run", "--data", data);
+      await CommandAsync(true, "user", "list", "--data", data);
+      await CommandAsync(true, "user", "create", "worker", "--data", data, "--create-containers");
+      await CommandAsync(false, "user", "create", "worker", "--data", data);
+      await CommandAsync(true, "user", "permissions", "worker", "--data", data, "--administrator=false", "--create-containers=false");
+      await CommandAsync(true, "user", "password", "worker", "--data", data);
+      await CommandAsync(true, "user", "disable", "worker", "--data", data);
+      var worker = (await client.GetUsersAsync()).Single(u => u.Name == "worker");
+      if (worker.IsAdmin || worker.CanCreate || !worker.IsDisabled)
+        throw new InvalidDataException("Unexpected account grants after online changes.");
+      await CommandAsync(true, "user", "enable", "worker", "--data", data);
+      await CommandAsync(true, "user", "disconnect", "worker", "--data", data);
+      await CommandAsync(true, "user", "delete", "worker", "--data", data);
+      await CommandAsync(false, "user", "disable", "admin", "--data", data);
+      if ((await client.GetUsersAsync()).Any(u => u.Name == "worker"))
+        throw new InvalidDataException("Deleted account is still listed.");
       var container = await client.GetContainerAsync("docs");
       await container.UploadAsync("sample", content);
       await CommandAsync(true, "backup", "--data", data, "--name", "live");
@@ -69,7 +84,7 @@ internal sealed class DaemonCheck(string executable)
         ZoneTreeBlobUser.Create("admin", Password, isAdmin: true));
     File.WriteAllText(Path.Combine(embedded, "ztblobd.json"), """{"Port":0}""");
     await ServeAsync(embedded, client => client.CreateContainerAsync("from-daemon"));
-    Console.WriteLine("Shared embedded and daemon accounts, exclusive lock, TCP, Unix socket, online backup, SIGTERM, restore and crash recovery passed.");
+    Console.WriteLine("Online account management, shared embedded and daemon accounts, exclusive lock, TCP, Unix socket, online backup, SIGTERM, restore and crash recovery passed.");
   }
 
   Process Start(params string[] args)
@@ -86,6 +101,8 @@ internal sealed class DaemonCheck(string executable)
     try
     {
       process.StandardInput.WriteLine(Password);
+      if (args is ["user", "create" or "password", ..])
+        process.StandardInput.WriteLine("worker-password");
       process.StandardInput.Close();
       var output = await process.StandardOutput.ReadToEndAsync().WaitAsync(Timeout);
       await process.WaitForExitAsync().WaitAsync(Timeout);

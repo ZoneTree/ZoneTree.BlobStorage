@@ -52,23 +52,60 @@ shared ZoneTree under `storage/metadata/`. The daemon reads these accounts at
 startup. Keep this directory private to the service account (mode 0700).
 `ztblobd.json` contains settings only. Blob backups omit login records.
 
-An [embedded server](storage.md#embed-the-server) can use these same accounts.
-To add an account or reset its password, stop whichever host owns the storage
-directory and run the command as the owner of the data.
+### Online administration
+
+Leave the server running. The CLI connects to the configured Unix socket or
+TCP endpoint as `admin`. Use `--admin <name>` for another administrator and
+`--config <file>` for a different endpoint configuration. These commands
+also work with an [embedded server](storage.md#embed-the-server) when the
+configuration points to its listener.
 
 ```sh
+ztblobd user list --data ./data
+ztblobd user create writer --data ./data --create-containers
+ztblobd user password writer --data ./data
+ztblobd user permissions writer --data ./data --administrator=false --create-containers=false
+ztblobd user disconnect writer --data ./data
+ztblobd user disable writer --data ./data
+ztblobd user enable writer --data ./data
+ztblobd user delete writer --data ./data
+```
+
+`create` rejects duplicate names and defaults to no server grants.
+`permissions` replaces both grants, so specify both flags. Server grants take
+effect on subsequent requests. Use [container permissions](client.md#permissions-and-quotas)
+to control access to specific containers. `disconnect` allows immediate
+reconnection. Password changes, disabling and deletion revoke existing
+sessions. Deleting a user also removes their explicit container grants.
+Keep at least one enabled administrator.
+
+The CLI reads the administrator password from `--admin-password-file`,
+`ZTBLOBD_ADMIN_PASSWORD`, or a hidden prompt. For `create` and `password`,
+supply the new password separately with `--password-file`,
+`ZTBLOBD_USER_PASSWORD`, or the second prompt. Redirected input supplies
+one line per missing password in that order. Protect password files with
+mode 0600. Use `--user=<name>` in place of a positional name beginning with
+a dash.
+
+### Offline recovery
+
+If you lose the administrator password, stop the host and run the original
+form as the owner of the data. Use the existing administrator's name.
+
+```sh
+ztblobd user --data ./data --user admin
 ztblobd user --data ./data --user reader
 ztblobd user --data ./data --user writer --create-containers
 ztblobd user --data ./data --user writer --create-containers=false
 ```
 
-Every invocation sets a password. Omitting `--create-containers` preserves
-the existing grant. Container access is a separate
-[permission setting](client.md#permissions-and-quotas).
+This form creates a regular account or resets an existing password. It
+preserves administrator and disabled status. Omitting `--create-containers`
+preserves that grant too. Initialize the first administrator before use.
 
 Local commands accept `--admin-password-file`, then `ZTBLOBD_ADMIN_PASSWORD`,
 then one redirected input line or a hidden terminal prompt. The option also
-supplies the selected user's password for `user`. Protect password files with
+supplies the selected user's new password for offline recovery. Protect password files with
 mode 0600. The installer uses a password file, the environment or an
 interactive prompt. It does not read a password from redirected stdin.
 
@@ -237,7 +274,7 @@ the configuration. Use the certificate's hostname in the client.
 
 - If the listener is busy, inspect `ztblobd instances` and `ss -ltn`.
 - For missing permissions, check the Linux account, every parent directory,
-  the private files and the journal. Run account changes as that service user.
+  the private files and the journal. Run offline recovery as that service user.
 - When a service fails to start after configuration changes, check
   `ztblobd logs --name media` and compare the file with the example above.
 - When an installation shows an older version, run the updated tool's
