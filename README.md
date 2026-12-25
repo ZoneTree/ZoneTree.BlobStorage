@@ -8,6 +8,7 @@ data directory. Clients connect over TCP or a Unix socket.
 [Client guide](https://github.com/ZoneTree/ZoneTree.BlobStorage/blob/main/docs/client.md) ·
 [Daemon and systemd](https://github.com/ZoneTree/ZoneTree.BlobStorage/blob/main/docs/ztblobd.md) ·
 [Storage and recovery](https://github.com/ZoneTree/ZoneTree.BlobStorage/blob/main/docs/storage.md) ·
+[Benchmarks](https://github.com/ZoneTree/ZoneTree.BlobStorage/blob/main/docs/benchmarks.md) ·
 [Build and release](https://github.com/ZoneTree/ZoneTree.BlobStorage/blob/main/docs/releasing.md)
 
 ## Features
@@ -126,6 +127,14 @@ ztblobd logs --name media --follow
 Run `ztblobd --help` for all commands and `ztblobd upgrade --help` for
 upgrade behavior. The [operator guide](https://github.com/ZoneTree/ZoneTree.BlobStorage/blob/main/docs/ztblobd.md)
 covers upgrades, existing installations and unattended setup.
+
+## Measure performance
+
+Run `./scripts/benchmark.sh` to publish the Native AOT Release daemon and
+client, start an isolated server and measure uploads, downloads, metadata
+operations and appends. Each run saves a CSV under `artifacts/benchmarks/`.
+See the [measured throughput, latency and rerun commands](https://github.com/ZoneTree/ZoneTree.BlobStorage/blob/main/docs/benchmarks.md)
+or use `./scripts/benchmark.sh --help` to select a workload.
 
 ## License
 
