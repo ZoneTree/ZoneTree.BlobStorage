@@ -1,6 +1,7 @@
 using System.Diagnostics;
 using System.Net;
 using ZoneTree.BlobStorage.Client;
+using ZoneTree.BlobStorage.Server;
 
 internal sealed class DaemonCheck(string executable)
 {
@@ -19,12 +20,25 @@ internal sealed class DaemonCheck(string executable)
     await CommandAsync(false, "init", "--data", data);
     await CommandAsync(true, "user", "--data", data, "--user", "reader");
 
+    await using (var server = await ZoneTreeBlobServer.StartAsync(new()
+    {
+      DataDirectory = Path.Combine(data, "storage"),
+      EndPoints = [new IPEndPoint(IPAddress.Loopback, 0)]
+    }))
+    {
+      await CommandAsync(false, "run", "--data", data);
+      var port = ((IPEndPoint)server.LocalEndPoints[0]).Port;
+      await using var reader = await ZoneTreeBlobClient.ConnectAsync(new() { UserName = "reader", Password = Password, Port = port });
+      await using var admin = await ZoneTreeBlobClient.ConnectAsync(new() { UserName = "admin", Password = Password, Port = port });
+      await admin.CreateContainerAsync("docs");
+    }
+
     var content = new byte[65537];
     new Random(42).NextBytes(content);
     await ServeAsync(data, async client =>
     {
       await CommandAsync(false, "run", "--data", data);
-      var container = await client.CreateContainerAsync("docs");
+      var container = await client.GetContainerAsync("docs");
       await container.UploadAsync("sample", content);
       await CommandAsync(true, "backup", "--data", data, "--name", "live");
       await container.UploadAsync("sample", new byte[] { 1 });
@@ -50,7 +64,12 @@ internal sealed class DaemonCheck(string executable)
       if (!content.AsSpan().SequenceEqual(memory.ToArray()))
         throw new InvalidDataException("An acknowledged upload changed after an abrupt shutdown.");
     });
-    Console.WriteLine("Daemon initialization, exclusive lock, TCP, Unix socket, online backup, SIGTERM, restore and crash recovery passed.");
+    var embedded = Path.Combine(directory, "embedded");
+    await ZoneTreeBlobServer.InitializeAsync(Path.Combine(embedded, "storage"),
+        ZoneTreeBlobUser.Create("admin", Password, isAdmin: true));
+    File.WriteAllText(Path.Combine(embedded, "ztblobd.json"), """{"Port":0}""");
+    await ServeAsync(embedded, client => client.CreateContainerAsync("from-daemon"));
+    Console.WriteLine("Shared embedded and daemon accounts, exclusive lock, TCP, Unix socket, online backup, SIGTERM, restore and crash recovery passed.");
   }
 
   Process Start(params string[] args)

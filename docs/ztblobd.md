@@ -52,8 +52,9 @@ shared ZoneTree under `storage/metadata/`. The daemon reads these accounts at
 startup. Keep this directory private to the service account (mode 0700).
 `ztblobd.json` contains settings only. Blob backups omit login records.
 
-To add an account or reset its password, stop the daemon and run the command
-as the owner of the data.
+An [embedded server](storage.md#embed-the-server) can use these same accounts.
+To add an account or reset its password, stop whichever host owns the storage
+directory and run the command as the owner of the data.
 
 ```sh
 ztblobd user --data ./data --user reader

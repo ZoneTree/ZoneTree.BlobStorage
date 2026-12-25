@@ -27,7 +27,7 @@ data directory. Clients connect over TCP or a Unix socket.
 
 The storage and transfer code comes from ZoneTree.Distributed. Each server
 uses one raw ZoneTree with a shared write-ahead log for every container,
-the catalog and daemon logins. Large payloads live in per-container volumes.
+the catalog and persisted logins. Large payloads live in per-container volumes.
 There is no cluster membership, replication,
 distributed transaction coordinator or automatic failover. The client uses
 the ZoneTree blob protocol.
@@ -63,6 +63,10 @@ ztblobd run --data "$HOME/ztblob"
 
 Initialization prompts for a password. The default listener is
 `127.0.0.1:7800`. Use Ctrl+C or SIGTERM to stop the daemon.
+
+To [embed the server](https://github.com/ZoneTree/ZoneTree.BlobStorage/blob/main/docs/storage.md#embed-the-server)
+with the same accounts and blobs, stop the daemon, set `DataDirectory` to
+the `storage` subdirectory of its data root and omit `Users`.
 
 ## Store and read a blob
 

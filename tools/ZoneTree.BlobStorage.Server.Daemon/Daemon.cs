@@ -111,7 +111,7 @@ internal static partial class Cli
         var administrator = ZoneTreeBlobUser.Create(admin, Password(admin), isAdmin: true);
         if (command == "restore")
           await ZoneTreeBlobServer.RestoreAsync(Required("from"), root.Data, token);
-        root.Initialize(config, administrator);
+        await root.InitializeAsync(config, administrator, token);
         ui.Done($"Initialized {root.Root} for {admin}");
         ui.Command("Run", $"{Executable} run --data {Quote(root.Root)}");
         return 0;
@@ -124,7 +124,7 @@ internal static partial class Cli
         var previous = users.FirstOrDefault(u => u.Name == name);
         var login = ZoneTreeBlobUser.Create(name, Password(name), previous?.IsAdmin == true,
             bool.Parse(Get("create-containers") ?? (previous?.CanCreate ?? false).ToString()));
-        metadata.SetUser(login);
+        await metadata.SetUserAsync(login);
         ui.Done($"Updated {name}");
         return 0;
       }
@@ -206,8 +206,6 @@ internal static partial class Cli
         DataDirectory = root.Data,
         EndPoints = endpoints,
         ListenSockets = sockets,
-        Users = [],
-        UseStoredUsers = true,
         TlsCertificate = certificate,
         MaxConnections = config.MaxConnections,
         MaxUploadsPerConnection = config.MaxUploadsPerConnection,

@@ -101,7 +101,7 @@ public sealed class SharedMetadataTests
     var user = ZoneTreeBlobUser.Create("backup-admin", "unpublished-test-password", isAdmin: true);
     var excluded = Guid.NewGuid().ToByteArray();
     await using var host = await TestServer.StartAsync(source);
-    host.Database.Metadata.SetUser(user);
+    await host.Database.Metadata.SetUserAsync(user);
     var a = await host.Storage.CreateContainerAsync("a");
     var b = await host.Storage.CreateContainerAsync("b", new() { ExcludedFromBackups = true });
     var c = await host.Storage.CreateContainerAsync("c");
@@ -141,7 +141,7 @@ public sealed class SharedMetadataTests
     var data = new DataRoot(root.FullName);
     var admin = ZoneTreeBlobUser.Create("admin", "test-password", true, true);
     using (data.Lock())
-      data.Initialize(new DaemonConfig(), admin);
+      await data.InitializeAsync(new DaemonConfig(), admin);
     Assert.That(File.Exists(Path.Combine(root.FullName, "users.json")), Is.False);
     Assert.That(File.ReadAllText(data.ConfigFile), Does.Not.Contain("test-password"));
     Assert.That(await Cli.RunAsync(["user", "--data", data.Root, "--user", "admin"],

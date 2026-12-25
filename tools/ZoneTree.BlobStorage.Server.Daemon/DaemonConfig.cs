@@ -207,10 +207,9 @@ internal sealed class DataRoot(string directory)
       throw new InvalidOperationException("The selected directory already contains a server.");
   }
 
-  internal void Initialize(DaemonConfig options, ZoneTreeBlobUser administrator)
+  internal async Task InitializeAsync(DaemonConfig options, ZoneTreeBlobUser administrator, CancellationToken token = default)
   {
-    using var metadata = new BlobMetadata(Data);
-    metadata.SetUser(administrator);
+    await ZoneTreeBlobServer.InitializeAsync(Data, administrator, token);
     WriteConfig(JsonSerializer.SerializeToUtf8Bytes(options, ConfigJson.Default.DaemonConfig));
   }
 

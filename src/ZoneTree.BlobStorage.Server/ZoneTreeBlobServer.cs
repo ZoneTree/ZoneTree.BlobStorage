@@ -15,10 +15,12 @@ public sealed class ZoneTreeBlobServerOptions
 {
   /// <summary>Directory reserved for the catalog, records, volumes and backups.</summary>
   public required string DataDirectory { get; init; }
-  /// <summary>Accounts accepted by the server, keyed by case-sensitive name.</summary>
-  public required IReadOnlyList<ZoneTreeBlobUser> Users { get; init; }
-  // The daemon owns logins. Embedded callers supply the in-memory Users list.
-  internal bool UseStoredUsers { get; init; }
+  /// <summary>
+  /// Omit or set to null to load persisted accounts from <see cref="DataDirectory"/>.
+  /// A nonempty list supplies all accounts for this run and leaves persisted accounts unchanged.
+  /// Names are case-sensitive. An empty list is invalid.
+  /// </summary>
+  public IReadOnlyList<ZoneTreeBlobUser> Users { get; init; }
   /// <summary>TCP and Unix socket listeners. A TCP port of zero selects an available port.</summary>
   public IReadOnlyList<EndPoint> EndPoints { get; init; } = [new IPEndPoint(IPAddress.Loopback, 7800)];
   /// <summary>Already listening sockets supplied by a service manager. Replaces EndPoints when nonempty. The server closes them on shutdown.</summary>
@@ -48,12 +50,12 @@ public sealed class ZoneTreeBlobServer : IAsyncDisposable
 
   ZoneTreeBlobServer(ZoneTreeBlobServerOptions options)
   {
-    database = new BlobDatabase(options.DataDirectory, options.Storage, options.Logger, options.UseStoredUsers);
+    database = new BlobDatabase(options.DataDirectory, options.Storage, options.Logger, requireExisting: options.Users is null);
     try
     {
-      var accounts = options.UseStoredUsers ? database.Metadata.ReadUsers() : options.Users;
+      var accounts = options.Users ?? database.Metadata.ReadUsers();
       if (accounts.Count == 0)
-        throw new InvalidDataException("No login records in the shared metadata tree.");
+        throw new InvalidDataException("No persisted accounts. Call ZoneTreeBlobServer.InitializeAsync or supply Users.");
       users = new BlobUsers(accounts);
       handler = new BlobHandler(database, users, options.MaxUploadsPerConnection);
       maintenance = database.MaintainAsync(stopping.Token);
@@ -71,13 +73,38 @@ public sealed class ZoneTreeBlobServer : IAsyncDisposable
   /// <summary>Number of active authenticated connections.</summary>
   public int ConnectionCount => handler.Connections.Count;
 
+  /// <summary>
+  /// Creates the first persisted administrator in a new or account-free storage directory.
+  /// Call once before starting the server, including after restoring a backup without accounts.
+  /// </summary>
+  /// <param name="dataDirectory">The engine directory, which is the storage subdirectory of a daemon root.</param>
+  /// <param name="administrator">An administrator whose SCRAM verifier and grants will be saved.</param>
+  /// <param name="cancellationToken">Cancels initialization before the account write begins.</param>
+  /// <exception cref="InvalidOperationException">The directory already has persisted accounts.</exception>
+  public static async Task InitializeAsync(string dataDirectory, ZoneTreeBlobUser administrator,
+      CancellationToken cancellationToken = default)
+  {
+    ArgumentException.ThrowIfNullOrWhiteSpace(dataDirectory);
+    ArgumentNullException.ThrowIfNull(administrator);
+    if (!administrator.IsAdmin)
+      throw new ArgumentException("The first persisted account must be an administrator.", nameof(administrator));
+    cancellationToken.ThrowIfCancellationRequested();
+    using var metadata = new BlobMetadata(Path.GetFullPath(dataDirectory));
+    if (metadata.ReadUsers().Length != 0)
+      throw new InvalidOperationException("The storage directory already has persisted accounts.");
+    cancellationToken.ThrowIfCancellationRequested();
+    await metadata.SetUserAsync(administrator).ConfigureAwait(false);
+  }
+
   /// <summary>Opens the storage directory exclusively, recovers pending changes and starts listening.</summary>
   public static async ValueTask<ZoneTreeBlobServer> StartAsync(ZoneTreeBlobServerOptions options, CancellationToken cancellationToken = default)
   {
     ArgumentNullException.ThrowIfNull(options);
     ArgumentException.ThrowIfNullOrWhiteSpace(options.DataDirectory);
-    if ((options.EndPoints.Count == 0 && options.ListenSockets.Count == 0) || !options.UseStoredUsers && options.Users.Count == 0)
-      throw new ArgumentException("At least one endpoint and user are required.", nameof(options));
+    if (options.EndPoints.Count == 0 && options.ListenSockets.Count == 0)
+      throw new ArgumentException("At least one endpoint is required.", nameof(options));
+    if (options.Users is { Count: 0 })
+      throw new ArgumentException("Supply at least one user or omit Users to use persisted accounts.", nameof(options));
     ArgumentOutOfRangeException.ThrowIfNegativeOrZero(options.MaxConnections);
     ArgumentOutOfRangeException.ThrowIfNegativeOrZero(options.MaxUploadsPerConnection);
     if (options.TlsCertificate is { HasPrivateKey: false })

@@ -4,14 +4,14 @@
 
 ## Data layout
 
-Each root belongs to one daemon process. All containers share one raw ZoneTree,
-one maintainer and one ordered write-ahead log (WAL). The file names below
-are relative to the data root.
+One daemon or embedded server owns the storage directory at a time.
+All containers share one raw ZoneTree, one maintainer and one ordered
+write-ahead log (WAL). The file names below are relative to the daemon root.
 
 | Path | Contents |
 | --- | --- |
 | `ztblobd.json` | Listener, connection and storage settings |
-| `storage/metadata/` | Private ZoneTree directory (0700) containing the container catalog, daemon logins, blob metadata, history, uploads and small inline payloads |
+| `storage/metadata/` | Private ZoneTree directory (0700) containing the container catalog, persisted logins, blob metadata, history, uploads and small inline payloads |
 | `storage/blobs/<id>/` | Volume files containing larger payloads in checksummed extents |
 | `storage/backups/<name>/` | Completed backup manifest, record snapshots and volume data |
 
@@ -25,7 +25,7 @@ Recovery from lost or damaged data requires a separate backup.
 ### Key layout and recovery
 
 The first element of each composite key identifies its scope. Zero is reserved
-for the container ID sequence, catalog entries and daemon accounts. Each
+for the container ID sequence, catalog entries and persisted accounts. Each
 container has a positive ID. Its blobs, older versions, parts, uploads, stages,
 volumes and recovery intents all start with that ID. A container scan stops at
 its prefix boundary, even when another container has identical blob names.
@@ -107,37 +107,73 @@ finishes.
 
 ## Embed the server
 
-Reference `ZoneTree.BlobStorage.Server` and `ZoneTree.BlobStorage.Client`.
-This example opens an engine directory directly. Its caller owns user
-management, certificate lifetime and graceful shutdown. Accounts supplied via
-`ZoneTreeBlobServerOptions.Users` are used in memory for that server lifetime.
-The application supplies them again on the next start.
+Reference `ZoneTree.BlobStorage.Server` to host the server and
+`ZoneTree.BlobStorage.Client` to connect. If you already ran
+`ztblobd init --data ./data`, stop the daemon and use `./data/storage`
+as the embedded server's `DataDirectory`. The app reads the same accounts,
+container grants and blobs. It supplies its own listeners and TLS settings.
+
+### First administrator
+
+Skip this step for a directory with existing accounts. For a new store,
+call `InitializeAsync` once before starting the server. It saves the
+administrator's SCRAM-SHA-256 verifier and grants in the shared ZoneTree.
+It refuses to overwrite existing accounts.
+
+```csharp
+using ZoneTree.BlobStorage.Server;
+
+var password = Environment.GetEnvironmentVariable("ZTBLOB_PASSWORD")
+    ?? throw new InvalidOperationException("Set ZTBLOB_PASSWORD.");
+await ZoneTreeBlobServer.InitializeAsync("./data/storage",
+    ZoneTreeBlobUser.Create("admin", password, isAdmin: true));
+```
+
+`ZoneTreeBlobServer.RestoreAsync(backup, newDataDirectory)` restores blobs
+and grants into an unused directory. Backups exclude logins. To use persisted
+accounts after a programmatic restore, initialize the first administrator in
+`newDataDirectory`. The `ztblobd restore` command already does this.
+
+### Start the server
+
+Omit `Users` to load persisted accounts on each start. Only the client needs
+the password in this example.
 
 ```csharp
 using System.Net;
 using ZoneTree.BlobStorage.Client;
 using ZoneTree.BlobStorage.Server;
 
-var password = Environment.GetEnvironmentVariable("ZTBLOB_PASSWORD")
-    ?? throw new InvalidOperationException("Set ZTBLOB_PASSWORD.");
 await using var server = await ZoneTreeBlobServer.StartAsync(new()
 {
-    DataDirectory = "./embedded-storage",
-    EndPoints = [new IPEndPoint(IPAddress.Loopback, 0)],
-    Users = [ZoneTreeBlobUser.Create("admin", password, isAdmin: true)]
+    DataDirectory = "./data/storage",
+    EndPoints = [new IPEndPoint(IPAddress.Loopback, 0)]
 });
 await using var client = await ZoneTreeBlobClient.ConnectAsync(new()
 {
     Port = ((IPEndPoint)server.LocalEndPoints[0]).Port,
     UserName = "admin",
-    Password = password
+    Password = Environment.GetEnvironmentVariable("ZTBLOB_PASSWORD")
+        ?? throw new InvalidOperationException("Set ZTBLOB_PASSWORD.")
 });
 var files = await client.GetOrCreateContainerAsync("files");
 Console.WriteLine(files.Name);
 ```
 
-Store verifier material securely and load it with
-`ZoneTreeBlobUser.FromCredential` when managing accounts externally.
-`ZoneTreeBlobServer.RestoreAsync(backup, newDataDirectory)` restores the
-engine into an unused directory. Start the server on that directory after
-restore completes.
+| `ZoneTreeBlobServerOptions.Users` | Accounts accepted at startup |
+| --- | --- |
+| Omitted or `null` | Load persisted logins. Startup fails if none exist. |
+| Nonempty list | Use only the supplied logins for this run. Stored logins stay unchanged. |
+| Empty list | Reject the configuration. |
+
+For externally managed logins, supply `Users` on each start. You can load
+verifiers with `ZoneTreeBlobUser.FromCredential`. Container grants follow
+case-sensitive names, including when you supply a temporary login.
+
+### Switch to the daemon
+
+Dispose the embedded server before running `ztblobd run --data ./data` or
+[updating accounts](ztblobd.md#accounts). If the app created the store,
+create `./data/ztblobd.json` once with `{}` for the default loopback listener
+or supply a [configuration file](ztblobd.md#configuration) with `--config`.
+Keep any existing configuration. Skip `ztblobd init` for an existing store.

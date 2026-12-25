@@ -171,10 +171,10 @@ internal sealed class BlobMetadata : IDisposable
     return [.. users];
   }
 
-  internal void SetUser(ZoneTreeBlobUser user)
+  internal Task SetUserAsync(ZoneTreeBlobUser user)
   {
     Tree.Upsert(UserKey(user.Name), EncodeUser(user));
-    Sync();
+    return Tree.SyncWalAsync();
   }
 
   public void Dispose()
