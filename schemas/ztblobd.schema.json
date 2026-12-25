@@ -48,13 +48,64 @@
       "type": "object",
       "additionalProperties": false,
       "properties": {
-        "VolumeSize": { "type": "integer", "minimum": 8388608, "default": 1073741824, "description": "Target volume size in bytes." },
-        "InlineSize": { "type": "integer", "minimum": 0, "maximum": 65536, "default": 4096, "description": "Maximum inline size in bytes." },
+        "VolumeSize": { "oneOf": [{ "type": "integer", "minimum": 8388608 }, { "$ref": "#/definitions/sizeString" }], "default": 1073741824, "description": "Target volume size in bytes." },
+        "InlineSize": { "oneOf": [{ "type": "integer", "minimum": 0, "maximum": 65536 }, { "$ref": "#/definitions/sizeString" }], "default": 4096, "description": "Maximum inline size in bytes." },
         "CompactionThreshold": { "type": "number", "minimum": 0.05, "maximum": 1, "default": 0.5 },
         "CompactionInterval": { "allOf": [{ "$ref": "#/definitions/timeSpan" }], "default": "00:01:00" },
         "DownloadLease": { "allOf": [{ "$ref": "#/definitions/timeSpan" }], "default": "00:01:00" },
         "StageLifetime": { "allOf": [{ "$ref": "#/definitions/timeSpan" }], "default": "1.00:00:00" },
-        "StageSweepInterval": { "allOf": [{ "$ref": "#/definitions/timeSpan" }], "default": "01:00:00" }
+        "StageSweepInterval": { "allOf": [{ "$ref": "#/definitions/timeSpan" }], "default": "01:00:00" },
+        "MutableSegmentMaxItemCount": {"description": "Records in memory before the mutable segment moves forward.", "type": "integer", "maximum": 2147483647, "default": 1000000, "minimum": 1000},
+        "DiskSegmentMaxItemCount": {"description": "A larger disk segment becomes a bottom segment.", "type": "integer", "maximum": 2147483647, "default": 20000000, "minimum": 10000},
+        "DiskSegmentOptions": {"$ref": "#/definitions/diskSegmentOptions"},
+        "MaintainerOptions": {"$ref": "#/definitions/maintainerOptions"},
+        "WriteAheadLogOptions": {"$ref": "#/definitions/writeAheadLogOptions"}
+      }
+    },
+    "sizeString": { "type": "string", "pattern": "^\\s*[0-9]+\\s*(?:[kKmMgG](?:[iI]?[bB])?|[bB])?\\s*$" },
+    "bytes": { "oneOf": [{ "type": "integer", "minimum": 0 }, { "$ref": "#/definitions/sizeString" }] },
+    "diskSegmentOptions": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "Mode": {"description": "One file per disk segment, or parts that a merge can reuse.", "enum": ["MultiPartDiskSegment", "SingleDiskSegment"], "default": "MultiPartDiskSegment"},
+        "CompressionMethod": {"description": "The compression of disk blocks.", "enum": ["Zstd", "None"], "default": "Zstd"},
+        "CompressionLevel": {"description": "The compression level.", "type": "integer", "default": 1},
+        "CompressionBlockSize": {"description": "The size of a compressed block.", "allOf": [{"$ref": "#/definitions/bytes"}], "default": "4MiB"},
+        "MaximumRecordCount": {"description": "The upper target record count of a multi-part disk segment's parts.", "type": "integer", "maximum": 2147483647, "default": 3000000, "minimum": 2000},
+        "MinimumRecordCount": {"description": "The lower target record count of a multi-part disk segment's parts.", "type": "integer", "maximum": 2147483647, "default": 1500000, "minimum": 1000},
+        "KeyCacheSize": {"description": "Keys in the circular cache checked before the block cache.", "type": "integer", "maximum": 2147483647, "default": 1024, "minimum": 0},
+        "ValueCacheSize": {"description": "Values in the circular cache checked before the block cache.", "type": "integer", "maximum": 2147483647, "default": 1024, "minimum": 0},
+        "MaterializedEntryCacheSize": {"description": "Materialized 16-entry chunks cached per decompressed disk block. Zero disables the cache.", "type": "integer", "maximum": 2147483647, "default": 65536, "minimum": 0},
+        "SearchHintPrefetchSize": {"description": "Adjacent entries read ahead once sequential lookups show. Zero disables search hints.", "type": "integer", "maximum": 2147483647, "default": 16, "minimum": 0},
+        "KeyCacheRecordLifetime": {"description": "How long a cached key stays.", "allOf": [{"$ref": "#/definitions/timeSpan"}], "default": "00:00:10"},
+        "ValueCacheRecordLifetime": {"description": "How long a cached value stays.", "allOf": [{"$ref": "#/definitions/timeSpan"}], "default": "00:00:10"},
+        "DefaultSparseArrayStepSize": {"description": "Keep every Nth disk record in memory to narrow searches. Zero keeps none.", "type": "integer", "maximum": 2147483647, "default": 64, "minimum": 0}
+      }
+    },
+    "maintainerOptions": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "MergeThreshold": {"description": "The record count in read-only segments that, once exceeded, starts a merge when the mutable segment moves forward.", "type": "integer", "minimum": 0, "maximum": 2147483647, "default": 0},
+        "MaximumReadOnlySegmentCount": {"description": "The read-only segment count that, once exceeded, starts a merge whatever mergeThreshold is.", "type": "integer", "minimum": 0, "maximum": 2147483647, "default": 64},
+        "MinimumBottomSegmentsToMerge": {"description": "The number of bottom segments that merge size-tiered. Below 2, they do not merge.", "type": "integer", "minimum": 0, "maximum": 2147483647, "default": 4},
+        "BottomSegmentsSizeRatio": {"description": "An older bottom segment joins a merge while it holds at most this many times the records joined so far.", "type": "number", "exclusiveMinimum": 0, "default": 2},
+        "EnableInactiveCacheCleanup": {"description": "Release unread disk blocks and cached records past their lifetimes.", "type": "boolean", "default": true},
+        "BlockCacheLifetime": {"description": "How long an unread disk block stays cached.", "allOf": [{"$ref": "#/definitions/timeSpan"}], "default": "00:01:00"},
+        "InactiveBlockCacheCleanupInterval": {"description": "How often the inactive caches are cleaned.", "allOf": [{"$ref": "#/definitions/timeSpan"}], "default": "00:00:30"},
+        "EnablePeriodicCompaction": {"description": "Move the records in memory to disk every periodicCompactionInterval, as a checkpoint does.", "type": "boolean", "default": true},
+        "PeriodicCompactionInterval": {"description": "The time between periodic compactions.", "allOf": [{"$ref": "#/definitions/timeSpan"}], "default": "01:00:00"}
+      }
+    },
+    "writeAheadLogOptions": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "CompressionMethod": {"enum": ["Zstd", "None"], "default": "None"},
+        "CompressionLevel": {"type": "integer", "default": 1},
+        "CompressionBlockSize": {"allOf": [{"$ref": "#/definitions/bytes"}], "default": "256KiB"},
+        "MaximumChunkSize": {"allOf": [{"$ref": "#/definitions/bytes"}], "default": "64MiB"}
       }
     }
   }

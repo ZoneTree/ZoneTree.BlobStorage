@@ -15,6 +15,10 @@ internal sealed class BlobService
   internal BlobService(BlobDatabase database, BlobUsers users)
   {
     this.database = database;
+    Serve(WireMaintenance.Status, BlobTarget.None, null, (request, _, token) => request.Session.Admin
+        ? database.Maintenance.StatusAsync(token) : throw new UnauthorizedAccessException("Maintenance requires administrator access."));
+    ServeStep(WireMaintenance.Execute, BlobTarget.None, null, (request, operation, token) => request.Session.Admin
+        ? database.Maintenance.ExecuteAsync(operation, token) : throw new UnauthorizedAccessException("Maintenance requires administrator access."));
     Serve(WireUsers.List, BlobTarget.None, null, (request, _, token) => users.ListAsync(request.Session, token));
     Serve(WireUsers.Change, BlobTarget.None, null, (request, change, token) => users.ChangeAsync(request.Session, change, token));
     Serve(CreateContainer, BlobTarget.None, null, async (request, creation, token) =>

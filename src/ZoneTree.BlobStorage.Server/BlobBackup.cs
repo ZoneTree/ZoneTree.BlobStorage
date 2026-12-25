@@ -105,8 +105,9 @@ internal sealed partial class BlobDatabase
     output.Flush(true);
   }
 
-  internal static async Task RestoreAsync(string backup, string dataDirectory, CancellationToken token)
+  internal static async Task RestoreAsync(string backup, string dataDirectory, CancellationToken token, BlobStorageOptions storage)
   {
+    storage.Validate();
     var target = Path.TrimEndingDirectorySeparator(Path.GetFullPath(dataDirectory));
     if (Path.Exists(target))
       throw new IOException("Restore requires a new data directory.");
@@ -117,7 +118,7 @@ internal sealed partial class BlobDatabase
     try
     {
       var files = new LocalFileStreamProvider();
-      using (var metadata = await BlobMetadata.OpenAsync(pending).ConfigureAwait(false))
+      using (var metadata = await BlobMetadata.OpenAsync(pending, storage: storage).ConfigureAwait(false))
       {
         if (last > 0)
           metadata.Advance(last);
@@ -141,7 +142,7 @@ internal sealed partial class BlobDatabase
         files.SyncDirectory(Path.Combine(pending, "blobs"));
       files.SyncDirectory(pending);
       // Replay captured intents and check live volume lengths before publishing the root.
-      await using (var restored = await OpenAsync(pending, new BlobStorageOptions(), new Logging.ConsoleLogger()).ConfigureAwait(false))
+      await using (var restored = await OpenAsync(pending, storage, new Logging.ConsoleLogger()).ConfigureAwait(false))
       {
         foreach (var store in restored.Snapshot())
           foreach (var (record, live) in store.Core.Volumes.Snapshot())

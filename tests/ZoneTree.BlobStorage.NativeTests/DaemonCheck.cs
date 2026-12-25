@@ -12,7 +12,10 @@ internal sealed class DaemonCheck(string executable)
   {
     var data = Path.Combine(directory, "data");
     var restored = Path.Combine(directory, "restored");
-    await CommandAsync(true, "init", "--data", data, "--port", "0", "--unix", "s");
+    await CommandAsync(true, "init", "--data", data, "--port", "0", "--unix", "s",
+        "--storage-disk-segment-options-default-sparse-array-step-size", "128",
+        "--storage-maintainer-options-periodic-compaction-interval", "00:30:00",
+        "--storage-write-ahead-log-options-maximum-chunk-size", "32MiB");
     var metadata = Path.Combine(data, "storage", "metadata");
     if (File.Exists(Path.Combine(data, "users.json")) ||
         File.GetUnixFileMode(metadata) != (UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute))
@@ -55,6 +58,11 @@ internal sealed class DaemonCheck(string executable)
         throw new InvalidDataException("Deleted account is still listed.");
       var container = await client.GetContainerAsync("docs");
       await container.UploadAsync("sample", content);
+      await CommandAsync(true, "maintenance", "status", "--data", data);
+      await CommandAsync(true, "checkpoint", "--wait", "--data", data);
+      if ((await client.Maintenance.GetStatusAsync()).DiskSegmentRecordCount == 0)
+        throw new InvalidDataException("A completed metadata checkpoint left no disk records.");
+      await CommandAsync(true, "compact", "--data", data);
       await CommandAsync(true, "backup", "--data", data, "--name", "live");
       await container.UploadAsync("sample", new byte[] { 1 });
     }, hasReader: true);

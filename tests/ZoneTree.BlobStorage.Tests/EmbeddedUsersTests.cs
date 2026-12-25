@@ -89,7 +89,7 @@ public sealed class EmbeddedUsersTests
     }
 
     var copy = Path.Combine(root.FullName, "copy");
-    await ZoneTreeBlobServer.RestoreAsync(Path.Combine(Storage, "backups", "safe"), copy);
+    await ZoneTreeBlobServer.RestoreAsync(Path.Combine(Storage, "backups", "safe"), copy, default);
     var options = new ZoneTreeBlobServerOptions { DataDirectory = copy, EndPoints = [new IPEndPoint(IPAddress.Loopback, 0)] };
     await Assert.ThrowsAsync<InvalidDataException>(() => ZoneTreeBlobServer.StartAsync(options).AsTask());
     await ZoneTreeBlobServer.InitializeAsync(copy, ZoneTreeBlobUser.Create("new-owner", "new-password", isAdmin: true));

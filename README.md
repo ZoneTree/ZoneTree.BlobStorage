@@ -23,6 +23,7 @@ data directory. Clients connect over TCP or a Unix socket.
 | Handle temporary data | Stage unnamed blobs, share durable references with authorized clients, and expire them automatically. |
 | Control access and usage | SCRAM-SHA-256 logins, TLS, per-container grants, byte and object quotas, and usage statistics. |
 | Manage accounts online | Create, list, disable and delete logins, rotate passwords, change server grants and disconnect sessions from the CLI, client or embedded host. |
+| Maintain metadata | Configure ZoneTree disk segments, caches and automatic checkpoints. Inspect and control merges from the CLI, client or embedded host. |
 | Reclaim space | Inline small objects, verify checksums on reads, and compact sealed volumes while readers hold leases. |
 | Operate a server | Named systemd services, installation previews, startup controls, logs, socket activation and executable upgrades with rollback. |
 | Back up online | Capture one metadata snapshot, exclude disposable data, and restore into a fresh root. |

@@ -108,15 +108,15 @@ internal static partial class Cli
       args = args.SkipWhile(arg => arg == "--no-color").ToArray();
     var command = CommandOf(args);
     var rest = args.Length > 0 && args[0] == command ? args[1..] : args;
-    if (command is "init" or "run" or "user" or "backup" or "restore")
+    if (command is "init" or "run" or "user" or "backup" or "restore" or "checkpoint" or "compact" or "maintenance")
     {
       string action = null;
       string target = null;
-      if (command == "user" && rest.Length > 0 && !rest[0].StartsWith('-'))
+      if (command is "user" or "maintenance" && rest.Length > 0 && !rest[0].StartsWith('-'))
       {
         action = rest[0];
         rest = rest[1..];
-        if (rest.Length > 0 && !rest[0].StartsWith('-'))
+        if (command == "user" && rest.Length > 0 && !rest[0].StartsWith('-'))
         {
           target = rest[0];
           rest = rest[1..];

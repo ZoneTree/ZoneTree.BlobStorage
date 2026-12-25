@@ -40,6 +40,8 @@ public sealed partial class ZoneTreeBlobClient
   {
     this.socket = socket;
     Peer = peer;
+    Maintenance = new(token => CallAsync(WireMaintenance.Status, WireTarget.None, default, token),
+        (request, token) => CallAsync(WireMaintenance.Execute, WireTarget.None, request, token));
   }
 
   /// <summary>Opens an authenticated connection. The caller owns the returned client.</summary>
@@ -90,6 +92,9 @@ public sealed partial class ZoneTreeBlobClient
       throw WireErrors.From(reply.ErrorCode, reply.ErrorMessage);
     return call.ReadReply(reply.Payload);
   }
+
+  /// <summary>Controls metadata maintenance on the connected server. Requires administrator access.</summary>
+  public BlobMaintenance Maintenance { get; }
 
   /// <summary>Creates a named backup on the server. Requires administrator access.</summary>
   public Task BackupAsync(string name, CancellationToken cancellationToken = default)

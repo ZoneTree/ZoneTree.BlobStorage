@@ -2,6 +2,7 @@ using System.Collections.Concurrent;
 using System.Net;
 using System.Net.Security;
 using System.Net.Sockets;
+using System.Runtime.CompilerServices;
 using System.Security.Cryptography.X509Certificates;
 using PureGate.Socket.Handling;
 using PureGate.Socket.Protocol;
@@ -51,6 +52,7 @@ public sealed partial class ZoneTreeBlobServer : IAsyncDisposable
   ZoneTreeBlobServer(ZoneTreeBlobServerOptions options, BlobDatabase database)
   {
     this.database = database;
+    Maintenance = new(database.Maintenance.StatusAsync, database.Maintenance.ExecuteAsync);
     var accounts = options.Users ?? database.Metadata.ReadUsers();
     if (accounts.Count == 0)
       throw new InvalidDataException("No persisted accounts. Call ZoneTreeBlobServer.InitializeAsync or supply Users.");
@@ -62,6 +64,10 @@ public sealed partial class ZoneTreeBlobServer : IAsyncDisposable
   /// <summary>Bound addresses, including the actual ports selected at startup.</summary>
   public IReadOnlyList<EndPoint> LocalEndPoints => listeners.Select(l => l.LocalEndPoint).ToArray();
   internal BlobDatabase Database => database;
+
+  /// <summary>Controls checkpoints and merges of the shared metadata tree.</summary>
+  public BlobMaintenance Maintenance { get; }
+
   /// <summary>Number of active authenticated connections.</summary>
   public int ConnectionCount => handler.Connections.Count;
 
@@ -73,15 +79,21 @@ public sealed partial class ZoneTreeBlobServer : IAsyncDisposable
   /// <param name="administrator">An administrator whose SCRAM verifier and grants will be saved.</param>
   /// <param name="cancellationToken">Cancels initialization before the account write begins.</param>
   /// <exception cref="InvalidOperationException">The directory already has persisted accounts.</exception>
-  public static async Task InitializeAsync(string dataDirectory, ZoneTreeBlobUser administrator,
+  public static Task InitializeAsync(string dataDirectory, ZoneTreeBlobUser administrator,
+      CancellationToken cancellationToken = default) => InitializeAsync(dataDirectory, administrator, new(), cancellationToken);
+
+  /// <summary>Initializes the account store with the same metadata settings used when serving it.</summary>
+  [OverloadResolutionPriority(-1)] // Keep a positional default bound to the cancellation token.
+  public static async Task InitializeAsync(string dataDirectory, ZoneTreeBlobUser administrator, BlobStorageOptions storage,
       CancellationToken cancellationToken = default)
   {
+    ArgumentNullException.ThrowIfNull(storage);
     ArgumentException.ThrowIfNullOrWhiteSpace(dataDirectory);
     ArgumentNullException.ThrowIfNull(administrator);
     if (!administrator.IsAdmin || administrator.IsDisabled)
       throw new ArgumentException("The first persisted account must be an enabled administrator.", nameof(administrator));
     cancellationToken.ThrowIfCancellationRequested();
-    using var metadata = await BlobMetadata.OpenAsync(Path.GetFullPath(dataDirectory)).ConfigureAwait(false);
+    using var metadata = await BlobMetadata.OpenAsync(Path.GetFullPath(dataDirectory), storage: storage).ConfigureAwait(false);
     if (metadata.ReadUsers().Length != 0)
       throw new InvalidOperationException("The storage directory already has persisted accounts.");
     cancellationToken.ThrowIfCancellationRequested();
@@ -153,7 +165,12 @@ public sealed partial class ZoneTreeBlobServer : IAsyncDisposable
 
   /// <summary>Restores a backup to a new data directory.</summary>
   public static Task RestoreAsync(string backup, string dataDirectory, CancellationToken cancellationToken = default)
-      => BlobDatabase.RestoreAsync(backup, dataDirectory, cancellationToken);
+      => RestoreAsync(backup, dataDirectory, new(), cancellationToken);
+
+  /// <summary>Restores a backup using the supplied metadata and volume settings.</summary>
+  [OverloadResolutionPriority(-1)]
+  public static Task RestoreAsync(string backup, string dataDirectory, BlobStorageOptions storage, CancellationToken cancellationToken = default)
+      => BlobDatabase.RestoreAsync(backup, dataDirectory, cancellationToken, storage ?? throw new ArgumentNullException(nameof(storage)));
 
   /// <summary>Stops the listeners, drains sessions and releases the data directory.</summary>
   public async ValueTask DisposeAsync()

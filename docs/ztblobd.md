@@ -262,6 +262,45 @@ hyphens with underscores and prepend `ZTBLOBD_`. For example,
 `ZTBLOBD_STORAGE_VOLUME_SIZE=512MiB` sets the target size. A comma-separated
 `ZTBLOBD_LISTEN` sets multiple endpoints. Run `ztblobd run --help` for limits.
 
+### ZoneTree settings
+
+The [metadata engine settings](storage.md#metadata-engine-settings) apply to
+the entire server. Put overrides under `Storage` in `ztblobd.json`. For example,
+to increase the key cache and checkpoint every half hour, merge these fields
+into the existing configuration and restart the server.
+
+```json
+{
+  "Storage": {
+    "DiskSegmentOptions": { "KeyCacheSize": 4096 },
+    "MaintainerOptions": { "PeriodicCompactionInterval": "00:30:00" },
+    "WriteAheadLogOptions": { "MaximumChunkSize": "64MiB" }
+  }
+}
+```
+
+Every leaf setting also has a command-line flag and an environment variable,
+such as `--storage-disk-segment-options-key-cache-size 4096` and
+`ZTBLOBD_STORAGE_DISK_SEGMENT_OPTIONS_KEY_CACHE_SIZE=4096`. Flags take precedence
+over environment variables, then file settings. `init` and `restore` save their
+settings. Overrides on `run` last for that process.
+
+### Metadata maintenance
+
+Use an administrator login against a running server. These commands affect
+the shared ZoneTree metadata for every container. The volume compactor
+continues on its own schedule.
+
+```sh
+ztblobd maintenance status --data "$HOME/ztblob"
+ztblobd checkpoint --wait --data "$HOME/ztblob"
+ztblobd compact --data "$HOME/ztblob"
+```
+
+Omit `--wait` to return as soon as the checkpoint starts. Use
+`ztblobd maintenance --help` for merge, wait and cancellation commands.
+See the [full command and API comparison](storage.md#metadata-maintenance).
+
 ### TLS
 
 TCP outside loopback requires TLS. For PEM files set `Certificate` and

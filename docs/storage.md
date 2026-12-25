@@ -49,7 +49,8 @@ The following table shows which operations can make one another wait.
 | Accounts and connections | Account changes and session registration share a gate so registration rechecks the login after authentication. Each connection protects its own list of pending transfers. | Credential lookups read a snapshot. Blob requests read their session's current grants. |
 | Volume writer | Opening a new volume takes a container writer lock. Reserving an offset takes a short lock on the current volume. File handles and flush batches have their own synchronization. | Writers reserve disjoint ranges and release the reservation lock before writing or flushing data. |
 | Reader leases | Each container protects its lease expiry queue and reference counts. Maintenance claims an unused volume or multipart version before removing it. | Storage I/O runs outside the lease lock. Inline reads and inline copies skip leases entirely. |
-| Background work | One maintenance round runs at a time. Deleted containers share a cleanup queue. Backups run one at a time and coordinate snapshot capture with removal of retired volumes. | Ordinary requests continue during scans, file copies and reclamation. |
+| Metadata administration | A short lock tracks active maintenance calls during shutdown. | Normal requests and background merges run independently of this lock. |
+| Background work | One blob maintenance round runs at a time. Deleted containers share a cleanup queue. Backups run one at a time and coordinate snapshot capture with removal of retired volumes. | Ordinary requests continue during scans, file copies and reclamation. |
 
 A write reserves growth in bytes and blob count together with one atomic
 update. This includes writes admitted while quotas are disabled, so a newly
@@ -96,6 +97,82 @@ Versions do not count toward the blob count. Reclaimed space can lag logical
 deletes while a reader has a lease or the volume is still open. Inspect
 `GetStatisticsAsync()` and the administrator's `GetServerStatisticsAsync()`
 to compare logical usage and stored volume bytes.
+
+### Metadata engine settings
+
+All containers and persisted accounts share these settings. The server applies
+them when it opens the tree. Segment limits count metadata records, including
+inline objects, versions and upload parts. They are independent of volume size.
+An embedded host can use the same `BlobStorageOptions` for `InitializeAsync`,
+`RestoreAsync` and `ZoneTreeBlobServerOptions.Storage`. Use a nested initializer
+to retain the defaults for fields you omit.
+
+```csharp
+var storage = new BlobStorageOptions
+{
+    DiskSegmentOptions = { KeyCacheSize = 4096 },
+    MaintainerOptions = { PeriodicCompactionInterval = TimeSpan.FromMinutes(30) }
+};
+```
+
+| Under `Storage` | Default | Behavior |
+| --- | --- | --- |
+| `MutableSegmentMaxItemCount` | 1,000,000 | Rotate a full mutable segment. Minimum 1,000. |
+| `DiskSegmentMaxItemCount` | 20,000,000 | Move a larger merged disk segment to the bottom level. Minimum 10,000. |
+
+| Under `Storage.DiskSegmentOptions` | Default | Behavior |
+| --- | --- | --- |
+| `Mode` | `MultiPartDiskSegment` | Reuse parts across merges or select `SingleDiskSegment`. |
+| `CompressionMethod`, `CompressionLevel` | `Zstd`, 1 | Compress metadata disk blocks. `None` disables compression. |
+| `CompressionBlockSize` | 4 MiB | Disk block size, from 1 to 64 MiB. |
+| `MaximumRecordCount`, `MinimumRecordCount` | 3,000,000 and 1,500,000 | Upper and lower targets per disk segment part. |
+| `KeyCacheSize`, `ValueCacheSize` | 1,024 each | Entries in the circular key and value caches. |
+| `KeyCacheRecordLifetime`, `ValueCacheRecordLifetime` | 10 seconds each | Lifetime of cached keys and values. |
+| `MaterializedEntryCacheSize` | 65,536 | Cache materialized groups of entries. Zero disables this cache. |
+| `SearchHintPrefetchSize` | 16 | Read ahead on sequential lookups. Zero disables hints. |
+| `DefaultSparseArrayStepSize` | 64 | Sample every 64th record. Denser sampling keeps more keys and values in memory, including inline bytes. Zero disables sampling. |
+
+| Under `Storage.MaintainerOptions` | Default | Behavior |
+| --- | --- | --- |
+| `MergeThreshold` | 0 | Start a merge on rotation when frozen records exceed this count. |
+| `MaximumReadOnlySegmentCount` | 64 | Also start a merge when frozen segment count exceeds this limit. |
+| `MinimumBottomSegmentsToMerge` | 4 | Minimum number for automatic size-tiered merges. Below 2 disables them. |
+| `BottomSegmentsSizeRatio` | 2 | Include an older segment if its record count is at most this multiple of the combined newer segments. |
+| `EnableInactiveCacheCleanup` | true | Release inactive blocks and expired cached records. |
+| `BlockCacheLifetime` | 1 minute | Retention of unread blocks. |
+| `InactiveBlockCacheCleanupInterval` | 30 seconds | Interval between cleanup passes. |
+| `EnablePeriodicCompaction` | true | Rotate partially filled memory segments and start a merge to limit WAL replay at startup. |
+| `PeriodicCompactionInterval` | 1 hour | Time between automatic metadata checkpoints. The separate `CompactionInterval` controls blob volumes and orphan parts. |
+
+| Under `Storage.WriteAheadLogOptions` | Default | Behavior |
+| --- | --- | --- |
+| `CompressionMethod`, `CompressionLevel` | `None`, 1 | The journal defaults to uncompressed writes. The level applies with `Zstd`. |
+| `CompressionBlockSize` | 256 KiB | Journal block size, from 1 KiB to 16 MiB. |
+| `MaximumChunkSize` | 64 MiB | Target uncompressed journal chunk size. A larger record stays together. |
+
+The journal always uses ordered shared mode. Acknowledged writes still wait
+for synchronization. Checkpointing transfers records to disk segments so
+ZoneTree can reclaim obsolete journal chunks. Heavy overwrites can generate
+a long journal even with few distinct keys.
+
+### Metadata maintenance
+
+The [maintenance API](../src/ZoneTree.BlobStorage/BlobMaintenance.cs) is
+available on the embedded host and to authenticated administrators. All
+operations affect the whole server. Blob transfers can continue during
+merges. New writes can populate the next mutable segment during a checkpoint.
+
+| Method on `client.Maintenance` or `server.Maintenance` | `ztblobd` command | Effect |
+| --- | --- | --- |
+| `GetStatusAsync()` | `maintenance status` | Inspect merge activity and segment counts. |
+| `EvictToDiskAsync()` | `checkpoint` | Rotate the mutable segment and start a merge. |
+| `CheckpointAsync()` | `checkpoint --wait` | Checkpoint and wait for frozen segments to reach disk. |
+| `StartMergeAsync()` | `maintenance merge` | Start merging already frozen memory segments. |
+| `StartBottomSegmentsMergeAsync(0, 1)` | `maintenance merge-bottom --from 0 --to 1` | Start merging the two newest bottom segments. Indexes are inclusive. |
+| `MergeAllBottomSegmentsAsync()` | `maintenance merge-all` | Merge all current bottom segments and wait. |
+| `CompactAsync()` | `compact` | Checkpoint metadata and merge bottom segments. |
+| `WaitForBackgroundThreadsAsync()` | `maintenance wait` | Wait for active merges and follow-up merges. |
+| `TryCancelBackgroundThreadsAsync()` | `maintenance cancel` | Request cancellation of active merges. Future merges can still start. |
 
 ## Online backup
 

@@ -1,3 +1,5 @@
+using ZoneTree.Options;
+
 namespace ZoneTree.BlobStorage.Server;
 
 /// <summary>Storage and background maintenance settings shared by all containers.</summary>
@@ -33,6 +35,40 @@ public sealed class BlobStorageOptions
   /// <summary>Delay between scans for expired staged blobs.</summary>
   public TimeSpan StageSweepInterval { get; init; } = TimeSpan.FromHours(1);
 
+  /// <summary>Number of metadata records before the mutable segment rolls over.</summary>
+  public int MutableSegmentMaxItemCount { get; init; } = DefaultValues.MutableSegmentMaxItemCount;
+
+  /// <summary>Record count above which a disk segment becomes a bottom segment.</summary>
+  public int DiskSegmentMaxItemCount { get; init; } = DefaultValues.DiskSegmentMaxItemCount;
+
+  /// <summary>Metadata compression, layout, sparse sampling and caches.</summary>
+  public DiskSegmentOptions DiskSegmentOptions { get; init; } = DefaultDiskOptions();
+
+  /// <summary>Merge policy, cache cleanup and periodic metadata compaction.</summary>
+  public BlobMaintainerOptions MaintainerOptions { get; init; } = new();
+
+  /// <summary>Compression and chunk sizing for the ordered shared journal.</summary>
+  public BlobWriteAheadLogOptions WriteAheadLogOptions { get; init; } = new();
+
+  internal static DiskSegmentOptions DefaultDiskOptions() => new() { DefaultSparseArrayStepSize = 64 };
+
+  internal static DiskSegmentOptions CopyOf(DiskSegmentOptions options) => options == null ? null : new()
+  {
+    Mode = options.Mode,
+    CompressionBlockSize = options.CompressionBlockSize,
+    CompressionMethod = options.CompressionMethod,
+    CompressionLevel = options.CompressionLevel,
+    MaximumRecordCount = options.MaximumRecordCount,
+    MinimumRecordCount = options.MinimumRecordCount,
+    KeyCacheSize = options.KeyCacheSize,
+    ValueCacheSize = options.ValueCacheSize,
+    MaterializedEntryCacheSize = options.MaterializedEntryCacheSize,
+    SearchHintPrefetchSize = options.SearchHintPrefetchSize,
+    KeyCacheRecordLifetime = options.KeyCacheRecordLifetime,
+    ValueCacheRecordLifetime = options.ValueCacheRecordLifetime,
+    DefaultSparseArrayStepSize = options.DefaultSparseArrayStepSize,
+  };
+
   /// <summary>Checks the settings.</summary>
   /// <exception cref="ArgumentOutOfRangeException">A setting is out of its range.</exception>
   internal void Validate()
@@ -46,5 +82,33 @@ public sealed class BlobStorageOptions
     ArgumentOutOfRangeException.ThrowIfLessThan(DownloadLease, TimeSpan.FromSeconds(1), nameof(DownloadLease));
     ArgumentOutOfRangeException.ThrowIfLessThan(StageLifetime, TimeSpan.FromSeconds(1), nameof(StageLifetime));
     ArgumentOutOfRangeException.ThrowIfLessThanOrEqual(StageSweepInterval, TimeSpan.Zero, nameof(StageSweepInterval));
+    ArgumentNullException.ThrowIfNull(DiskSegmentOptions);
+    ArgumentNullException.ThrowIfNull(MaintainerOptions);
+    ArgumentNullException.ThrowIfNull(WriteAheadLogOptions);
+    MaintainerOptions.Validate();
+    try { BlobMetadata.Factory(null, this).Validate(); }
+    catch (Exceptions.InvalidOptionValueException error)
+    {
+      throw new ArgumentException($"Storage.{error.Option} has invalid value {error.Value}. {error.Rule}.", error);
+    }
+    catch (Exceptions.ZoneTreeException error)
+    {
+      throw new ArgumentException($"Storage configuration. {error.Message}", error);
+    }
   }
+}
+
+/// <summary>Settings for the shared write-ahead log. Durable writes always wait for synchronization.</summary>
+public sealed class BlobWriteAheadLogOptions
+{
+  /// <summary>Journal block compression. Defaults to uncompressed as in ZoneTree.Sql.</summary>
+  public CompressionMethod CompressionMethod { get; set; } = CompressionMethod.None;
+  /// <summary>Zstd compression level when compression is enabled.</summary>
+  public int CompressionLevel { get; set; } = WriteAheadLogDefaultValues.CompressionLevel;
+  /// <summary>Journal block size in bytes.</summary>
+  public int CompressionBlockSize { get; set; } = WriteAheadLogDefaultValues.CompressionBlockSize;
+  /// <summary>Target uncompressed size in bytes of each journal chunk.</summary>
+  public long MaximumChunkSize { get; set; } = new WAL.SharedModeOptions().MaximumChunkSize;
+
+  internal BlobWriteAheadLogOptions Clone() => (BlobWriteAheadLogOptions)MemberwiseClone();
 }

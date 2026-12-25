@@ -186,7 +186,7 @@ internal sealed class DataRoot(string directory)
   internal IEnumerable<string> PrivateFiles => [Config, LockFile];
   string Config => Path.Combine(Root, "ztblobd.json");
 
-  internal DaemonConfig ReadConfig(string file = null) => JsonSerializer.Deserialize(File.ReadAllBytes(file ?? Config), ConfigJson.Default.DaemonConfig)
+  internal DaemonConfig ReadConfig(string file = null) => JsonSerializer.Deserialize(File.ReadAllBytes(file ?? Config), ConfigJson.FileModel)
       ?? throw new InvalidDataException("Empty daemon configuration.");
 
   internal FileStream Lock()
@@ -209,8 +209,8 @@ internal sealed class DataRoot(string directory)
 
   internal async Task InitializeAsync(DaemonConfig options, ZoneTreeBlobUser administrator, CancellationToken token = default)
   {
-    await ZoneTreeBlobServer.InitializeAsync(Data, administrator, token);
-    WriteConfig(JsonSerializer.SerializeToUtf8Bytes(options, ConfigJson.Default.DaemonConfig));
+    await ZoneTreeBlobServer.InitializeAsync(Data, administrator, options.Storage, token);
+    WriteConfig(JsonSerializer.SerializeToUtf8Bytes(options, ConfigJson.FileModel));
   }
 
   void WriteConfig(byte[] bytes)

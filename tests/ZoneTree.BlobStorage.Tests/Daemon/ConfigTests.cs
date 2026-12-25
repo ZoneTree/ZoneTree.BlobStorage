@@ -24,20 +24,64 @@ public sealed class ConfigTests
       "ZTBLOBD_DATA_ROOT" => root.Root,
       "ZTBLOBD_ADMIN_PASSWORD" => "example",
       "ZTBLOBD_STORAGE_INLINE_SIZE" => "1KiB",
+      "ZTBLOBD_STORAGE_DISK_SEGMENT_OPTIONS_MODE" => "SingleDiskSegment",
+      "ZTBLOBD_STORAGE_MAINTAINER_OPTIONS_MERGE_THRESHOLD" => "200",
       "ZTBLOBD_STORAGE_VOLUME_SIZE" => "64MiB",
       "ZTBLOBD_LISTEN" => "127.0.0.1:2345",
       _ => null
     };
-    var result = await Cli.RunAsync(["init", "--storage-inline-size", "2KiB", "--listen", "localhost:7801",
+    var result = await Cli.RunAsync(["init", "--storage-inline-size", "2KiB",
+        "--storage-maintainer-options-merge-threshold", "150", "--listen", "localhost:7801",
         "--listen", "[::1]:7802"], EnvironmentValue, default);
     Assert.That(result, Is.Zero);
     var config = root.ReadConfig();
     Assert.That(config.Schema, Is.EqualTo(DaemonConfig.SchemaUrl));
+    Assert.That(config.Storage.MaintainerOptions.MergeThreshold, Is.EqualTo(150));
+    Assert.That(config.Storage.DiskSegmentOptions.Mode, Is.EqualTo(Options.DiskSegmentMode.SingleDiskSegment));
     Assert.That(config.Storage.InlineSize, Is.EqualTo(2048));
     Assert.That(config.Storage.VolumeSize, Is.EqualTo(64L << 20));
     Assert.That(config.Addresses(root.Root).Take(2), Is.EqualTo(new[] { "127.0.0.1:7801", "[::1]:7802" }));
     foreach (var path in root.PrivateFiles)
       Assert.That(File.GetUnixFileMode(path), Is.EqualTo(DataRoot.PrivateMode));
+  }
+
+  [Test]
+  public void PartialEngineSettingsKeepDefaultsAndApplyOverridesWithoutMutatingTheFileModel()
+  {
+    var root = new DataRoot(directory.FullName);
+    File.WriteAllText(root.ConfigFile, """
+        { "storage": {
+            "volumeSize": "64MiB",
+            "inlineSize": "1KiB",
+            "diskSegmentOptions": { "compressionBlockSize": "2MiB", "keyCacheSize": 321, "mode": "SingleDiskSegment" },
+            "maintainerOptions": { "periodicCompactionInterval": "00:20:00" },
+            "writeAheadLogOptions": { "maximumChunkSize": "16MiB", "compressionMethod": "Zstd" }
+        } }
+        """);
+    var original = root.ReadConfig().Storage;
+    var storage = Cli.StorageSettings(original, name => name switch
+    {
+      "storage-disk-segment-options-key-cache-size" => "654",
+      "storage-maintainer-options-enable-inactive-cache-cleanup" => "false",
+      "storage-write-ahead-log-options-compression-block-size" => "64KiB",
+      _ => null
+    });
+    Assert.That(storage.DiskSegmentOptions.KeyCacheSize, Is.EqualTo(654));
+    Assert.That(original.DiskSegmentOptions.KeyCacheSize, Is.EqualTo(321));
+    Assert.That(storage.MaintainerOptions.EnableInactiveCacheCleanup, Is.False);
+    Assert.That(original.MaintainerOptions.EnableInactiveCacheCleanup, Is.True);
+    Assert.That(storage.MaintainerOptions.EnablePeriodicCompaction, Is.True);
+    Assert.That(storage.MaintainerOptions.PeriodicCompactionInterval, Is.EqualTo(TimeSpan.FromMinutes(20)));
+    Assert.That(storage.DiskSegmentOptions.DefaultSparseArrayStepSize, Is.EqualTo(64));
+    Assert.That(storage.DiskSegmentOptions.Mode, Is.EqualTo(Options.DiskSegmentMode.SingleDiskSegment));
+    Assert.That(storage.DiskSegmentOptions.CompressionBlockSize, Is.EqualTo(2 << 20));
+    Assert.That(storage.WriteAheadLogOptions.CompressionBlockSize, Is.EqualTo(64 << 10));
+    Assert.That(storage.WriteAheadLogOptions.CompressionMethod, Is.EqualTo(Options.CompressionMethod.Zstd));
+    Assert.That(storage.WriteAheadLogOptions.MaximumChunkSize, Is.EqualTo(16 << 20));
+    Assert.That(storage.InlineSize, Is.EqualTo(1024));
+    Assert.That(storage.VolumeSize, Is.EqualTo(64L << 20));
+    File.WriteAllText(root.ConfigFile, """{"Storage":{"MaintainerOptions":{"unknown":true}}}""");
+    Assert.Throws<JsonException>(() => root.ReadConfig());
   }
 
   [Test]
@@ -50,6 +94,15 @@ public sealed class ConfigTests
     Assert.Throws<JsonException>(() => root.ReadConfig());
   }
 
+  [TestCase("--storage-mutable-segment-max-item-count", "999")]
+  [TestCase("--storage-disk-segment-max-item-count", "9999")]
+  [TestCase("--storage-disk-segment-options-key-cache-size", "-1")]
+  [TestCase("--storage-disk-segment-options-compression-method", "4")]
+  [TestCase("--storage-disk-segment-options-compression-block-size", "512KiB")]
+  [TestCase("--storage-maintainer-options-periodic-compaction-interval", "00:00:00")]
+  [TestCase("--storage-maintainer-options-bottom-segments-size-ratio", "NaN")]
+  [TestCase("--storage-write-ahead-log-options-maximum-chunk-size", "0")]
+  [TestCase("--storage-write-ahead-log-options-mode", "None")]
   [TestCase("--listen", "*:7800")]
   [TestCase("--storage-volume-size", "7MiB")]
   [TestCase("--storage-inline-size", "65KiB")]
@@ -72,6 +125,9 @@ public sealed class ConfigTests
     var definitions = root.GetProperty("definitions");
     Check(root, typeof(DaemonConfig));
     Check(definitions.GetProperty("storage"), typeof(BlobStorageOptions));
+    Check(definitions.GetProperty("diskSegmentOptions"), typeof(Options.DiskSegmentOptions));
+    Check(definitions.GetProperty("maintainerOptions"), typeof(BlobMaintainerOptions));
+    Check(definitions.GetProperty("writeAheadLogOptions"), typeof(BlobWriteAheadLogOptions));
 
     static void Check(JsonElement schema, Type model)
     {

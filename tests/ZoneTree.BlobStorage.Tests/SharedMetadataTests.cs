@@ -153,6 +153,19 @@ public sealed class SharedMetadataTests
   }
 
   [Test]
+  public async Task OfflineRecoveryAlsoOpensEmbeddedStorageWithoutDaemonConfiguration()
+  {
+    var data = new DataRoot(root.FullName);
+    var admin = ZoneTreeBlobUser.Create("admin", "test-password", true);
+    await ZoneTreeBlobServer.InitializeAsync(data.Data, admin, default);
+    Assert.That(await Cli.RunAsync(["user", "--data", data.Root, "--user", "admin"],
+        name => name == "ZTBLOBD_ADMIN_PASSWORD" ? "changed-password" : null, default), Is.Zero);
+    using var metadata = await BlobMetadata.OpenAsync(data.Data, true);
+    Assert.That(metadata.ReadUsers().Single().StoredKey.ToArray(), Is.Not.EqualTo(admin.StoredKey.ToArray()));
+    Assert.That(File.Exists(data.ConfigFile), Is.False);
+  }
+
+  [Test]
   public async Task ReopeningWaitsForATransientWalTailLockButNotForAnotherServer()
   {
     using (var metadata = await BlobMetadata.OpenAsync(root.FullName))

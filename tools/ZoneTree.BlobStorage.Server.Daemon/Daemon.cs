@@ -8,21 +8,26 @@ namespace ZoneTree.BlobStorage.Server.Daemon;
 
 internal static partial class Cli
 {
+  static bool Online(string command, string action) =>
+      command is "backup" or "checkpoint" or "compact" or "maintenance" || command == "user" && action != null;
+
   static IEnumerable<(string Flag, bool IsSwitch, bool IsList)> LocalOptions(string command, string action)
   {
     yield return ("data", false, false);
     yield return ("no-color", true, false);
-    if (command is "run" or "backup" || action != null)
+    if (command is "run" or "user" || Online(command, action))
       yield return ("config", false, false);
     if (command != "run")
       yield return ("admin-password-file", false, false);
-    if (command is "backup" or "init" or "restore" || action != null)
+    if (command is "init" or "restore" || Online(command, action))
       yield return ("admin", false, false);
     if (command is "run" or "init" or "restore")
     {
       yield return ("listen", false, true);
       foreach (var flag in StorageFlags)
         yield return ("storage-" + flag, false, false);
+      foreach (var option in EngineSettings(new()))
+        yield return ("storage-" + option.Flag, false, false);
       yield return ("tls-pfx", false, false);
       foreach (var flag in new[] { "port", "unix", "tls-certificate", "tls-key", "max-connections", "max-uploads-per-connection" })
         yield return (flag, false, false);
@@ -36,6 +41,13 @@ internal static partial class Cli
         yield return ("administrator", true, false);
       if (action is "create" or "password")
         yield return ("password-file", false, false);
+    }
+    if (command == "checkpoint")
+      yield return ("wait", true, false);
+    if (command == "maintenance" && action == "merge-bottom")
+    {
+      yield return ("from", false, false);
+      yield return ("to", false, false);
     }
     if (command == "restore")
       yield return ("from", false, false);
@@ -72,7 +84,7 @@ internal static partial class Cli
           ? File.ReadAllText(path).TrimEnd('\r', '\n')
           : env(newPassword ? "ZTBLOBD_USER_PASSWORD" : "ZTBLOBD_ADMIN_PASSWORD");
       if (password == null)
-        password = !newPassword && (command == "backup" || action != null) && !Console.IsInputRedirected
+        password = !newPassword && Online(command, action) && !Console.IsInputRedirected
             ? Prompt($"Administrator password for {user}: ") : ReadPassword(user);
       if (string.IsNullOrEmpty(password) || password.Contains('\r') || password.Contains('\n'))
         throw new ArgumentException("Supply a single non-empty password line.");
@@ -81,7 +93,7 @@ internal static partial class Cli
 
     try
     {
-      var file = command is "run" or "backup" || action != null ? Get("config") ?? env("ZTBLOBD_CONFIG") : null;
+      var file = command is "run" or "user" || Online(command, action) ? Get("config") ?? env("ZTBLOBD_CONFIG") : null;
       var directory = Get("data") ?? env("ZTBLOBD_DATA_ROOT") ?? (file == null ? null : Path.GetDirectoryName(Path.GetFullPath(file)));
       if (directory == null && command == "run" && File.Exists("ztblobd.json"))
         directory = ".";
@@ -89,10 +101,12 @@ internal static partial class Cli
         return ui.Failure(command, "Supply --data or set ZTBLOBD_DATA_ROOT.", 2);
       var root = new DataRoot(directory);
       var admin = Get("admin") ?? "admin";
-      if (command == "backup" || action != null)
+      if (Online(command, action))
       {
         var name = command == "backup" ? Required("name") : target ?? Get("user");
-        if (action != null)
+        if (command == "maintenance" && action is not ("status" or "merge" or "merge-bottom" or "merge-all" or "wait" or "cancel"))
+          throw new ArgumentException("Expected maintenance status, merge, merge-bottom, merge-all, wait or cancel.");
+        if (command == "user")
         {
           if (target != null && flags.ContainsKey("user"))
             throw new ArgumentException("Supply the account name only once.");
@@ -111,7 +125,12 @@ internal static partial class Cli
           UserName = admin,
           Password = Password(admin)
         }, token);
-        if (action != null)
+        if (command is "maintenance" or "checkpoint" or "compact")
+        {
+          await ManageMetadataAsync(client.Maintenance, command == "maintenance" ? action : command, Get, ui, token);
+          return 0;
+        }
+        if (command == "user")
         {
           await ManageUserAsync(client, action, name, flags, () => Password(name, newPassword: true), token);
           if (action != "list")
@@ -132,7 +151,7 @@ internal static partial class Cli
         using var check = Certificate(root, config, env);
         var administrator = ZoneTreeBlobUser.Create(admin, Password(admin), isAdmin: true);
         if (command == "restore")
-          await ZoneTreeBlobServer.RestoreAsync(Required("from"), root.Data, token);
+          await ZoneTreeBlobServer.RestoreAsync(Required("from"), root.Data, config.Storage, token);
         await root.InitializeAsync(config, administrator, token);
         ui.Done($"Initialized {root.Root} for {admin}");
         ui.Command("Run", $"{Executable} run --data {Quote(root.Root)}");
@@ -141,7 +160,10 @@ internal static partial class Cli
       if (command == "user")
       {
         var name = Required("user");
-        using var metadata = await BlobMetadata.OpenAsync(root.Data, requireExisting: true).ConfigureAwait(false);
+        // An embedded store may have no daemon configuration.
+        var existing = file != null || File.Exists(root.ConfigFile) ? root.ReadConfig(file) : new DaemonConfig();
+        var config = Configure(root, existing, flags, env);
+        using var metadata = await BlobMetadata.OpenAsync(root.Data, requireExisting: true, storage: config.Storage).ConfigureAwait(false);
         await BlobUsers.ResetOfflineAsync(metadata, name, Password(name),
             Get("create-containers") is { } create ? bool.Parse(create) : null);
         ui.Done($"Updated {name}");

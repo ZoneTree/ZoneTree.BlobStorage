@@ -229,6 +229,20 @@ committed. If the affected account is your own, the client closes after
 acknowledgement. Open a new connection for further calls. The server rejects
 any attempt to remove, disable or demote the last enabled administrator.
 
+## Inspect and checkpoint metadata
+
+An administrator can inspect the shared metadata tree and wait for a checkpoint
+while clients continue to read and write blobs.
+
+```csharp
+var status = await client.Maintenance.GetStatusAsync();
+Console.WriteLine($"Records in memory = {status.InMemoryRecordCount}");
+await client.Maintenance.CheckpointAsync();
+```
+
+The embedded host exposes the same [maintenance operations](storage.md#metadata-maintenance)
+through `server.Maintenance`. Cancelling a wait leaves active merges running.
+
 ## Limits
 
 | Item | Limit |

@@ -38,6 +38,7 @@ internal sealed partial class BlobDatabase : IAsyncDisposable
   readonly List<Task> cleanups = [];
 
   internal BlobMetadata Metadata { get; }
+  internal BlobMetadataMaintenance Maintenance { get; }
   internal string DataDirectory { get; }
   internal LocalFileStreamProvider FileStreamProvider { get; } = new();
   internal IZoneTreeLogger Logger { get; }
@@ -50,15 +51,16 @@ internal sealed partial class BlobDatabase : IAsyncDisposable
     Options = options;
     Logger = logger;
     Metadata = metadata;
+    Maintenance = new(metadata);
     Volumes = new LocalVolumes(this);
   }
 
   internal static async Task<BlobDatabase> OpenAsync(string directory, BlobStorageOptions options, IZoneTreeLogger logger,
       bool requireExisting = false)
   {
-    options.Validate();
+    ArgumentNullException.ThrowIfNull(options);
     directory = Path.GetFullPath(directory);
-    var metadata = await BlobMetadata.OpenAsync(directory, requireExisting).ConfigureAwait(false);
+    var metadata = await BlobMetadata.OpenAsync(directory, requireExisting, options, logger).ConfigureAwait(false);
     var database = new BlobDatabase(directory, options, logger, metadata);
     try
     {
@@ -353,6 +355,7 @@ internal sealed partial class BlobDatabase : IAsyncDisposable
   {
     try
     {
+      await Maintenance.StopAsync().ConfigureAwait(false);
       await Task.WhenAll(cleanups).ConfigureAwait(false);
       Volumes.Dispose();
     }

@@ -134,7 +134,7 @@ static class InstanceCatalog
       throw new IOException($"Expected a regular configuration file at {path}.");
     using var stream = DataDirectory.OpenConfiguration(path);
     using var reader = new StreamReader(stream);
-    var config = JsonSerializer.Deserialize(reader.ReadToEnd(), ConfigJson.Default.DaemonConfig)
+    var config = JsonSerializer.Deserialize(reader.ReadToEnd(), ConfigJson.FileModel)
         ?? throw new InvalidDataException("Empty daemon configuration.");
     return config.Addresses(Path.GetDirectoryName(path));
   }

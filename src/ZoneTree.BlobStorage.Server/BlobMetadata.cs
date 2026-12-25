@@ -2,6 +2,7 @@ using System.Buffers;
 using ZoneTree.AbstractFileStream;
 using ZoneTree.Composite;
 using ZoneTree.Options;
+using ZoneTree.Logging;
 
 namespace ZoneTree.BlobStorage.Server;
 
@@ -20,23 +21,45 @@ internal sealed class BlobMetadata : IDisposable
   static byte[] UserKey(string name) => CompositeKey.Create(0L, "user", name);
 
   readonly FileStream ownership;
-  IMaintainer maintainer;
+  internal IMaintainer Maintainer { get; private set; }
   internal IZoneTree<byte[], byte[]> Tree { get; private set; }
   internal long Last { get; private set; }
 
-  internal static ZoneTreeFactory<byte[], byte[]> Factory(string path) =>
-      new ZoneTreeFactory<byte[], byte[]>(new MetadataFiles()).SetDataDirectory(path)
-          .ConfigureWriteAheadLogOptions(wal => wal.Mode = WriteAheadLogMode.Shared);
+  internal static ZoneTreeFactory<byte[], byte[]> Factory(string path, BlobStorageOptions storage = null, IZoneTreeLogger logger = null)
+  {
+    storage ??= new();
+    var journal = storage.WriteAheadLogOptions;
+    var factory = new ZoneTreeFactory<byte[], byte[]>(new MetadataFiles())
+        .SetMutableSegmentMaxItemCount(storage.MutableSegmentMaxItemCount)
+        .SetDiskSegmentMaxItemCount(storage.DiskSegmentMaxItemCount)
+        .ConfigureWriteAheadLogOptions(wal =>
+        {
+          wal.Mode = WriteAheadLogMode.Shared;
+          wal.CompressionMethod = journal.CompressionMethod;
+          wal.CompressionLevel = journal.CompressionLevel;
+          wal.CompressionBlockSize = journal.CompressionBlockSize;
+          wal.SharedModeOptions.MaximumChunkSize = journal.MaximumChunkSize;
+        });
+    factory.Options.DiskSegmentOptions = BlobStorageOptions.CopyOf(storage.DiskSegmentOptions);
+    if (logger != null)
+      factory.SetLogger(logger);
+    if (path != null)
+      factory.SetDataDirectory(path);
+    return factory;
+  }
 
   BlobMetadata(string directory)
   {
     ownership = new FileStream(Path.Combine(directory, "server.lock"), FileMode.OpenOrCreate, FileAccess.ReadWrite, FileShare.None);
   }
 
-  internal static async Task<BlobMetadata> OpenAsync(string directory, bool requireExisting = false)
+  internal static async Task<BlobMetadata> OpenAsync(string directory, bool requireExisting = false,
+      BlobStorageOptions storage = null, IZoneTreeLogger logger = null)
   {
     if (!OperatingSystem.IsLinux())
       throw new PlatformNotSupportedException("Blob storage requires Linux.");
+    storage ??= new();
+    storage.Validate();
     if (!requireExisting)
       Directory.CreateDirectory(directory);
     var metadata = new BlobMetadata(directory);
@@ -47,12 +70,13 @@ internal sealed class BlobMetadata : IDisposable
       {
         if (requireExisting || Directory.EnumerateFileSystemEntries(directory).Any(entry => Path.GetFileName(entry) != "server.lock"))
           throw new InvalidDataException("Missing shared blob metadata. Initialize in an empty directory or restore a compatible backup.");
-        await CreateAsync(directory, path).ConfigureAwait(false);
+        await CreateAsync(directory, path, storage, logger).ConfigureAwait(false);
       }
       if (new DirectoryInfo(path).LinkTarget != null || File.GetUnixFileMode(path) != PrivateDirectory)
         throw new IOException($"Expected a private metadata directory (0700) at {path}.");
-      metadata.Tree = Factory(path).Open();
-      metadata.maintainer = metadata.Tree.CreateMaintainer();
+      metadata.Tree = Factory(path, storage, logger).Open();
+      metadata.Maintainer = metadata.Tree.CreateMaintainer();
+      storage.MaintainerOptions.Apply(metadata.Maintainer);
       if (!metadata.Tree.TryGet(Sequence, out var bytes))
         throw new InvalidDataException("Missing container sequence.");
       var header = BlobDatabase.ReadCatalog(bytes);
@@ -70,13 +94,13 @@ internal sealed class BlobMetadata : IDisposable
 
   // The sequence must be durable before a new tree is discoverable on restart.
   [System.Runtime.Versioning.SupportedOSPlatform("linux")]
-  static async Task CreateAsync(string directory, string path)
+  static async Task CreateAsync(string directory, string path, BlobStorageOptions storage, IZoneTreeLogger logger)
   {
     var pending = Path.Combine(directory, $".metadata-{Guid.NewGuid():N}");
     Directory.CreateDirectory(pending, PrivateDirectory);
     try
     {
-      using (var tree = Factory(pending).Create())
+      using (var tree = Factory(pending, storage, logger).Create())
       {
         tree.Upsert(Sequence, BlobDatabase.EncodeCatalog(0, []));
         await tree.SyncWalAsync().ConfigureAwait(false);
@@ -192,7 +216,7 @@ internal sealed class BlobMetadata : IDisposable
 
   public void Dispose()
   {
-    try { maintainer?.Dispose(); }
+    try { Maintainer?.Dispose(); }
     finally
     {
       try { Tree?.Dispose(); }

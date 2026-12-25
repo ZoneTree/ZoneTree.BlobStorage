@@ -1,16 +1,103 @@
 using System.Globalization;
+using System.Text.Json;
+using System.Text.Json.Serialization;
+using System.Text.Json.Serialization.Metadata;
+using ZoneTree.Options;
 
 namespace ZoneTree.BlobStorage.Server.Daemon;
+
+internal partial class ConfigJson
+{
+  // Use the source-generated metadata for both reading and writing the configuration.
+  // A partial DiskSegmentOptions object must keep the SQL sparse step of 64.
+  internal static JsonTypeInfo<DaemonConfig> FileModel => FileOptions.Model;
+
+  static class FileOptions
+  {
+    internal static readonly JsonTypeInfo<DaemonConfig> Model = CreateFileModel();
+  }
+
+  static JsonTypeInfo<DaemonConfig> CreateFileModel()
+  {
+    var options = new JsonSerializerOptions(Default.Options)
+    {
+      TypeInfoResolver = Default.WithAddedModifier(info =>
+      {
+        if (info.Type == typeof(DiskSegmentOptions))
+          info.CreateObject = Server.BlobStorageOptions.DefaultDiskOptions;
+        if (info.Type == typeof(BlobStorageOptions) || info.Type == typeof(DiskSegmentOptions) ||
+            info.Type == typeof(BlobWriteAheadLogOptions))
+          foreach (var property in info.Properties)
+            if (IsSize(property.Name))
+              property.CustomConverter = property.PropertyType == typeof(int) ? new ByteSize<int>() : new ByteSize<long>();
+      })
+    };
+    options.Converters.Add(new JsonStringEnumConverter<DiskSegmentMode>(allowIntegerValues: false));
+    options.Converters.Add(new JsonStringEnumConverter<CompressionMethod>(allowIntegerValues: false));
+    options.MakeReadOnly();
+    return (JsonTypeInfo<DaemonConfig>)options.GetTypeInfo(typeof(DaemonConfig));
+  }
+
+  internal static bool IsSize(string property) => property is "VolumeSize" or "InlineSize" or "CompressionBlockSize" or "MaximumChunkSize";
+
+  sealed class ByteSize<T> : JsonConverter<T> where T : System.Numerics.IBinaryInteger<T>
+  {
+    public override T Read(ref Utf8JsonReader reader, Type typeToConvert, JsonSerializerOptions options)
+    {
+      try { return T.CreateChecked(reader.TokenType == JsonTokenType.String ? Cli.ParseSize(reader.GetString()) : reader.GetInt64()); }
+      catch (Exception error) when (error is FormatException or OverflowException or InvalidOperationException)
+      {
+        throw new JsonException("Expected a size in bytes or a value such as 4MiB.", error);
+      }
+    }
+
+    public override void Write(Utf8JsonWriter writer, T value, JsonSerializerOptions options) => writer.WriteNumberValue(long.CreateChecked(value));
+  }
+}
 
 internal static partial class Cli
 {
   static readonly string[] StorageFlags = ["volume-size", "inline-size", "compaction-threshold", "compaction-interval",
-      "download-lease", "stage-lifetime", "stage-sweep-interval"];
+      "download-lease", "stage-lifetime", "stage-sweep-interval", "mutable-segment-max-item-count", "disk-segment-max-item-count"];
 
-  static BlobStorageOptions StorageSettings(BlobStorageOptions current, Func<string, string> setting)
+  // One list of source-generated settings drives flag parsing, environment overrides and help.
+  internal static IEnumerable<(string Flag, object Group, JsonPropertyInfo Property)> EngineSettings(BlobStorageOptions storage)
+  {
+    foreach (var group in ConfigJson.Default.BlobStorageOptions.Properties)
+    {
+      if (group.Name is not ("DiskSegmentOptions" or "MaintainerOptions" or "WriteAheadLogOptions"))
+        continue;
+      var instance = group.Get(storage) ?? throw new ArgumentException($"Storage.{group.Name} requires an object.");
+      foreach (var property in ConfigJson.Default.GetTypeInfo(group.PropertyType).Properties)
+      {
+        var flag = JsonNamingPolicy.KebabCaseLower.ConvertName(group.Name) + "-" + JsonNamingPolicy.KebabCaseLower.ConvertName(property.Name);
+        yield return (flag, instance, property);
+      }
+    }
+  }
+
+  static object ParseEngineValue(JsonPropertyInfo property, string text)
+  {
+    var type = property.PropertyType;
+    if (type == typeof(TimeSpan)) return Time(text);
+    if (type == typeof(bool)) return bool.Parse(text);
+    if (type == typeof(double)) return double.Parse(text, CultureInfo.InvariantCulture);
+    if (type == typeof(long)) return ParseSize(text);
+    if (type == typeof(int)) return ConfigJson.IsSize(property.Name) ? checked((int)ParseSize(text)) : int.Parse(text, CultureInfo.InvariantCulture);
+    if (type == typeof(CompressionMethod)) return Named<CompressionMethod>(text);
+    if (type == typeof(DiskSegmentMode)) return Named<DiskSegmentMode>(text);
+    throw new InvalidOperationException($"Unknown setting {property.Name}.");
+
+    static T Named<T>(string text) where T : struct, Enum =>
+        Enum.GetNames<T>().Contains(text, StringComparer.OrdinalIgnoreCase) ? Enum.Parse<T>(text, true)
+            : throw new FormatException($"Choose one of {string.Join(", ", Enum.GetNames<T>())}.");
+  }
+
+  internal static BlobStorageOptions StorageSettings(BlobStorageOptions current, Func<string, string> setting)
   {
     ArgumentNullException.ThrowIfNull(current);
     long Size(string name, long fallback) => setting("storage-" + name) is { } value ? ParseSize(value) : fallback;
+    int Count(string name, int fallback) => setting("storage-" + name) is { } value ? int.Parse(value, CultureInfo.InvariantCulture) : fallback;
     TimeSpan Duration(string name, TimeSpan fallback) => setting("storage-" + name) is { } value ? Time(value) : fallback;
     var options = new BlobStorageOptions
     {
@@ -21,8 +108,22 @@ internal static partial class Cli
       CompactionInterval = Duration("compaction-interval", current.CompactionInterval),
       DownloadLease = Duration("download-lease", current.DownloadLease),
       StageLifetime = Duration("stage-lifetime", current.StageLifetime),
-      StageSweepInterval = Duration("stage-sweep-interval", current.StageSweepInterval)
+      StageSweepInterval = Duration("stage-sweep-interval", current.StageSweepInterval),
+      MutableSegmentMaxItemCount = Count("mutable-segment-max-item-count", current.MutableSegmentMaxItemCount),
+      DiskSegmentMaxItemCount = Count("disk-segment-max-item-count", current.DiskSegmentMaxItemCount),
+      DiskSegmentOptions = BlobStorageOptions.CopyOf(current.DiskSegmentOptions),
+      MaintainerOptions = current.MaintainerOptions?.Clone(),
+      WriteAheadLogOptions = current.WriteAheadLogOptions?.Clone()
     };
+    foreach (var (flag, group, property) in EngineSettings(options))
+      if (setting("storage-" + flag) is { } value)
+      {
+        try { property.Set(group, ParseEngineValue(property, value)); }
+        catch (Exception error) when (error is FormatException or OverflowException)
+        {
+          throw new ArgumentException($"--storage-{flag} received '{value}'. {error.Message}", error);
+        }
+      }
     options.Validate();
     return options;
   }
@@ -33,7 +134,7 @@ internal static partial class Cli
           ? time
           : throw new FormatException($"'{value}' is not a time such as 00:00:10.");
 
-  static long ParseSize(string value)
+  internal static long ParseSize(string value)
   {
     var text = value.Trim();
     var digits = 0;

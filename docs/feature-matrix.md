@@ -22,7 +22,8 @@ Each column shows the **direct entry point**. A dash means that interface has no
 | [Inspect usage and activity](#statistics-and-limits) | Container and server statistics | `ConnectionCount` | `status`, `logs` |
 | [Create an online backup](#backup-and-restore) | `BackupAsync` | Via client | `backup` |
 | [Restore into a new directory](#backup-and-restore) | — | `RestoreAsync` | `restore` |
-| [Storage maintenance](#storage-and-durability) | — | `BlobStorageOptions` | `Storage` settings |
+| [Configure storage](storage.md#metadata-engine-settings) | — | `BlobStorageOptions` | `Storage`, `--storage-*`, `ZTBLOBD_STORAGE_*` |
+| [Metadata maintenance](storage.md#metadata-maintenance) | `client.Maintenance` | `server.Maintenance` | `checkpoint`, `compact`, `maintenance` |
 | [Install, operate and upgrade services](#linux-services-and-cli) | — | — | Named systemd instances |
 | [Packages and release verification](#packages-and-releases) | Client library | Server library | Native tool and archive |
 | [Scope and exclusions](#scope-and-exclusions) | ZoneTree blob protocol | Single owner | Single owner per root |
@@ -144,6 +145,7 @@ Both `ZoneTreeBlobClient` and `ZoneTreeBlobServer` implement [`IBlobUserManageme
 | --- | --- | --- |
 | Container statistics | `GetStatisticsAsync` · Read | Current and staged blobs, logical bytes, stored volume bytes, history, pending part bytes and activity counters. |
 | Server statistics | `GetServerStatisticsAsync` · Server administrator | Containers, blobs, logical bytes, volume file sizes and volume I/O since startup. |
+| Metadata statistics | `Maintenance.GetStatusAsync` · Host or server administrator | Merge activity, records in memory and on disk, frozen segment count and per-bottom-segment record counts. |
 | Connections and diagnostics | `ConnectionCount`, `Logger` | Embedded host access to authenticated connection count and server diagnostics. |
 | Byte quota | `MaximumBytes` | Sum of `Bytes`, `VersionBytes` and `UploadBytes`. Physical space can be reclaimed later. |
 | Object quota | `MaximumBlobs` | Current and staged blobs count. Earlier versions do not. |
@@ -161,6 +163,9 @@ Both `ZoneTreeBlobClient` and `ZoneTreeBlobServer` implement [`IBlobUserManageme
 | Shared metadata | One raw ZoneTree stores the catalog, account verifiers and container records. ID prefixes isolate containers. | One maintainer and one shared write-ahead log (WAL) per store. |
 | Concurrent mutations | ZoneTree locks the affected container-prefixed keys. Renames and upload completion acquire both keys in one call. | Catalog reads use a snapshot. [Locking and deletion](storage.md#concurrency-and-deletion) |
 | Concurrent quota checks | Reserve byte and blob growth together, including writes in progress when a quota is enabled. | Failed writes return reserved capacity. |
+| Metadata checkpoints | Rotate the mutable segment and merge frozen records to limit replay. | Hourly by default. `checkpoint --wait` waits for completion. |
+| Metadata merges | Start a merge, combine bottom segments, wait for completion or request cancellation. | [Maintenance operations](storage.md#metadata-maintenance) |
+| Engine tuning | Set segment limits, disk layout, compression, caches and maintainer timers across all containers. | [Metadata settings](storage.md#metadata-engine-settings) apply at open. |
 | Durable writes | Flush new volume data before publishing references. Sync the WAL before acknowledging durable writes. | Automatic on writes. |
 | Crash recovery | Replay unfinished multi-key changes, recover volumes and rebuild usage counts. | Automatic on opening the store. |
 | Inline storage | Small payloads can live with their metadata. | `InlineSize` defaults to 4 KiB. Zero disables inlining. Maximum 64 KiB. |

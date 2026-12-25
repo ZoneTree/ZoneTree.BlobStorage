@@ -112,6 +112,9 @@ sealed partial class CliTerminal
         Item("init", "Create a blob store and its first administrator.");
         Item("run", "Start the server in the foreground.");
         Item("user", "Manage live accounts and recover passwords offline.");
+        Item("checkpoint", "Move metadata to disk. Add --wait to wait for completion.");
+        Item("compact", "Checkpoint metadata and merge bottom segments.");
+        Item("maintenance", "Inspect and manage ZoneTree merges.");
         Item("backup", "Back up a running server.");
         Item("restore", "Restore a backup into a new data directory.");
         Section("Linux service");
@@ -185,6 +188,26 @@ sealed partial class CliTerminal
         Example($"{exe} user --data ./data --user alice --create-containers");
         Detail("Stop the server first. This form creates or resets a login. --admin-password-file supplies that account's new password.");
         Item("--user <name>", "Account to create or update.", 27);
+        break;
+
+      case "checkpoint" or "compact" or "maintenance":
+        Title("ZoneTree metadata maintenance");
+        Detail("Connect as an administrator. These commands apply to the shared metadata tree across all containers.");
+        Example($"{exe} maintenance status --data ./data");
+        Example($"{exe} checkpoint --wait --data ./data");
+        Example($"{exe} compact --data ./data");
+        Item("checkpoint [--wait]", "Start a checkpoint. With --wait, wait until frozen segments reach disk.", 30);
+        Item("compact", "Checkpoint, then merge bottom segments. Blob volumes follow their own policy.", 30);
+        Item("maintenance status", "Show memory, disk and bottom segment counts and merge activity.", 30);
+        Item("maintenance merge", "Start merging frozen memory segments.", 30);
+        Item("maintenance merge-bottom", "Start a bottom merge. --from and --to are inclusive indexes, newest first. Defaults to all.", 30);
+        Item("maintenance merge-all", "Merge all current bottom segments and wait.", 30);
+        Item("maintenance wait", "Wait for background merges to finish.", 30);
+        Item("maintenance cancel", "Ask running merges to stop.", 30);
+        Item("--data <dir>", "Data root [ZTBLOBD_DATA_ROOT]", 27);
+        Item("--config <file>", "Configuration file [ZTBLOBD_CONFIG]", 27);
+        Item("--admin <name>", "Administrator login [admin]", 27);
+        PasswordHelp();
         break;
 
       case "backup":
@@ -351,6 +374,19 @@ sealed partial class CliTerminal
       Item("--storage-download-lease", "Reader lease [00:01:00]", 33);
       Item("--storage-stage-lifetime", "Staged blob lifetime [1.00:00:00]", 33);
       Item("--storage-stage-sweep-interval", "Expired stage scan interval [01:00:00]", 33);
+      Section("ZoneTree metadata");
+      Item("--storage-mutable-segment-max-item-count", "Memory segment capacity [1000000]", 46);
+      Item("--storage-disk-segment-max-item-count", "Disk segment capacity [20000000]", 46);
+      Detail("Settings apply at open. Sizes accept bytes, KiB, MiB or GiB. Use hh:mm:ss for intervals.");
+      foreach (var option in Cli.EngineSettings(new()))
+      {
+        var type = option.Property.PropertyType;
+        var kind = type == typeof(bool) ? "true|false" : type == typeof(TimeSpan) ? "hh:mm:ss" :
+            type == typeof(ZoneTree.Options.CompressionMethod) ? "Zstd|None" :
+            type == typeof(ZoneTree.Options.DiskSegmentMode) ? "MultiPartDiskSegment|SingleDiskSegment" :
+            ConfigJson.IsSize(option.Property.Name) ? "size" : "number";
+        Item("--storage-" + option.Flag, $"{kind} [{option.Property.Get(option.Group)}]", 60);
+      }
     }
   }
 
