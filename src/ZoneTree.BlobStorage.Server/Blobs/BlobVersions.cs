@@ -58,7 +58,7 @@ internal sealed class BlobVersions(BlobStoreCore core) : BlobStorePart(core)
     if (!BlobRecord.TryParseTag(versionTag, out var writeId))
       return null;
     var versions = BlobKeys.VersionsOf(name);
-    using var iterator = Records.Storage.CreateIterator(IteratorType.NoRefresh, includeDeletedRecords: false, contributeToTheBlockCache: false);
+    using var iterator = Records.CreateIterator();
     iterator.Seek(versions.Lower);
     while (iterator.Next() && versions.Contains(iterator.CurrentKey))
     {
@@ -156,8 +156,8 @@ internal sealed class BlobVersions(BlobStoreCore core) : BlobStorePart(core)
     prefix ??= string.Empty;
     var (after, afterVersion) = token == null ? (null, null) : ReadToken(token);
     var items = new List<BlobVersionItem>(Math.Min(pageSize, 256));
-    using var current = Records.Storage.CreateIterator(IteratorType.NoRefresh, includeDeletedRecords: false, contributeToTheBlockCache: false);
-    using var earlier = Records.Storage.CreateIterator(IteratorType.NoRefresh, includeDeletedRecords: false, contributeToTheBlockCache: false);
+    using var current = Records.CreateIterator();
+    using var earlier = Records.CreateIterator();
     var blobs = BlobKeys.BlobsUnder(prefix);
     var versions = BlobKeys.VersionsUnder(prefix);
     // A page resumes after the name it ended in, at the version it ended at; the current version comes before the earlier ones.
@@ -191,7 +191,7 @@ internal sealed class BlobVersions(BlobStoreCore core) : BlobStorePart(core)
     return (items, hasCurrent || hasEarlier ? last : null);
   }
 
-  static bool NextUnder(IZoneTreeIterator<byte[], byte[]> iterator, Composite.CompositeKeyRange range)
+  static bool NextUnder(BlobRecords.Cursor iterator, Composite.CompositeKeyRange range)
       => iterator.Next() && range.Contains(iterator.CurrentKey);
 
   static BlobVersionItem ItemOf(string name, BlobRecord record, bool isCurrent)

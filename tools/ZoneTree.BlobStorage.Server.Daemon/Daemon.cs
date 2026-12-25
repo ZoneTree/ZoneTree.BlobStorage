@@ -108,7 +108,7 @@ internal static partial class Cli
         var config = Configure(root, null, flags, env);
         config.EndPoints(root.Root);
         using var check = Certificate(root, config, env);
-        var administrator = Login.From(ZoneTreeBlobUser.Create(admin, Password(admin), isAdmin: true));
+        var administrator = ZoneTreeBlobUser.Create(admin, Password(admin), isAdmin: true);
         if (command == "restore")
           await ZoneTreeBlobServer.RestoreAsync(Required("from"), root.Data, token);
         root.Initialize(config, administrator);
@@ -119,11 +119,12 @@ internal static partial class Cli
       if (command == "user")
       {
         var name = Required("user");
-        var users = root.ReadUsers();
+        using var metadata = new BlobMetadata(root.Data, requireExisting: true);
+        var users = metadata.ReadUsers();
         var previous = users.FirstOrDefault(u => u.Name == name);
-        var login = ZoneTreeBlobUser.Create(name, Password(name), previous?.Admin == true,
+        var login = ZoneTreeBlobUser.Create(name, Password(name), previous?.IsAdmin == true,
             bool.Parse(Get("create-containers") ?? (previous?.CanCreate ?? false).ToString()));
-        root.SaveUsers([.. users.Where(u => u.Name != name), Login.From(login)]);
+        metadata.SetUser(login);
         ui.Done($"Updated {name}");
         return 0;
       }
@@ -205,7 +206,8 @@ internal static partial class Cli
         DataDirectory = root.Data,
         EndPoints = endpoints,
         ListenSockets = sockets,
-        Users = root.ReadUsers().Select(login => login.User()).ToArray(),
+        Users = [],
+        UseStoredUsers = true,
         TlsCertificate = certificate,
         MaxConnections = config.MaxConnections,
         MaxUploadsPerConnection = config.MaxUploadsPerConnection,

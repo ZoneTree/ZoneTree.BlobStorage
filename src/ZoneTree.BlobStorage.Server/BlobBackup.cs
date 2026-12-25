@@ -1,6 +1,5 @@
 using System.Globalization;
 using ZoneTree.AbstractFileStream;
-using ZoneTree.Backup;
 
 namespace ZoneTree.BlobStorage.Server;
 
@@ -21,45 +20,55 @@ internal sealed partial class BlobDatabase
       throw new InvalidOperationException("The backup already exists.");
     var pending = Path.Combine(root, $".pending-{Guid.NewGuid():N}");
     Directory.CreateDirectory(pending);
+    List<BlobBackups> sources = [];
     try
     {
       ContainerRecord[] items;
       long last;
+      IZoneTreeIterator<byte[], byte[]> snapshot;
       lock (gate)
       {
-        items = [.. catalog.Values];
-        last = nextId;
-      }
-      foreach (var item in items)
-      {
-        token.ThrowIfCancellationRequested();
-        if (item.Excluded)
-          continue;
-        var store = Store(item.Id);
-        var id = item.Id.ToString(CultureInfo.InvariantCulture);
-        var source = new BlobBackups(store.Core);
-        var lease = Guid.NewGuid();
-        var (kept, next) = source.KeepVolumes(lease);
+        items = [.. catalog.Values.OrderBy(item => item.Id)];
+        last = Metadata.Last;
+        foreach (var item in items)
+          if (!item.Excluded)
+            sources.Add(new BlobBackups(stores[item.Id].Core));
+        snapshot = Metadata.Tree.CreateIterator(IteratorType.Snapshot, contributeToTheBlockCache: false);
         try
         {
-          var renew = Options.DownloadLease / 3;
-          await using var timer = new Timer(_ => source.RenewLease(lease, kept), null, renew, renew);
-          using var backup = store.Core.Records.Storage.CreateLiveBackup(Path.Combine(pending, "records", id));
-          backup.Start();
-          await backup.CreateGenerationAsync(token).ConfigureAwait(false);
-          var volumes = source.VolumesToBackUp(kept.ToHashSet(), next);
-          source.RenewLease(lease, volumes.Select(v => v.Number));
-          var directory = Directory.CreateDirectory(Path.Combine(pending, "blobs", id));
-          foreach (var (number, length) in volumes)
-          {
-            var file = BlobVolume.FileName(number);
-            await CopyVolumeAsync(Path.Combine(Volumes.DirectoryOf(item.Id), file), Path.Combine(directory.FullName, file), length, token)
-                .ConfigureAwait(false);
-          }
-          FileStreamProvider.SyncDirectory(directory.FullName);
+          foreach (var source in sources)
+            source.Capture();
         }
-        finally { source.ReleaseLease(lease); }
+        catch
+        {
+          snapshot.Dispose();
+          throw;
+        }
       }
+      using (snapshot)
+      {
+        var records = Directory.CreateDirectory(Path.Combine(pending, "records"));
+        foreach (var source in sources)
+        {
+          var id = source.Id.ToString(CultureInfo.InvariantCulture);
+          BlobSnapshot.Write(Path.Combine(records.FullName, id), snapshot, source.Id, token);
+        }
+        FileStreamProvider.SyncDirectory(records.FullName);
+      }
+      foreach (var source in sources)
+      {
+        token.ThrowIfCancellationRequested();
+        var directory = Directory.CreateDirectory(Path.Combine(pending, "blobs", source.Id.ToString(CultureInfo.InvariantCulture)));
+        foreach (var (number, length) in source.Files)
+        {
+          var file = BlobVolume.FileName(number);
+          await CopyVolumeAsync(Path.Combine(Volumes.DirectoryOf(source.Id), file), Path.Combine(directory.FullName, file), length, token)
+              .ConfigureAwait(false);
+        }
+        FileStreamProvider.SyncDirectory(directory.FullName);
+      }
+      if (sources.Count != 0)
+        FileStreamProvider.SyncDirectory(Path.Combine(pending, "blobs"));
       using (var file = File.Create(Path.Combine(pending, "manifest")))
       {
         file.Write(EncodeCatalog(last, items));
@@ -71,6 +80,8 @@ internal sealed partial class BlobDatabase
     }
     finally
     {
+      foreach (var source in sources)
+        source.Dispose();
       if (Directory.Exists(pending))
         Directory.Delete(pending, recursive: true);
     }
@@ -97,31 +108,35 @@ internal sealed partial class BlobDatabase
     if (Path.Exists(target))
       throw new IOException("Restore requires a new data directory.");
     var bytes = await File.ReadAllBytesAsync(Path.Combine(backup, "manifest"), token).ConfigureAwait(false);
-    var (_, items) = ReadCatalog(bytes);
+    var (last, items) = ReadCatalog(bytes);
     var pending = target + $".restore-{Guid.NewGuid():N}";
     Directory.CreateDirectory(pending);
     try
     {
-      foreach (var item in items)
+      var files = new LocalFileStreamProvider();
+      using (var metadata = new BlobMetadata(pending))
       {
-        token.ThrowIfCancellationRequested();
-        var id = item.Id.ToString(CultureInfo.InvariantCulture);
-        var factory = new ZoneTreeFactory<byte[], byte[]>().SetDataDirectory(Path.Combine(pending, "records", id));
-        if (item.Excluded)
+        if (last > 0)
+          metadata.Advance(last);
+        foreach (var item in items)
         {
-          factory.Create().Dispose();
-          continue;
+          token.ThrowIfCancellationRequested();
+          metadata.Put(item);
+          if (item.Excluded)
+            continue;
+          var id = item.Id.ToString(CultureInfo.InvariantCulture);
+          var records = Path.Combine(backup, "records", id);
+          BlobSnapshot.Read(records, metadata.Tree, item.Id, token);
+          var directory = Directory.CreateDirectory(Path.Combine(pending, "blobs", id));
+          foreach (var path in Directory.EnumerateFiles(Path.Combine(backup, "blobs", id), "*.volume"))
+            await CopyVolumeAsync(path, Path.Combine(directory.FullName, Path.GetFileName(path)), new FileInfo(path).Length, token).ConfigureAwait(false);
+          files.SyncDirectory(directory.FullName);
         }
-        using var tree = await factory.RestoreFromLatestLiveBackup(Path.Combine(backup, "records", id)).ConfigureAwait(false);
-        var directory = Directory.CreateDirectory(Path.Combine(pending, "blobs", id));
-        foreach (var path in Directory.EnumerateFiles(Path.Combine(backup, "blobs", id), "*.volume"))
-          await CopyVolumeAsync(path, Path.Combine(directory.FullName, Path.GetFileName(path)), new FileInfo(path).Length, token).ConfigureAwait(false);
+        await metadata.Tree.SyncWalAsync(token).ConfigureAwait(false);
       }
-      using (var file = File.Create(Path.Combine(pending, "catalog")))
-      {
-        file.Write(bytes);
-        file.Flush(true);
-      }
+      if (Directory.Exists(Path.Combine(pending, "blobs")))
+        files.SyncDirectory(Path.Combine(pending, "blobs"));
+      files.SyncDirectory(pending);
       // Replay captured intents and check live volume lengths before publishing the root.
       using (var restored = new BlobDatabase(pending, new BlobStorageOptions(), new Logging.ConsoleLogger()))
       {

@@ -144,7 +144,7 @@ internal sealed class BlobWrites(BlobStoreCore core, BlobVersions versions) : Bl
     var items = new List<BlobItem>();
     var prefixes = new List<string>();
     string next = null;
-    using (var iterator = Records.Storage.CreateIterator(IteratorType.NoRefresh, includeDeletedRecords: false, contributeToTheBlockCache: false))
+    using (var iterator = Records.CreateIterator())
     {
       iterator.Seek(start);
       while (iterator.Next())

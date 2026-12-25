@@ -1,37 +1,68 @@
+using ZoneTree.Composite;
+
 namespace ZoneTree.BlobStorage.Server;
 
-/// <summary>Local metadata tree. The store syncs its WAL after the last key of each change.</summary>
-internal sealed class BlobRecords : IDisposable
+/// <summary>
+/// A container's view of the shared metadata tree. Only the tree sees the leading ID.
+/// Intents, continuation tokens and extent headers keep their original, container-local keys.
+/// </summary>
+internal sealed class BlobRecords
 {
-  internal IZoneTree<byte[], byte[]> Storage { get; }
-  readonly IMaintainer maintainer;
+  readonly IZoneTree<byte[], byte[]> tree;
+  readonly byte[] prefix;
 
-  internal BlobRecords(string path, bool create)
+  internal BlobRecords(IZoneTree<byte[], byte[]> tree, long container)
   {
-    var factory = new ZoneTreeFactory<byte[], byte[]>().SetDataDirectory(path);
-    Storage = create ? factory.Create() : factory.Open();
-    maintainer = Storage.CreateMaintainer();
+    ArgumentOutOfRangeException.ThrowIfNegativeOrZero(container);
+    this.tree = tree;
+    prefix = CompositeKey.Create(container);
   }
 
-  internal bool TryGet(byte[] key, out byte[] value) => Storage.TryGet(key, out value);
+  byte[] Key(byte[] local) => [.. prefix, .. local];
+
+  internal bool TryGet(byte[] key, out byte[] value) => tree.TryGet(Key(key), out value);
 
   internal ValueTask UpsertValueAsync(byte[] key, byte[] value)
   {
-    Storage.Upsert(key, value);
+    tree.Upsert(Key(key), value);
     return ValueTask.CompletedTask;
   }
 
   internal ValueTask DeleteKeyAsync(byte[] key)
   {
-    Storage.ForceDelete(key);
+    tree.ForceDelete(Key(key));
     return ValueTask.CompletedTask;
   }
 
-  internal Task SyncWalAsync(CancellationToken token = default) => Storage.SyncWalAsync(token);
+  internal Task SyncWalAsync(CancellationToken token = default) => tree.SyncWalAsync(token);
 
-  public void Dispose()
+  internal Cursor CreateIterator() => new(this, tree.CreateIterator(IteratorType.NoRefresh, contributeToTheBlockCache: false));
+
+  internal sealed class Cursor(BlobRecords records, IZoneTreeIterator<byte[], byte[]> iterator) : IDisposable
   {
-    maintainer.Dispose();
-    Storage.Dispose();
+    bool positioned;
+    internal byte[] CurrentKey { get; private set; }
+    internal byte[] CurrentValue => iterator.CurrentValue;
+
+    internal void Seek(byte[] key)
+    {
+      iterator.Seek(records.Key(key));
+      positioned = true;
+    }
+
+    internal bool Next()
+    {
+      if (!positioned)
+      {
+        iterator.Seek(records.prefix);
+        positioned = true;
+      }
+      if (!iterator.Next() || !iterator.CurrentKey.AsSpan().StartsWith(records.prefix))
+        return false;
+      CurrentKey = iterator.CurrentKey[records.prefix.Length..];
+      return true;
+    }
+
+    public void Dispose() => iterator.Dispose();
   }
 }

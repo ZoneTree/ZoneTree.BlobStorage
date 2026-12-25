@@ -171,7 +171,7 @@ internal sealed class BlobUploads(BlobStoreCore core, BlobVersions versions) : B
       start = BlobKeys.TryParseUpload(token, out var resumed)
           ? BlobKeys.OfUpload(resumed)
           : throw new ArgumentException("The continuation token is not one a listing of uploads gave.", nameof(token));
-    using (var iterator = Records.Storage.CreateIterator(IteratorType.NoRefresh, includeDeletedRecords: false, contributeToTheBlockCache: false))
+    using (var iterator = Records.CreateIterator())
     {
       iterator.Seek(start);
       while (iterator.Next())

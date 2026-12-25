@@ -20,7 +20,8 @@ internal static class Service
         throw new InvalidOperationException("Install from the published Native AOT executable.");
       var root = new DataRoot(directory);
       root.ReadConfig();
-      root.ReadUsers();
+      if (!root.IsInitialized)
+        throw new InvalidDataException("Initialize the server first.");
       Directory.CreateDirectory(units);
       using var template = new StreamReader(typeof(Service).Assembly.GetManifestResourceStream("ztblobd.service"));
       var lines = template.ReadToEnd().Split('\n').Where(line => !line.StartsWith("User=") && !line.StartsWith("Group=")

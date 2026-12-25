@@ -45,11 +45,11 @@ sealed record InstallPlan(ServiceUnit Unit, DaemonConfig Configuration, string A
     if (systemAccess != null && !options.DryRun && !options.Switch("take-system-ownership"))
     {
       if (!ui.Interactive)
-        throw new IOException($"{user} needs private access to the existing account and configuration files. Run the wizard or explicitly pass --take-system-ownership.");
-      ui.Section("Account file access");
-      ui.Note("The service account needs exclusive access to the login and configuration files.");
+        throw new IOException($"{user} needs private access to the configuration and lock files. Run the wizard or explicitly pass --take-system-ownership.");
+      ui.Section("Private file access");
+      ui.Note("The service account needs exclusive access to the configuration and lock files.");
       systemAccess.Review(unit, ui);
-      if (!ui.Confirm("Transfer the private configuration and login files to the service account?"))
+      if (!ui.Confirm("Transfer the private configuration and lock files to the service account?"))
         throw new OperationCanceledException();
     }
     return Complete(host, unit, installed != null, options, ui, env, reuse, access, systemAccess);
@@ -67,7 +67,7 @@ sealed record InstallPlan(ServiceUnit Unit, DaemonConfig Configuration, string A
         throw new ArgumentException("Admin and listener options only apply to new data. Omit them to reuse the existing directory.");
     }
     else if (installed || Directory.Exists(data) && Directory.EnumerateFileSystemEntries(data).Any())
-      throw new IOException($"No blob storage configuration and login file in {data}. Refusing to initialize an existing installation or a non-empty directory.");
+      throw new IOException($"Missing configuration or shared metadata in {data}. Refusing to initialize an existing installation or a non-empty directory.");
 
     return reuse;
   }
@@ -196,7 +196,7 @@ sealed record InstallPlan(ServiceUnit Unit, DaemonConfig Configuration, string A
         : (Start ? "Start now" : "Skip start") + (Autostart ? "  ·  Start at boot" : "  ·  Start on demand only"));
     if (SystemAccess != null)
     {
-      ui.Section("Account file access");
+      ui.Section("Private file access");
       SystemAccess.Review(Unit, ui);
     }
   }

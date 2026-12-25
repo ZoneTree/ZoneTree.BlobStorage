@@ -47,9 +47,13 @@ a client such as the backup command that reads the configuration from disk.
 
 ## Accounts
 
-`init` stores SCRAM-SHA-256 verifiers in `users.json`. Keep the data root
-and credentials private. To add an account or reset its password, stop the
-daemon and run the command as the owner of the data.
+`init` stores the administrator's SCRAM-SHA-256 verifier and grants in the
+shared ZoneTree under `storage/metadata/`. The daemon reads these accounts at
+startup. Keep this directory private to the service account (mode 0700).
+`ztblobd.json` contains settings only. Blob backups omit login records.
+
+To add an account or reset its password, stop the daemon and run the command
+as the owner of the data.
 
 ```sh
 ztblobd user --data ./data --user reader
@@ -117,8 +121,9 @@ listener options. The installer keeps existing logins and configuration.
 
 - `--grant-data-access` permits a group change and group read, write and
   traversal on the root directory. It leaves storage files unchanged.
-- `--take-system-ownership` permits transfer of `users.json`, `ztblobd.json`
-  and `.ztblobd.lock` to the service account with private permissions.
+- `--take-system-ownership` permits transfer of `ztblobd.json` and
+  `.ztblobd.lock` to the service account with private permissions. It leaves
+  the storage tree untouched, including the shared metadata directory.
 - Use `--dry-run` to inspect proposed changes first. Existing blob files
   must already be readable and writable by the selected account.
 

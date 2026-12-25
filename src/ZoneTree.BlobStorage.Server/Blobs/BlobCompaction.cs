@@ -113,7 +113,7 @@ internal sealed class BlobCompaction(BlobStoreCore core) : BlobStorePart(core)
     // The key of each record that uses an extent, which its move points at the copy; none for a part's extent.
     var used = new List<(byte[] Key, int Index, BlobExtentLocation Location, Guid WriteId)>();
     var names = new Dictionary<Guid, byte[]>();
-    using (var iterator = Records.Storage.CreateIterator(IteratorType.NoRefresh, includeDeletedRecords: false, contributeToTheBlockCache: false))
+    using (var iterator = Records.CreateIterator())
     {
       while (iterator.Next())
       {
@@ -228,7 +228,7 @@ internal sealed class BlobCompaction(BlobStoreCore core) : BlobStorePart(core)
   byte[] EarlierUserOf(string name, in ExtentHeader header, BlobExtentLocation location)
   {
     var versions = BlobKeys.VersionsOf(name);
-    using var iterator = Records.Storage.CreateIterator(IteratorType.NoRefresh, includeDeletedRecords: false, contributeToTheBlockCache: false);
+    using var iterator = Records.CreateIterator();
     iterator.Seek(versions.Lower);
     while (iterator.Next())
     {

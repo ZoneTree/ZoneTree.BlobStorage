@@ -17,6 +17,8 @@ public sealed class ZoneTreeBlobServerOptions
   public required string DataDirectory { get; init; }
   /// <summary>Accounts accepted by the server, keyed by case-sensitive name.</summary>
   public required IReadOnlyList<ZoneTreeBlobUser> Users { get; init; }
+  // The daemon owns logins. Embedded callers supply the in-memory Users list.
+  internal bool UseStoredUsers { get; init; }
   /// <summary>TCP and Unix socket listeners. A TCP port of zero selects an available port.</summary>
   public IReadOnlyList<EndPoint> EndPoints { get; init; } = [new IPEndPoint(IPAddress.Loopback, 7800)];
   /// <summary>Already listening sockets supplied by a service manager. Replaces EndPoints when nonempty. The server closes them on shutdown.</summary>
@@ -41,13 +43,26 @@ public sealed class ZoneTreeBlobServer : IAsyncDisposable
   readonly CancellationTokenSource stopping = new();
   readonly Task maintenance;
   readonly BlobHandler handler;
+  readonly BlobUsers users;
   int disposed;
 
-  ZoneTreeBlobServer(ZoneTreeBlobServerOptions options, BlobUsers users)
+  ZoneTreeBlobServer(ZoneTreeBlobServerOptions options)
   {
-    database = new BlobDatabase(options.DataDirectory, options.Storage, options.Logger);
-    handler = new BlobHandler(database, users, options.MaxUploadsPerConnection);
-    maintenance = database.MaintainAsync(stopping.Token);
+    database = new BlobDatabase(options.DataDirectory, options.Storage, options.Logger, options.UseStoredUsers);
+    try
+    {
+      var accounts = options.UseStoredUsers ? database.Metadata.ReadUsers() : options.Users;
+      if (accounts.Count == 0)
+        throw new InvalidDataException("No login records in the shared metadata tree.");
+      users = new BlobUsers(accounts);
+      handler = new BlobHandler(database, users, options.MaxUploadsPerConnection);
+      maintenance = database.MaintainAsync(stopping.Token);
+    }
+    catch
+    {
+      database.Dispose();
+      throw;
+    }
   }
 
   /// <summary>Bound addresses, including the actual ports selected at startup.</summary>
@@ -61,17 +76,16 @@ public sealed class ZoneTreeBlobServer : IAsyncDisposable
   {
     ArgumentNullException.ThrowIfNull(options);
     ArgumentException.ThrowIfNullOrWhiteSpace(options.DataDirectory);
-    if ((options.EndPoints.Count == 0 && options.ListenSockets.Count == 0) || options.Users.Count == 0)
+    if ((options.EndPoints.Count == 0 && options.ListenSockets.Count == 0) || !options.UseStoredUsers && options.Users.Count == 0)
       throw new ArgumentException("At least one endpoint and user are required.", nameof(options));
     ArgumentOutOfRangeException.ThrowIfNegativeOrZero(options.MaxConnections);
     ArgumentOutOfRangeException.ThrowIfNegativeOrZero(options.MaxUploadsPerConnection);
     if (options.TlsCertificate is { HasPrivateKey: false })
       throw new ArgumentException("The TLS certificate requires a private key.");
-    var users = new BlobUsers(options.Users);
-    var auth = new ScramServerAuthenticator(users);
-    var server = new ZoneTreeBlobServer(options, users);
+    var server = new ZoneTreeBlobServer(options);
     try
     {
+      var auth = new ScramServerAuthenticator(server.users);
       var activated = options.ListenSockets.Count != 0;
       var count = activated ? options.ListenSockets.Count : options.EndPoints.Count;
       for (var index = 0; index < count; ++index)
@@ -151,7 +165,7 @@ internal sealed class BlobHandler(BlobDatabase database, BlobUsers users, int ma
   {
     if (!Connections.TryGetValue(peer, out var session))
       return SocketResponse.Failed(SocketProtocolError.ConnectionClosed, "Connection closed.");
-    database.Enter();
+    using var activity = database.Enter();
     try
     {
       return await service.InvokeAsync(session, request, cancellationToken).ConfigureAwait(false);
@@ -163,17 +177,15 @@ internal sealed class BlobHandler(BlobDatabase database, BlobUsers users, int ma
         database.Logger.LogError($"Failed blob operation {request.Operation}.", error);
       return SocketResponse.Failed(code, code == SocketProtocolError.HandlerFailed ? "Storage operation failed." : error.Message);
     }
-    finally { database.Leave(); }
   }
 
   public ValueTask<SocketStreamResponse> HandleStreamAsync(SocketPeer peer, SocketStreamRequest request, CancellationToken cancellationToken)
   {
     if (!Connections.TryGetValue(peer, out var session))
       return ValueTask.FromResult(SocketStreamResponse.Failed(SocketProtocolError.ConnectionClosed, "Connection closed."));
-    database.Enter();
+    using var activity = database.Enter();
     try { return ValueTask.FromResult(service.ReadExtent(session, request)); }
     catch (Exception error) { return ValueTask.FromResult(SocketStreamResponse.Failed(WireErrors.CodeOf(error), error.Message)); }
-    finally { database.Leave(); }
   }
 
   public ValueTask OnDisconnectedAsync(SocketPeer peer, Exception exception)
@@ -195,10 +207,9 @@ internal sealed class BlobHandler(BlobDatabase database, BlobUsers users, int ma
   async Task CloseAsync(SocketPeer peer, BlobSession session)
   {
     await peer.WaitForHandlersAsync().ConfigureAwait(false);
-    database.Enter();
+    using var activity = database.Enter();
     try { session.Dispose(); }
     catch (Exception error) { database.Logger.LogError("Closing a blob session failed.", error); }
-    finally { database.Leave(); }
   }
 
   internal async Task DrainAsync()

@@ -4,16 +4,14 @@
 
 ## Data layout
 
-Each root belongs to one daemon process. The daemon keeps configuration
-and accounts outside its storage engine. The file names below are relative
-to the data root.
+Each root belongs to one daemon process. All containers share one raw ZoneTree,
+one maintainer and one ordered write-ahead log (WAL). The file names below
+are relative to the data root.
 
 | Path | Contents |
 | --- | --- |
 | `ztblobd.json` | Listener, connection and storage settings |
-| `users.json` | Usernames, grants and SCRAM verifiers |
-| `storage/catalog` | Checksummed container identities, settings and grants |
-| `storage/records/<id>/` | ZoneTree records, metadata, history, uploads and small inline payloads |
+| `storage/metadata/` | Private ZoneTree directory (0700) containing the container catalog, daemon logins, blob metadata, history, uploads and small inline payloads |
 | `storage/blobs/<id>/` | Volume files containing larger payloads in checksummed extents |
 | `storage/backups/<name>/` | Completed backup manifest, record snapshots and volume data |
 
@@ -23,6 +21,27 @@ replays unfinished multi-record operations, rebuilds usage counts, and
 discards temporary uploads left by closed connections. Explicit multipart
 uploads can resume by ID. Checksums detect corruption while reading data.
 Recovery from lost or damaged data requires a separate backup.
+
+### Key layout and recovery
+
+The first element of each composite key identifies its scope. Zero is reserved
+for the container ID sequence, catalog entries and daemon accounts. Each
+container has a positive ID. Its blobs, older versions, parts, uploads, stages,
+volumes and recovery intents all start with that ID. A container scan stops at
+its prefix boundary, even when another container has identical blob names.
+
+`WriteAheadLogMode.Shared` keeps journal entries ordered across memory
+segments. The server flushes new extents before publishing references to them
+and syncs the WAL before acknowledging durable writes. A multi-key change
+records an intent first. Recovery finishes any remaining intents before
+rebuilding usage and quota counts.
+
+Deleting a container records its removal and retires its ID. Once outstanding
+requests drain, background cleanup reclaims its volumes and keys. Startup
+retries unfinished cleanup. Recreating the same name assigns a new ID.
+
+This layout requires a fresh root. Earlier development data directories and
+backups use an incompatible format. There is no automatic conversion.
 
 ## Storage settings
 
@@ -58,9 +77,12 @@ ztblobd backup --data "$HOME/ztblob" --admin admin --name daily
 
 Use a new name starting with a letter or digit. The command prints the
 completed directory. You can also call `await client.BackupAsync("daily")`.
-A backup captures the catalog and takes a live snapshot of each included
-container. Pause writes for a single point in time across containers.
-Containers created with `ExcludedFromBackups = true` restore empty.
+A backup freezes one ZoneTree snapshot for the catalog and all included
+containers while clients continue working. The export writes checksummed
+records from the selected container prefixes and pins their volumes during
+the copy. Accounts and SCRAM credentials stay out of the backup. Containers
+created with `ExcludedFromBackups = true` retain their configuration and grants
+and restore empty. Keep a separate account recovery plan.
 Copy the **whole completed backup directory** to independent storage.
 Local backups share the failure domain of the original data.
 
@@ -87,7 +109,9 @@ finishes.
 
 Reference `ZoneTree.BlobStorage.Server` and `ZoneTree.BlobStorage.Client`.
 This example opens an engine directory directly. Its caller owns user
-management, certificate lifetime and graceful shutdown.
+management, certificate lifetime and graceful shutdown. Accounts supplied via
+`ZoneTreeBlobServerOptions.Users` are used in memory for that server lifetime.
+The application supplies them again on the next start.
 
 ```csharp
 using System.Net;

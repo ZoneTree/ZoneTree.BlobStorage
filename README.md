@@ -23,10 +23,12 @@ data directory. Clients connect over TCP or a Unix socket.
 | Control access and usage | SCRAM-SHA-256 logins, TLS, per-container grants, byte and object quotas, and usage statistics. |
 | Reclaim space | Inline small objects, verify checksums on reads, and compact sealed volumes while readers hold leases. |
 | Operate a server | Named systemd services, installation previews, startup controls, logs, socket activation and executable upgrades with rollback. |
-| Back up online | Capture live container snapshots, exclude disposable data, and restore into a fresh root. |
+| Back up online | Capture one metadata snapshot, exclude disposable data, and restore into a fresh root. |
 
-The storage and transfer code comes from ZoneTree.Distributed. Each instance
-stores its own data locally. There is no cluster membership, replication,
+The storage and transfer code comes from ZoneTree.Distributed. Each server
+uses one raw ZoneTree with a shared write-ahead log for every container,
+the catalog and daemon logins. Large payloads live in per-container volumes.
+There is no cluster membership, replication,
 distributed transaction coordinator or automatic failover. The client uses
 the ZoneTree blob protocol.
 

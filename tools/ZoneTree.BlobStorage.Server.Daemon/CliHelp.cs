@@ -147,7 +147,7 @@ sealed partial class CliTerminal
         Title(restore ? "Restore a backup" : "Initialize a data directory");
         Section("Usage");
         Example($"{exe} {topic} --data ./data --admin admin" + (restore ? " --from /backups/daily" : ""));
-        Detail("Creates ztblobd.json and users.json offline. Refuses an existing server.");
+        Detail("Creates ztblobd.json and the shared metadata tree offline. Refuses an existing server.");
         if (restore)
         {
           Detail("Use a completed backup directory. Permissions retain principal names. Recreate other logins after restore.");
@@ -198,7 +198,7 @@ sealed partial class CliTerminal
         Item("--data <dir>", $"Absolute path [{instance.LinuxData}]. The wizard asks before changing directory access.", 27);
         Item("--service-user <user>", $"Linux service account [{ServiceUnit.LinuxUser}]. Instances may share a non-root account and its file permissions.", 27);
         Item("--grant-data-access", "Allow changing this directory's group to the service account's primary group and granting it rwx when needed. Keeps the owner, parents and contents unchanged.", 27);
-        Item("--take-system-ownership", "Transfer the private configuration, login and lock files on reuse. Storage permissions are checked separately.", 27);
+        Item("--take-system-ownership", "Transfer the private configuration and lock files. Storage permissions are checked separately.", 27);
         Item("--no-start", "Skip starting the service now.", 27);
         Item("--no-autostart", "Start only on demand, not at boot.", 27);
         Section("New data directory");

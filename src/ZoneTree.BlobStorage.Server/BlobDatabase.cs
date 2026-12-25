@@ -1,5 +1,4 @@
 using System.Buffers;
-using System.Globalization;
 using ZoneTree.AbstractFileStream;
 using ZoneTree.Logging;
 
@@ -18,57 +17,37 @@ internal sealed partial class BlobDatabase : IDisposable
   readonly Dictionary<long, ContainerRecord> catalog = [];
   readonly Dictionary<string, long> names = new(StringComparer.Ordinal);
   readonly Dictionary<long, BlobContainerStore> stores = [];
-  readonly HashSet<long> dropped = [];
-  readonly FileStream ownership;
-  long nextId;
-  int active;
+  Task reclamation = Task.CompletedTask;
+  RequestGroup requests = new();
 
+  internal BlobMetadata Metadata { get; }
   internal string DataDirectory { get; }
   internal LocalFileStreamProvider FileStreamProvider { get; } = new();
   internal IZoneTreeLogger Logger { get; }
   internal BlobStorageOptions Options { get; }
   internal LocalVolumes Volumes { get; }
 
-  internal BlobDatabase(string directory, BlobStorageOptions options, IZoneTreeLogger logger)
+  internal BlobDatabase(string directory, BlobStorageOptions options, IZoneTreeLogger logger, bool requireExisting = false)
   {
     options.Validate();
     DataDirectory = Path.GetFullPath(directory);
     Options = options;
     Logger = logger;
-    Directory.CreateDirectory(DataDirectory);
-    ownership = new FileStream(Path.Combine(DataDirectory, "server.lock"), FileMode.OpenOrCreate, FileAccess.ReadWrite, FileShare.None);
+    Metadata = new BlobMetadata(DataDirectory, requireExisting);
     Volumes = new LocalVolumes(this);
     try
     {
+      List<long> dropped = [];
+      Metadata.ReadContainers(item =>
+      {
+        catalog.Add(item.Id, item);
+        names.Add(item.Name, item.Id);
+      }, dropped.Add);
       Directory.CreateDirectory(Volumes.Directory);
-      Directory.CreateDirectory(RecordsDirectory);
-      if (File.Exists(CatalogPath))
-      {
-        var data = ReadCatalog(File.ReadAllBytes(CatalogPath));
-        nextId = data.Last;
-        foreach (var item in data.Items)
-        {
-          catalog.Add(item.Id, item);
-          names.Add(item.Name, item.Id);
-        }
-      }
-      else if (Directory.EnumerateFileSystemEntries(RecordsDirectory).Any() || Volumes.Containers().Count != 0)
-        throw new InvalidDataException("Missing container catalog.");
-      else
-      {
-        Save();
-        FileStreamProvider.SyncDirectory(DataDirectory);
-      }
-      // A crash between publishing the catalog and unlinking a directory can leave obsolete files.
-      foreach (var path in Directory.GetDirectories(RecordsDirectory))
-        if (long.TryParse(Path.GetFileName(path), out var id) && id > 0 && id <= nextId && !catalog.ContainsKey(id))
-          dropped.Add(id);
-      foreach (var id in Volumes.Containers())
-        if (id > 0 && id <= nextId && !catalog.ContainsKey(id))
-          dropped.Add(id);
-      Cleanup();
       foreach (var item in catalog.Values)
         Open(item, false);
+      foreach (var id in dropped)
+        ScheduleCleanup(id);
     }
     catch
     {
@@ -77,16 +56,12 @@ internal sealed partial class BlobDatabase : IDisposable
     }
   }
 
-  string RecordsDirectory => Path.Combine(DataDirectory, "records");
-  string CatalogPath => Path.Combine(DataDirectory, "catalog");
-  string PathOf(long id) => Path.Combine(RecordsDirectory, id.ToString(CultureInfo.InvariantCulture));
-
   internal static byte[] EncodeCatalog(long last, IEnumerable<ContainerRecord> items)
   {
     var output = new ArrayBufferWriter<byte>();
     CheckedRecords.Write(output, (last, records: items.ToArray()), static (writer, data) =>
     {
-      writer.WriteByte(1);
+      writer.WriteByte(2);
       writer.WriteLong(data.last);
       writer.WriteVarUInt((ulong)data.records.Length);
       foreach (var item in data.records)
@@ -99,13 +74,13 @@ internal sealed partial class BlobDatabase : IDisposable
     return output.WrittenSpan.ToArray();
   }
 
-  static (long Last, List<ContainerRecord> Items) ReadCatalog(byte[] bytes)
+  internal static (long Last, List<ContainerRecord> Items) ReadCatalog(byte[] bytes)
   {
     var position = 0;
     if (!CheckedRecords.TryRead(bytes, ref position, out var payload) || position != bytes.Length)
       throw new InvalidDataException("Damaged container catalog.");
     var reader = new FormatReader(payload);
-    if (reader.ReadByte() != 1)
+    if (reader.ReadByte() != 2)
       throw new InvalidDataException("Unknown catalog version.");
     var nextId = reader.ReadLong();
     if (nextId < 0)
@@ -125,34 +100,13 @@ internal sealed partial class BlobDatabase : IDisposable
     return (nextId, items);
   }
 
-  void Save()
-  {
-    var path = CatalogPath + ".tmp";
-    using (var file = File.Create(path))
-    {
-      file.Write(EncodeCatalog(nextId, catalog.Values));
-      file.Flush(true);
-    }
-    File.Move(path, CatalogPath, overwrite: true);
-  }
-
   void Open(ContainerRecord item, bool create)
   {
-    var records = new BlobRecords(PathOf(item.Id), create);
-    try
-    {
-      var store = BlobContainerStore.Open(this, item, records);
-      if (create)
-        FileStreamProvider.SyncDirectory(RecordsDirectory);
-      else
-        RecoverVolumes(store);
-      stores.Add(item.Id, store);
-    }
-    catch
-    {
-      records.Dispose();
-      throw;
-    }
+    var records = new BlobRecords(Metadata.Tree, item.Id);
+    var store = BlobContainerStore.Open(this, item, records);
+    stores.Add(item.Id, store);
+    if (!create)
+      RecoverVolumes(store);
   }
 
   void RecoverVolumes(BlobContainerStore store)
@@ -188,26 +142,23 @@ internal sealed partial class BlobDatabase : IDisposable
       }
       if (!session.Admin && !session.CanCreate)
         throw new UnauthorizedAccessException("Creating containers requires server write access.");
-      // A crash before publishing a new container may have left an unlisted tree. Never reuse its files.
-      do { nextId = checked(nextId + 1); }
-      while (Path.Exists(PathOf(nextId)) || Path.Exists(Volumes.DirectoryOf(nextId)));
-      var item = new ContainerRecord(nextId, name, excluded, settings, permissions ?? ObjectPermissions.Private(session.Principal));
-      try
-      {
-        Open(item, true);
-        catalog.Add(item.Id, item);
-        names.Add(name, item.Id);
-        Save();
-      }
+      var id = checked(Metadata.Last + 1);
+      while (Path.Exists(Volumes.DirectoryOf(id)))
+        id = checked(id + 1);
+      var item = new ContainerRecord(id, name, excluded, settings, permissions ?? ObjectPermissions.Private(session.Principal));
+      // Shared WAL replay preserves the sequence advance before the catalog insert.
+      Metadata.Advance(id);
+      Open(item, true);
+      try { Metadata.Put(item); }
       catch
       {
-        catalog.Remove(item.Id);
-        names.Remove(name);
-        dropped.Add(item.Id);
+        stores.Remove(id, out var store);
+        store.Dispose();
         throw;
       }
-      // Once renamed, keep the in-memory catalog consistent even if the directory sync fails.
-      FileStreamProvider.SyncDirectory(DataDirectory);
+      catalog.Add(id, item);
+      names.Add(name, id);
+      Metadata.Sync();
       return item;
     }
   }
@@ -216,11 +167,10 @@ internal sealed partial class BlobDatabase : IDisposable
   {
     lock (gate)
     {
-      var before = Get(id);
-      catalog[id] = change(before);
-      try { Save(); }
-      catch { catalog[id] = before; throw; }
-      FileStreamProvider.SyncDirectory(DataDirectory);
+      var updated = change(Get(id));
+      Metadata.Put(updated);
+      catalog[id] = updated;
+      Metadata.Sync();
     }
   }
 
@@ -232,13 +182,12 @@ internal sealed partial class BlobDatabase : IDisposable
         return false;
       var item = catalog[id];
       session.Demand(item, BlobPermissions.Administer);
+      Metadata.Drop(id);
       catalog.Remove(id);
-      try { Save(); }
-      catch { catalog[id] = item; throw; }
       names.Remove(name);
       stores[id].Delete();
-      FileStreamProvider.SyncDirectory(DataDirectory);
-      dropped.Add(id);
+      Metadata.Sync();
+      ScheduleCleanup(id);
       return true;
     }
   }
@@ -282,38 +231,66 @@ internal sealed partial class BlobDatabase : IDisposable
       return catalog.Keys.Select(id => stores[id]).ToArray();
   }
 
-  // Requests and maintenance may use more than one store. Reclaim a dropped store only after all such users leave.
-  internal void Enter()
+  // A request can touch multiple containers. Only requests already in flight
+  // at deletion can still hold the old store. New traffic must not delay cleanup.
+  internal sealed class RequestGroup : IDisposable
   {
-    lock (gate)
-      ++active;
-  }
+    // One reference belongs to the database until it switches to the next group.
+    int references = 1;
+    internal readonly TaskCompletionSource Drained = new(TaskCreationOptions.RunContinuationsAsynchronously);
 
-  internal void Leave()
-  {
-    lock (gate)
-      if (--active == 0 && dropped.Count > 0)
-        Cleanup();
-  }
-
-  void Cleanup()
-  {
-    foreach (var id in dropped.ToArray())
+    internal RequestGroup Acquire()
     {
+      Interlocked.Increment(ref references);
+      return this;
+    }
+
+    public void Dispose()
+    {
+      if (Interlocked.Decrement(ref references) == 0)
+        Drained.SetResult();
+    }
+  }
+
+  internal RequestGroup Enter()
+  {
+    lock (gate)
+      return requests.Acquire();
+  }
+
+  // A session can release a multipart writer after the container was dropped.
+  // Never let its final seal recreate records in a reclaimed prefix.
+  internal RequestGroup TryEnterContainer(long id)
+  {
+    lock (gate)
+      return catalog.ContainsKey(id) ? requests.Acquire() : null;
+  }
+
+  // Called under gate or on startup. Serializing cleanup also covers older
+  // groups that could still be using a container dropped by a later request.
+  void ScheduleCleanup(long id)
+  {
+    stores.Remove(id, out var store);
+    var old = requests;
+    requests = new();
+    old.Dispose();
+    var previous = reclamation;
+    reclamation = Task.Run(async () =>
+    {
+      await previous.ConfigureAwait(false);
+      await old.Drained.Task.ConfigureAwait(false);
       try
       {
-        if (stores.Remove(id, out var store))
-          store.Dispose();
+        store?.Dispose();
         Volumes.DeleteContainer(id);
-        if (Directory.Exists(PathOf(id)))
-          Directory.Delete(PathOf(id), recursive: true);
-        dropped.Remove(id);
+        FileStreamProvider.SyncDirectory(Volumes.Directory);
+        Metadata.Reclaim(id);
       }
-      catch (IOException error)
+      catch (Exception error)
       {
-        Logger.LogError($"Cannot reclaim container {id}.", error);
+        Logger.LogError($"Cannot reclaim container {id}. Startup will retry.", error);
       }
-    }
+    });
   }
 
   internal async Task MaintainAsync(CancellationToken token)
@@ -341,48 +318,51 @@ internal sealed partial class BlobDatabase : IDisposable
 
   internal async Task RunRoundAsync(CancellationToken token, bool compact = true, bool sweep = true)
   {
-    Enter();
-    try
+    using var request = Enter();
+    foreach (var store in Snapshot())
     {
-      foreach (var store in Snapshot())
+      try
       {
-        try
+        if (sweep)
+          await store.Stages.ExpireAsync(token).ConfigureAwait(false);
+        if (!compact)
+          continue;
+        await store.Uploads.DeleteOrphansAsync().ConfigureAwait(false);
+        await store.Compaction.CompactAsync(Options.CompactionThreshold, token).ConfigureAwait(false);
+        var core = store.Core;
+        foreach (var (volume, _) in core.Volumes.Snapshot())
         {
-          if (sweep)
-            await store.Stages.ExpireAsync(token).ConfigureAwait(false);
-          if (!compact)
+          if (volume.State != BlobVolumeState.Retired ||
+              DateTime.UtcNow.Ticks - volume.RetiredTicks < Options.DownloadLease.Ticks ||
+              Environment.TickCount64 - core.OpenedTicks < Options.DownloadLease.TotalMilliseconds)
             continue;
-          await store.Uploads.DeleteOrphansAsync().ConfigureAwait(false);
-          await store.Compaction.CompactAsync(Options.CompactionThreshold, token).ConfigureAwait(false);
-          var core = store.Core;
-          foreach (var (volume, _) in core.Volumes.Snapshot())
+          lock (gate)
           {
-            if (volume.State != BlobVolumeState.Retired || core.Leases.Keeps(volume.Number) ||
-                DateTime.UtcNow.Ticks - volume.RetiredTicks < Options.DownloadLease.Ticks ||
-                Environment.TickCount64 - core.OpenedTicks < Options.DownloadLease.TotalMilliseconds)
+            if (core.Leases.Keeps(volume.Number))
               continue;
             Volumes.Delete(store.Id, [volume.Number]);
-            await core.Volumes.RemoveAsync(volume.Number).ConfigureAwait(false);
           }
-          await core.Records.SyncWalAsync(token).ConfigureAwait(false);
-        }
-        catch (Exception error) when (!token.IsCancellationRequested)
-        {
-          Logger.LogError($"Maintenance of '{store.Name}' failed.", error);
+          await core.Volumes.RemoveAsync(volume.Number).ConfigureAwait(false);
         }
       }
+      catch (Exception error) when (!token.IsCancellationRequested)
+      {
+        Logger.LogError($"Maintenance of '{store.Name}' failed.", error);
+      }
     }
-    finally { Leave(); }
+    if (compact)
+      await Metadata.Tree.SyncWalAsync(token).ConfigureAwait(false);
   }
 
   public void Dispose()
   {
     try
     {
+      reclamation.GetAwaiter().GetResult();
       foreach (var store in stores.Values)
         store.Dispose();
       Volumes.Dispose();
     }
-    finally { ownership.Dispose(); }
+    finally { Metadata?.Dispose(); }
   }
 }

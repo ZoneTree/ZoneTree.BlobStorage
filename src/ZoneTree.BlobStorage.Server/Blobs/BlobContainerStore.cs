@@ -86,7 +86,7 @@ internal sealed class BlobContainerStore : IDisposable
     // The bytes of the parts under each write, which count toward the quota for an upload that has not ended.
     var partBytes = new Dictionary<Guid, long>();
     var ephemeral = new List<Guid>();
-    using (var iterator = Core.Records.Storage.CreateIterator(IteratorType.NoRefresh, includeDeletedRecords: false, contributeToTheBlockCache: false))
+    using (var iterator = Core.Records.CreateIterator())
     {
       while (iterator.Next())
       {
@@ -161,6 +161,5 @@ internal sealed class BlobContainerStore : IDisposable
   public void Dispose()
   {
     Core.Dispose();
-    Core.Records.Dispose();
   }
 }

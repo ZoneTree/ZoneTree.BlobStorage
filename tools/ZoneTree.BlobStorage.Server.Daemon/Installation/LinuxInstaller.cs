@@ -159,7 +159,7 @@ sealed class LinuxInstaller(LinuxHost host, CliTerminal ui)
 
   void CheckPurge(ServiceUnit unit)
   {
-    if (host.Account(unit) == null || !unit.Root.IsInitialized || !Directory.Exists(unit.Root.Data)
+    if (host.Account(unit) == null || !unit.Root.IsInitialized || new DirectoryInfo(unit.Root.Metadata).LinkTarget != null
         || new DirectoryInfo(unit.Root.Data).LinkTarget != null)
       throw new IOException("Refusing to erase an unrecognized data directory.");
     host.CheckPurgeAccess(unit);

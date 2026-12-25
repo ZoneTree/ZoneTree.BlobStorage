@@ -11,16 +11,7 @@ namespace ZoneTree.BlobStorage.Server.Daemon;
     ReadCommentHandling = JsonCommentHandling.Skip, AllowTrailingCommas = true,
     DefaultIgnoreCondition = JsonIgnoreCondition.WhenWritingNull, UnmappedMemberHandling = JsonUnmappedMemberHandling.Disallow)]
 [JsonSerializable(typeof(DaemonConfig))]
-[JsonSerializable(typeof(Login[]))]
 internal partial class ConfigJson : JsonSerializerContext;
-
-internal sealed record Login(string Name, byte[] Salt, int Iterations, byte[] StoredKey, byte[] ServerKey, bool Admin, bool CanCreate)
-{
-  internal static Login From(ZoneTreeBlobUser user) => new(user.Name, user.Salt.ToArray(), user.Iterations,
-      user.StoredKey.ToArray(), user.ServerKey.ToArray(), user.IsAdmin, user.CanCreate);
-
-  internal ZoneTreeBlobUser User() => ZoneTreeBlobUser.FromCredential(Name, Salt, Iterations, StoredKey, ServerKey, Admin, CanCreate);
-}
 
 internal sealed record DaemonConfig
 {
@@ -188,18 +179,15 @@ internal sealed class DataRoot(string directory)
   internal string Root { get; } = Path.GetFullPath(directory);
   internal string Data => Path.Combine(Root, "storage");
   internal const UnixFileMode PrivateMode = UnixFileMode.UserRead | UnixFileMode.UserWrite;
-  internal bool IsInitialized => File.Exists(Config) && File.Exists(Accounts);
+  internal string Metadata => Path.Combine(Data, BlobMetadata.DirectoryName);
+  internal bool IsInitialized => File.Exists(Config) && Directory.Exists(Metadata);
   internal string ConfigFile => Config;
   internal string LockFile => Path.Combine(Root, ".ztblobd.lock");
-  internal IEnumerable<string> PrivateFiles => [Config, Accounts, LockFile];
+  internal IEnumerable<string> PrivateFiles => [Config, LockFile];
   string Config => Path.Combine(Root, "ztblobd.json");
-  string Accounts => Path.Combine(Root, "users.json");
 
   internal DaemonConfig ReadConfig(string file = null) => JsonSerializer.Deserialize(File.ReadAllBytes(file ?? Config), ConfigJson.Default.DaemonConfig)
       ?? throw new InvalidDataException("Empty daemon configuration.");
-
-  internal Login[] ReadUsers() => JsonSerializer.Deserialize(File.ReadAllBytes(Accounts), ConfigJson.Default.LoginArray)
-      ?? throw new InvalidDataException("Empty login file.");
 
   internal FileStream Lock()
   {
@@ -215,22 +203,20 @@ internal sealed class DataRoot(string directory)
 
   internal void RequireNew()
   {
-    if (File.Exists(Config) || File.Exists(Accounts) || Path.Exists(Data))
+    if (File.Exists(Config) || Path.Exists(Data))
       throw new InvalidOperationException("The selected directory already contains a server.");
   }
 
-  internal void Initialize(DaemonConfig options, Login administrator)
+  internal void Initialize(DaemonConfig options, ZoneTreeBlobUser administrator)
   {
-    Write(Config, JsonSerializer.SerializeToUtf8Bytes(options, ConfigJson.Default.DaemonConfig), false);
-    SaveUsers([administrator], false);
-    Directory.CreateDirectory(Data);
+    using var metadata = new BlobMetadata(Data);
+    metadata.SetUser(administrator);
+    WriteConfig(JsonSerializer.SerializeToUtf8Bytes(options, ConfigJson.Default.DaemonConfig));
   }
 
-  internal void SaveUsers(Login[] users, bool replace = true)
-      => Write(Accounts, JsonSerializer.SerializeToUtf8Bytes(users, ConfigJson.Default.LoginArray), replace);
-
-  void Write(string path, byte[] bytes, bool replace)
+  void WriteConfig(byte[] bytes)
   {
+    var path = Config;
     var pending = path + "." + Guid.NewGuid().ToString("N");
     try
     {
@@ -244,7 +230,7 @@ internal sealed class DataRoot(string directory)
         file.Write(bytes);
         file.Flush(true);
       }
-      File.Move(pending, path, overwrite: replace);
+      File.Move(pending, path);
       new AbstractFileStream.LocalFileStreamProvider().SyncDirectory(Root);
     }
     finally { File.Delete(pending); }

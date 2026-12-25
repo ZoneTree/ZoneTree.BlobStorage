@@ -70,13 +70,20 @@ public sealed class BlobStorageTests
     var original = Bytes(10000, 13);
     await container.UploadAsync("sample", original);
     await host.StopAsync();
-    var catalog = Path.Combine(DataDirectory, "catalog");
-    var bytes = File.ReadAllBytes(catalog);
-    bytes[^1] ^= 1;
-    File.WriteAllBytes(catalog, bytes);
+    var path = Path.Combine(DataDirectory, BlobMetadata.DirectoryName);
+    var key = BlobMetadata.ContainerKey(1);
+    void ToggleDamage()
+    {
+      using var tree = BlobMetadata.Factory(path).Open();
+      Assert.That(tree.TryGet(key, out var bytes), Is.True);
+      bytes = bytes.ToArray();
+      bytes[^1] ^= 1;
+      tree.Upsert(key, bytes);
+      tree.SyncWalAsync().GetAwaiter().GetResult();
+    }
+    ToggleDamage();
     await Assert.ThrowsAsync<InvalidDataException>(() => host.StartAgainAsync());
-    bytes[^1] ^= 1;
-    File.WriteAllBytes(catalog, bytes);
+    ToggleDamage();
     await host.StartAgainAsync();
     container = await host.Storage.GetContainerAsync("data");
     Assert.That(await ReadAllAsync(await container.DownloadAsync("sample")), Is.EqualTo(original));

@@ -30,6 +30,18 @@ internal sealed class BlobDownloadLeases(TimeSpan duration)
     }
   }
 
+  // Backups are owned by the server and always release in finally. They cannot
+  // depend on a client timer running while a large snapshot is streamed.
+  internal void PinBackup(Guid lease, IEnumerable<long> volumes)
+  {
+    lock (Gate)
+    {
+      if (!Leases.TryGetValue(lease, out var held))
+        Leases[lease] = held = new Lease { Expires = long.MaxValue };
+      held.Volumes.UnionWith(volumes);
+    }
+  }
+
   internal void Release(Guid lease)
   {
     lock (Gate)

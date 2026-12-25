@@ -180,6 +180,9 @@ internal sealed class BlobWriterVolume(BlobDatabase blobs, long container, long 
         return;
       state = State.Sealing;
     }
+    using var activity = blobs.TryEnterContainer(container);
+    if (activity == null)
+      return;
     blobs.Volumes.Find(container, number)?.Seal(end);
     registry.ChangeAsync(number, record => record with { State = BlobVolumeState.Sealed, End = end })
         .GetAwaiter().GetResult();

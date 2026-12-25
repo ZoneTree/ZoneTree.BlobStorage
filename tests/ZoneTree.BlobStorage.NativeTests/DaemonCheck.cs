@@ -12,8 +12,9 @@ internal sealed class DaemonCheck(string executable)
     var data = Path.Combine(directory, "data");
     var restored = Path.Combine(directory, "restored");
     await CommandAsync(true, "init", "--data", data, "--port", "0", "--unix", "s");
-    var users = Path.Combine(data, "users.json");
-    if (File.ReadAllText(users).Contains(Password) || File.GetUnixFileMode(users) != (UnixFileMode.UserRead | UnixFileMode.UserWrite))
+    var metadata = Path.Combine(data, "storage", "metadata");
+    if (File.Exists(Path.Combine(data, "users.json")) ||
+        File.GetUnixFileMode(metadata) != (UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute))
       throw new InvalidDataException("Expected private, verifier-only login storage.");
     await CommandAsync(false, "init", "--data", data);
     await CommandAsync(true, "user", "--data", data, "--user", "reader");
@@ -27,7 +28,7 @@ internal sealed class DaemonCheck(string executable)
       await container.UploadAsync("sample", content);
       await CommandAsync(true, "backup", "--data", data, "--name", "live");
       await container.UploadAsync("sample", new byte[] { 1 });
-    });
+    }, hasReader: true);
     var backup = Path.Combine(data, "storage", "backups", "live");
     await CommandAsync(true, "restore", "--from", backup, "--data", restored, "--port", "0");
     await ServeAsync(restored, async client =>
@@ -75,7 +76,7 @@ internal sealed class DaemonCheck(string executable)
     finally { if (!process.HasExited) process.Kill(); }
   }
 
-  async Task ServeAsync(string directory, Func<ZoneTreeBlobClient, Task> test, bool crash = false)
+  async Task ServeAsync(string directory, Func<ZoneTreeBlobClient, Task> test, bool crash = false, bool hasReader = false)
   {
     using var process = Start("run", "--data", directory);
     try
@@ -87,6 +88,13 @@ internal sealed class DaemonCheck(string executable)
       while (!line.StartsWith(prefix, StringComparison.Ordinal));
       var drain = process.StandardOutput.ReadToEndAsync();
       var endpoint = IPEndPoint.Parse(line[prefix.Length..].Split(',')[0]);
+      try
+      {
+        await using var reader = await ZoneTreeBlobClient.ConnectAsync(new() { UserName = "reader", Password = Password, Port = endpoint.Port });
+        if (!hasReader)
+          throw new InvalidDataException("A login was restored from a blob backup.");
+      }
+      catch (UnauthorizedAccessException) when (!hasReader) { }
       await using (var client = await ZoneTreeBlobClient.ConnectAsync(new() { UserName = "admin", Password = Password, Port = endpoint.Port }))
       {
         await test(client);

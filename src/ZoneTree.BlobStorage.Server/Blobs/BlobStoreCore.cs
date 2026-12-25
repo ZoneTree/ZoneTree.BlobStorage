@@ -202,7 +202,7 @@ internal sealed class BlobStoreCore : IDisposable
   {
     var parts = new SortedDictionary<int, BlobPartRecord>();
     var range = BlobKeys.PartsOf(writeId);
-    using var iterator = Records.Storage.CreateIterator(IteratorType.NoRefresh, includeDeletedRecords: false, contributeToTheBlockCache: false);
+    using var iterator = Records.CreateIterator();
     iterator.Seek(range.Lower);
     while (iterator.Next() && range.Contains(iterator.CurrentKey))
       parts[BlobKeys.ParsePart(iterator.CurrentKey).Number] = BlobPartRecord.Decode(iterator.CurrentKey, iterator.CurrentValue);
@@ -473,7 +473,7 @@ internal sealed class BlobStoreCore : IDisposable
   internal void FinishIntents()
   {
     var intents = new List<(byte[] Key, byte[] Value)>();
-    using (var iterator = Records.Storage.CreateIterator(IteratorType.NoRefresh, includeDeletedRecords: false, contributeToTheBlockCache: false))
+    using (var iterator = Records.CreateIterator())
     {
       iterator.Seek(BlobKeys.EveryIntent.Lower);
       while (iterator.Next() && BlobKeys.EveryIntent.Contains(iterator.CurrentKey))
