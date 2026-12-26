@@ -58,6 +58,11 @@ internal static partial class Cli
       if (action is "create" or "password")
         yield return ("password-file", false, false);
     }
+    if (command == "compact")
+    {
+      yield return ("metadata-only", true, false);
+      yield return ("volumes-only", true, false);
+    }
     if (command == "checkpoint")
       yield return ("wait", true, false);
     if (command == "maintenance" && action == "merge-bottom")
@@ -128,6 +133,10 @@ internal static partial class Cli
             throw new ArgumentException("Supply the account name only once.");
           ValidateUserAction(action, name, flags);
         }
+        var metadataOnly = bool.Parse(Get("metadata-only") ?? "false");
+        var volumesOnly = bool.Parse(Get("volumes-only") ?? "false");
+        if (metadataOnly && volumesOnly)
+          throw new ArgumentException("Choose either --metadata-only or --volumes-only.");
         var config = Configure(root, root.ReadConfig(file), flags, env);
         var endpoints = config.EndPoints(root.Root);
         var cert = Get("tls-client-certificate") ?? env("ZTBLOBD_TLS_CLIENT_CERTIFICATE");
@@ -172,7 +181,18 @@ internal static partial class Cli
           ui.Done("Synced the shared write-ahead log");
           return 0;
         }
-        if (command is "maintenance" or "checkpoint" or "compact")
+        if (command == "compact")
+        {
+          if (metadataOnly)
+            await client.Maintenance.CompactMetadataAsync(token);
+          else if (volumesOnly)
+            await client.Maintenance.CompactVolumesAsync(token);
+          else
+            await client.Maintenance.CompactAsync(token);
+          ui.Done(metadataOnly ? "Metadata compaction completed" : volumesOnly ? "Volume compaction completed" : "Database compaction completed");
+          return 0;
+        }
+        if (command is "maintenance" or "checkpoint")
         {
           await ManageMetadataAsync(client.Maintenance, command == "maintenance" ? action : command, Get, ui, token);
           return 0;

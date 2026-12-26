@@ -10,17 +10,25 @@ internal sealed class BlobCompaction(BlobStoreCore core) : BlobStorePart(core)
   // The bytes compaction reads at once while it looks for extents.
   const int ScanWindow = 1024 * 1024;
 
-  internal async Task CompactAsync(double threshold, CancellationToken cancellationToken)
+  internal async Task CompactAsync(bool manual, CancellationToken cancellationToken)
   {
+    if (manual)
+      Core.Writer.SealIfFragmented();
     foreach (var (record, live) in Volumes.Snapshot())
     {
       cancellationToken.ThrowIfCancellationRequested();
       if (Core.IsDeleted)
         return;
-      if (record.State != BlobVolumeState.Sealed || live > (1 - threshold) * record.StoredSize)
+      if (record.State != BlobVolumeState.Sealed)
         continue;
       if (live > 0)
+      {
+        // Live bytes include extent padding, but never the volume header.
+        var unused = record.StoredSize - live;
+        if (manual ? unused <= BlobVolume.HeaderSize : live > (1 - Options.CompactionThreshold) * record.StoredSize)
+          continue;
         await MoveAsync(record, cancellationToken).ConfigureAwait(false);
+      }
       if (!await RetireAsync(record.Number, cancellationToken).ConfigureAwait(false) && !Core.IsDeleted)
         Blobs.Logger.LogWarning($"Volume {record.Number} of container '{Name}' holds {Volumes.LiveOf(record.Number)} bytes of blobs after compaction.");
     }

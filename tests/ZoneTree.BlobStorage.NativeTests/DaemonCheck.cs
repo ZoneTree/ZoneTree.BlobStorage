@@ -68,6 +68,16 @@ internal sealed class DaemonCheck(string executable)
       await CommandAsync(true, "checkpoint", "--wait", "--data", data);
       if ((await client.Maintenance.GetStatusAsync()).DiskSegmentRecordCount == 0)
         throw new InvalidDataException("A completed metadata checkpoint left no disk records.");
+      await container.UploadAsync("discard", content);
+      await container.DeleteAsync("discard");
+      var before = (await container.GetStatisticsAsync()).StoredBytes;
+      await CommandAsync(false, "compact", "--metadata-only", "--volumes-only", "--data", data);
+      await CommandAsync(true, "compact", "--metadata-only", "--data", data);
+      if ((await container.GetStatisticsAsync()).StoredBytes != before)
+        throw new InvalidDataException("Metadata compaction moved a blob volume.");
+      await CommandAsync(true, "compact", "--volumes-only", "--data", data);
+      if ((await container.GetStatisticsAsync()).StoredBytes >= before)
+        throw new InvalidDataException("Volume compaction left the deleted blob in storage.");
       await CommandAsync(true, "compact", "--data", data);
       await CommandAsync(true, "backup", "--data", data, "--name", "live");
       await container.UploadAsync("sample", new byte[] { 1 });

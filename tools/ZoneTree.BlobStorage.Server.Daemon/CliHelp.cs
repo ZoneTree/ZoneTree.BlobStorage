@@ -113,7 +113,7 @@ sealed partial class CliTerminal
         Item("run", "Start the server in the foreground.");
         Item("user", "Manage live accounts and recover passwords offline.");
         Item("checkpoint", "Move metadata to disk. Add --wait to wait for completion.");
-        Item("compact", "Checkpoint metadata and merge bottom segments.");
+        Item("compact", "Compact blob volumes and metadata.");
         Item("sync-wal", "Flush completed writes to disk.");
         Item("maintenance", "Inspect and manage ZoneTree merges.");
         Item("drain", "Stop accepting work and shut down after active transfers finish.");
@@ -215,13 +215,16 @@ sealed partial class CliTerminal
         break;
 
       case "checkpoint" or "compact" or "maintenance":
-        Title("ZoneTree metadata maintenance");
-        Detail("Connect as an administrator. These commands apply to the shared metadata tree across all containers.");
+        Title("Storage maintenance");
+        Detail("Connect as an administrator. These commands apply to all containers.");
         Example($"{exe} maintenance status --data ./data");
         Example($"{exe} checkpoint --wait --data ./data");
         Example($"{exe} compact --data ./data");
         Item("checkpoint [--wait]", "Start a checkpoint. With --wait, wait until frozen segments reach disk.", 30);
-        Item("compact", "Checkpoint, then merge bottom segments. Blob volumes follow their own policy.", 30);
+        Item("compact", "Compact fragmented volumes, then checkpoint and merge metadata. Choose at most one filter.", 30);
+        Item("compact --metadata-only", "Checkpoint metadata and merge bottom segments.", 30);
+        Item("compact --volumes-only", "Compact fragmented volumes regardless of the automatic threshold.", 30);
+        Detail("Volumes with pending writes are skipped. Retired files remain until the lease grace period ends and readers release them.");
         Item("maintenance status", "Show memory, disk and bottom segment counts and merge activity.", 30);
         Item("maintenance merge", "Start merging frozen memory segments.", 30);
         Item("maintenance merge-bottom", "Start a bottom merge. --from and --to are inclusive indexes, newest first. Defaults to all.", 30);
@@ -410,7 +413,7 @@ sealed partial class CliTerminal
       Item("--storage-volume-size", "Volume target [1GiB, minimum 8MiB]", 33);
       Item("--storage-synchronous", "WAL sync policy [normal] or full for every blob write", 33);
       Item("--storage-inline-size", "Largest inline object [4KiB, maximum 64KiB]", 33);
-      Item("--storage-compaction-threshold", "Unused fraction required to compact [0.5]", 33);
+      Item("--storage-compaction-threshold", "Unused fraction for automatic compaction [0.5]", 33);
       Item("--storage-compaction-interval", "Compaction interval [00:01:00]", 33);
       Item("--storage-download-lease", "Reader lease [00:01:00]", 33);
       Item("--storage-stage-lifetime", "Staged blob lifetime [1.00:00:00]", 33);

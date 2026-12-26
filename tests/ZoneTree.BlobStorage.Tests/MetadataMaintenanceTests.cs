@@ -162,6 +162,9 @@ public sealed class MetadataMaintenanceTests
     await user.CreateContainerAsync("mine");
     await Assert.ThrowsAsync<UnauthorizedAccessException>(() => user.Maintenance.GetStatusAsync());
     await Assert.ThrowsAsync<UnauthorizedAccessException>(() => user.Maintenance.CheckpointAsync());
+    await Assert.ThrowsAsync<UnauthorizedAccessException>(() => user.Maintenance.CompactAsync());
+    await Assert.ThrowsAsync<UnauthorizedAccessException>(() => user.Maintenance.CompactMetadataAsync());
+    await Assert.ThrowsAsync<UnauthorizedAccessException>(() => user.Maintenance.CompactVolumesAsync());
     await Assert.ThrowsAsync<UnauthorizedAccessException>(() => user.Maintenance.TryCancelBackgroundThreadsAsync());
     Assert.That((await host.Server.Maintenance.GetStatusAsync()).DiskSegmentRecordCount, Is.Zero);
   }

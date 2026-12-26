@@ -25,7 +25,7 @@ Each column shows the **direct entry point**. A dash means that interface has no
 | [Restore into a new directory](#backup-and-restore) | — | `RestoreAsync` | `restore` |
 | [Configure storage](storage.md#metadata-engine-settings) | — | `BlobStorageOptions` | `Storage`, `--storage-*`, `ZTBLOBD_STORAGE_*` |
 | [Sync completed writes](storage.md#write-durability) | `client.SyncWalAsync()` | `server.SyncWalAsync()` | `sync-wal` |
-| [Metadata maintenance](storage.md#metadata-maintenance) | `client.Maintenance` | `server.Maintenance` | `checkpoint`, `compact`, `maintenance` |
+| [Storage maintenance](storage.md#storage-maintenance) | `client.Maintenance` | `server.Maintenance` | `checkpoint`, `compact`, `maintenance` |
 | [Install, operate and upgrade services](#linux-services-and-cli) | — | — | Named systemd instances |
 | [Packages and release verification](#packages-and-releases) | Client library | Server library | Native tool and archive |
 | [Scope and exclusions](#scope-and-exclusions) | ZoneTree blob protocol | Single owner | Single owner per root |
@@ -178,7 +178,7 @@ Both `ZoneTreeBlobClient` and `ZoneTreeBlobServer` implement [`IBlobUserManageme
 | Concurrent mutations | ZoneTree locks the affected container-prefixed keys. Renames and upload completion acquire both keys in one call. | Catalog reads use a snapshot. [Locking and deletion](storage.md#concurrency-and-deletion) |
 | Concurrent quota checks | Reserve byte and blob growth together, including writes in progress when a quota is enabled. | Failed writes return reserved capacity. |
 | Metadata checkpoints | Rotate the mutable segment and merge frozen records to limit replay. | Hourly by default. `checkpoint --wait` waits for completion. |
-| Metadata merges | Start a merge, combine bottom segments, wait for completion or request cancellation. | [Maintenance operations](storage.md#metadata-maintenance) |
+| Metadata merges | Start a merge, combine bottom segments, wait for completion or request cancellation. | [Maintenance operations](storage.md#storage-maintenance) |
 | Engine tuning | Set segment limits, disk layout, compression, caches and maintainer timers across all containers. | [Metadata settings](storage.md#metadata-engine-settings) apply at open. |
 | Blob write durability | `normal` appends to the WAL before replying. Power loss can undo recent writes. `full` waits for disk sync on every write. | `Storage.Synchronous` defaults to `normal`. Temporary WAL copies cover volume extents up to 64 KiB and can cover up to 512 KiB after a slow flush. In `full`, batch uploads flush the volume instead. See [write durability](storage.md#write-durability). |
 | Explicit WAL sync | Make all previously completed writes durable across containers without starting a checkpoint. | Any authenticated client or the embedded host. |
@@ -189,7 +189,8 @@ Both `ZoneTreeBlobClient` and `ZoneTreeBlobServer` implement [`IBlobUserManageme
 | Volume storage | Larger payloads occupy checksummed extents in per-container files. | `VolumeSize` targets 1 GiB per file by default. Minimum 8 MiB. |
 | Integrity checks | Verify extents and check whole blobs or complete parts as they are read. | Corruption can raise `BlobCorruptionException`. |
 | Reader protection | Downloads renew leases on volumes and version parts. Inline reads and ranges of up to 256 KiB arrive with the reply and skip leases, except for multipart and append blobs. Copies and backups hold references until they finish. | `DownloadLease` defaults to one minute. |
-| Space reclamation | Compact eligible sealed volumes, retire old volumes and clean orphaned parts. | `CompactionThreshold` defaults to 50% unused, `CompactionInterval` to one minute. |
+| Manual compaction | `CompactAsync()` compacts volumes and metadata. `CompactVolumesAsync()` and `CompactMetadataAsync()` run either step separately. | Administrator or embedded host. Manual volume compaction ignores the automatic threshold and skips pending writes. |
+| Automatic space reclamation | Compact eligible sealed volumes, retire old volumes and clean orphaned parts. | `CompactionThreshold` defaults to 50% unused, `CompactionInterval` to one minute. |
 | Stage expiration | Background scans release expired stages. | `StageLifetime` defaults to one day, `StageSweepInterval` to one hour. |
 | Retention rules | Background scans delete old versions and abort idle uploads in containers that have rules. | `StageSweepInterval` defaults to one hour. |
 | Interrupted writes | Discard abandoned temporary transfers. Explicit multipart uploads remain resumable. | Disconnect and startup cleanup. |

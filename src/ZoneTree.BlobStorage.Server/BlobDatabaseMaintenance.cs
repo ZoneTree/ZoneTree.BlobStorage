@@ -1,7 +1,7 @@
 namespace ZoneTree.BlobStorage.Server;
 
-/// <summary>Keep the tree alive for embedded maintenance callers while the host drains.</summary>
-internal sealed class BlobMetadataMaintenance(BlobMetadata metadata)
+/// <summary>Keep the database alive for embedded maintenance callers while the host drains.</summary>
+internal sealed class BlobDatabaseMaintenance(BlobDatabase database)
 {
   readonly Lock lifetime = new();
   readonly TaskCompletionSource drained = new(TaskCreationOptions.RunContinuationsAsynchronously);
@@ -37,7 +37,7 @@ internal sealed class BlobMetadataMaintenance(BlobMetadata metadata)
   internal async Task SyncWalAsync(CancellationToken token)
   {
     Enter(token);
-    try { await metadata.SyncAsync().ConfigureAwait(false); }
+    try { await database.Metadata.SyncAsync().ConfigureAwait(false); }
     finally { Leave(); }
   }
 
@@ -46,7 +46,7 @@ internal sealed class BlobMetadataMaintenance(BlobMetadata metadata)
     Enter(token);
     try
     {
-      var tree = metadata.Tree.Maintenance;
+      var tree = database.Metadata.Tree.Maintenance;
       return Task.FromResult(new BlobMaintenanceStatus(tree.IsMerging || tree.IsBottomSegmentsMerging,
           tree.InMemoryRecordCount, tree.ReadOnlySegmentsCount, tree.DiskSegment.Length,
           tree.BottomSegments.Select(segment => segment.Length).ToArray()));
@@ -60,7 +60,7 @@ internal sealed class BlobMetadataMaintenance(BlobMetadata metadata)
     Enter(token);
     try
     {
-      var maintainer = metadata.Maintainer;
+      var maintainer = database.Metadata.Maintainer;
       switch (request.Action)
       {
         case MaintenanceAction.Evict:
@@ -79,11 +79,18 @@ internal sealed class BlobMetadataMaintenance(BlobMetadata metadata)
           await maintainer.WaitForBackgroundThreadsAsync().WaitAsync(token).ConfigureAwait(false);
           break;
         case MaintenanceAction.Checkpoint:
-        case MaintenanceAction.Compact:
           await CheckpointAsync(token).ConfigureAwait(false);
-          if (request.Action == MaintenanceAction.Compact)
-            goto case MaintenanceAction.MergeAll;
           break;
+        case MaintenanceAction.CompactVolumes:
+        case MaintenanceAction.Compact:
+          // Include the relocated extents in the checkpoint. Retention runs on its own schedule.
+          await database.RunRoundAsync(token, BlobDatabase.VolumeCompaction.Manual, sweep: false).ConfigureAwait(false);
+          if (request.Action == MaintenanceAction.CompactVolumes)
+            break;
+          goto case MaintenanceAction.CompactMetadata;
+        case MaintenanceAction.CompactMetadata:
+          await CheckpointAsync(token).ConfigureAwait(false);
+          goto case MaintenanceAction.MergeAll;
         case MaintenanceAction.MergeAll:
           // ZoneTree provides a synchronous, retrying merge for this operation.
           await Task.Run(maintainer.MergeAllBottomSegments, token).ConfigureAwait(false);
@@ -97,13 +104,13 @@ internal sealed class BlobMetadataMaintenance(BlobMetadata metadata)
   // and leave frozen segments behind. Bound retries on persistent failures.
   async Task CheckpointAsync(CancellationToken token)
   {
-    var maintainer = metadata.Maintainer;
+    var maintainer = database.Metadata.Maintainer;
     for (var round = 0; round < 100; ++round)
     {
       token.ThrowIfCancellationRequested();
       maintainer.EvictToDisk();
       await maintainer.WaitForBackgroundThreadsAsync().WaitAsync(token).ConfigureAwait(false);
-      if (metadata.Tree.Maintenance.ReadOnlySegmentsCount == 0)
+      if (database.Metadata.Tree.Maintenance.ReadOnlySegmentsCount == 0)
         return;
     }
     throw new IOException("Metadata checkpoint could not drain the frozen segments.");

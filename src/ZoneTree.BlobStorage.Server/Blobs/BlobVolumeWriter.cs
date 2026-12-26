@@ -57,6 +57,8 @@ internal sealed class BlobVolumeWriter(BlobDatabase blobs, long container, BlobV
     }
   }
 
+  internal void SealIfFragmented() => Volatile.Read(ref current)?.Close(onlyIfFragmented: true);
+
   BlobWriterVolume Current()
   {
     if (Volatile.Read(ref current) is { } volume)
@@ -114,11 +116,15 @@ internal sealed class BlobWriterVolume(BlobDatabase blobs, long container, long 
   internal void Unhold() => Release();
   internal void EndWrite() => Release();
 
-  internal void Close()
+  internal void Close(bool onlyIfFragmented = false)
   {
     lock (Gate)
     {
       if (closed)
+        return;
+      // Only the writer's own reference may remain. Reservations and pending commits
+      // can still turn apparently unused bytes into live extents.
+      if (onlyIfFragmented && (Volatile.Read(ref references) != 1 || registry.LiveOf(number) >= end - BlobVolume.HeaderSize))
         return;
       closed = true;
     }

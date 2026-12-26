@@ -350,11 +350,11 @@ ztblobd sync-wal --data "$HOME/ztblob"
 This command uses the same [durability guarantee](storage.md#write-durability)
 as `SyncWalAsync()` and leaves the current metadata segment open.
 
-### Metadata maintenance
+### Storage maintenance
 
-Use an administrator login against a running server. These commands affect
-the shared ZoneTree metadata for every container. The volume compactor
-continues on its own schedule.
+Use an administrator login against a running server. These commands apply
+to all containers. `compact` reclaims fragmented volumes, then checkpoints
+and merges the shared ZoneTree metadata.
 
 ```sh
 ztblobd maintenance status --data "$HOME/ztblob"
@@ -362,9 +362,15 @@ ztblobd checkpoint --wait --data "$HOME/ztblob"
 ztblobd compact --data "$HOME/ztblob"
 ```
 
+To limit the work, use either `compact --metadata-only` or
+`compact --volumes-only`. Manual volume compaction ignores the automatic
+threshold and skips volumes with pending writes. Retired files remain until
+a later pass can remove them after the lease grace period and any active
+readers or backups finish.
+
 Omit `--wait` to return as soon as the checkpoint starts. Use
 `ztblobd maintenance --help` for merge, wait and cancellation commands.
-See the [full command and API comparison](storage.md#metadata-maintenance).
+See the [full command and API comparison](storage.md#storage-maintenance).
 
 ### TLS
 
