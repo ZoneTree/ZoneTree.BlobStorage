@@ -5,7 +5,8 @@ set -euo pipefail
 if [[ ${1:-} == --help || ${1:-} == -h ]]; then
   cat <<'HELP'
 Run scripts/benchmark.sh [options] on Linux x64 or Arm64 with the .NET 11 Native AOT toolchain.
-  --workload all|transfer|metadata|append   Select operations (default all)
+  --workload all|transfer|metadata|append|raw Select operations (default all)
+  raw measures sequential file writes with a final sync and with a sync every 16 writes.
   --concurrency N                         Concurrent operations on one connection (default 16)
   --operations N                          Operations per row before data caps (default 20000)
   --sizes-kib N,N,...                     Transfer sizes in KiB (default 1,4,64,1024,4096)

@@ -19,9 +19,12 @@ try
   {
     UserName = "admin", Password = Environment.GetEnvironmentVariable("BENCH_PASSWORD"), Port = int.Parse(args[0])
   });
-  Console.WriteLine($"TCP loopback, one connection, {options.Concurrency} workers, Normal durability, {Environment.ProcessorCount} logical CPUs");
+  if (options.Workload == "raw")
+    Console.WriteLine("Sequential file writes in the daemon data filesystem, one worker, final sync or sync every 16 writes");
+  else
+    Console.WriteLine($"TCP loopback, one connection, {options.Concurrency} workers, Normal durability, {Environment.ProcessorCount} logical CPUs");
   Console.WriteLine($"CSV  {path}");
-  results.WriteLine("revision,round,operation,bytes,workers,operations,seconds,ops_per_sec,mib_per_sec,p50_ms,p95_ms,p99_ms,sync_ms,client_cpu_cores,server_cpu_cores,client_rss_mib,server_rss_mib");
+  results.WriteLine("revision,round,operation,bytes,workers,operations,seconds,ops_per_sec,mib_per_sec,p50_ms,p95_ms,p99_ms,sync_ms,client_cpu_cores,server_cpu_cores,client_rss_mib,server_rss_mib,client_peak_rss_mib,server_peak_rss_mib");
   var run = new Benchmark(client, process, daemon, options, revision, results);
   for (var round = 1; round <= options.Rounds; round++)
     await run.RunAsync(round);
@@ -56,7 +59,7 @@ sealed record Options
           ? number : throw new ArgumentException($"{flag} expects an integer from 1 to {max}.");
       switch (flag)
       {
-        case "--workload" when value is "all" or "transfer" or "metadata" or "append": options.Workload = value; break;
+        case "--workload" when value is "all" or "transfer" or "metadata" or "append" or "raw": options.Workload = value; break;
         case "--concurrency": options.Concurrency = Number(value, 1024); break;
         case "--operations": options.Operations = Number(value, 10_000_000); break;
         case "--mib": options.MiB = Number(value, 1_048_576); break;
@@ -66,7 +69,7 @@ sealed record Options
         default: throw new ArgumentException($"Invalid option or value '{flag} {value}'. See scripts/benchmark.sh --help.");
       }
     }
-    if (options.Workload is "all" or "transfer" && options.SizesKiB.Max() > options.MiB * 1024)
+    if (options.Workload is "all" or "transfer" or "raw" && options.SizesKiB.Max() > options.MiB * 1024)
       throw new ArgumentException("Increase --mib to hold at least one blob of the largest requested size.");
     return options;
   }

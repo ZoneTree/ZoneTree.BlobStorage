@@ -6,12 +6,19 @@ sealed class Benchmark(ZoneTreeBlobClient client, Process process, Process daemo
 {
   const int MiB = 1024 * 1024;
   int round;
+  int Concurrency => options.Workload == "raw" ? 1 : options.Concurrency;
 
   internal async Task RunAsync(int number)
   {
     round = number;
     Console.WriteLine($"\nRound {round}/{options.Rounds}");
-    Console.WriteLine("Operation      KiB   Workers     Count    Seconds       Ops/s     MiB/s    p50 ms    p95 ms    p99 ms   Sync ms");
+    Console.WriteLine("Operation      KiB   Workers     Count    Seconds       Ops/s     MiB/s    p50 ms    p95 ms    p99 ms   Sync ms  Client peak MiB  Server peak MiB");
+    if (options.Workload == "raw")
+      foreach (var size in options.SizesKiB)
+      {
+        await RawAsync(size * 1024, grouped: false);
+        await RawAsync(size * 1024, grouped: true);
+      }
     if (options.Workload is "all" or "transfer")
       foreach (var size in options.SizesKiB)
         await TransferAsync(size * 1024);
@@ -26,6 +33,25 @@ sealed class Benchmark(ZoneTreeBlobClient client, Process process, Process daemo
 
   static string[] Names(string prefix, int count) =>
       Enumerable.Range(0, count).Select(i => $"{prefix}/{i:D8}").ToArray();
+
+  // The runner sets TMPDIR to its private directory on the daemon's filesystem.
+  async Task RawAsync(int size, bool grouped)
+  {
+    var count = (int)Math.Min(options.Operations, (long)options.MiB * MiB / size);
+    var payload = new byte[size];
+    new Random(42).NextBytes(payload);
+    using var file = File.OpenHandle(Path.Combine(Path.GetTempPath(), Path.GetRandomFileName()),
+        FileMode.CreateNew, FileAccess.Write, FileShare.None, FileOptions.DeleteOnClose);
+    long offset = 0;
+    await MeasureAsync(grouped ? "raw-16" : "raw", count, size, true, i =>
+    {
+      RandomAccess.Write(file, payload, offset);
+      offset += size;
+      if (grouped && (i + 1) % 16 == 0)
+        RandomAccess.FlushToDisk(file);
+      return Task.CompletedTask;
+    }, file);
+  }
 
   async Task TransferAsync(int size)
   {
@@ -90,7 +116,7 @@ sealed class Benchmark(ZoneTreeBlobClient client, Process process, Process daemo
   // one gate and each records its own samples without a shared hot counter.
   async Task<double> RunWorkersAsync(int count, Func<int, Task> operation, long[] samples = null, int offset = 0)
   {
-    var workers = Math.Min(options.Concurrency, count);
+    var workers = Math.Min(Concurrency, count);
     var start = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
     async Task WorkAsync(int worker)
     {
@@ -110,11 +136,20 @@ sealed class Benchmark(ZoneTreeBlobClient client, Process process, Process daemo
     return Stopwatch.GetElapsedTime(begin).TotalSeconds;
   }
 
-  async Task MeasureAsync(string name, int count, int size, bool writes, Func<int, Task> operation)
+  async Task MeasureAsync(string name, int count, int size, bool writes, Func<int, Task> operation,
+      Microsoft.Win32.SafeHandles.SafeFileHandle file = null)
   {
+    Task SyncAsync()
+    {
+      if (file == null)
+        return client.SyncWalAsync();
+      RandomAccess.FlushToDisk(file);
+      return Task.CompletedTask;
+    }
+
     await RunWorkersAsync(Warmup(count, size), operation, offset: count);
     if (writes)
-      await client.SyncWalAsync();
+      await SyncAsync();
 
     var samples = new long[count];
     process.Refresh();
@@ -130,20 +165,24 @@ sealed class Benchmark(ZoneTreeBlobClient client, Process process, Process daemo
     if (writes)
     {
       var start = Stopwatch.GetTimestamp();
-      await client.SyncWalAsync();
+      await SyncAsync();
       sync = Stopwatch.GetElapsedTime(start).TotalMilliseconds.ToString("F3");
     }
 
+    process.Refresh();
+    daemon.Refresh();
+    var clientPeak = process.PeakWorkingSet64 / (double)MiB;
+    var serverPeak = daemon.PeakWorkingSet64 / (double)MiB;
     Array.Sort(samples);
     double Percentile(int p) => samples[(count * p - 1) / 100] * 1000.0 / Stopwatch.Frequency;
-    var workers = Math.Min(count, options.Concurrency);
+    var workers = Math.Min(count, Concurrency);
     var rate = count / seconds;
     var bandwidth = size == 0 ? "" : (rate * size / MiB).ToString("F2");
     var p50 = Percentile(50);
     var p95 = Percentile(95);
     var p99 = Percentile(99);
-    Console.WriteLine($"{name,-10} {size / 1024,7} {workers,9} {count,9} {seconds,10:F3} {rate,11:F0} {bandwidth,9} {p50,9:F3} {p95,9:F3} {p99,9:F3} {sync,9}");
+    Console.WriteLine($"{name,-10} {size / 1024,7} {workers,9} {count,9} {seconds,10:F3} {rate,11:F0} {bandwidth,9} {p50,9:F3} {p95,9:F3} {p99,9:F3} {sync,9} {clientPeak,16:F1} {serverPeak,16:F1}");
     csv.WriteLine($"{revision},{round},{name},{size},{workers},{count},{seconds:F6},{rate:F2},{bandwidth},{p50:F4},{p95:F4},{p99:F4},{sync}," +
-        $"{clientCpu:F2},{serverCpu:F2},{process.WorkingSet64 / (double)MiB:F1},{daemon.WorkingSet64 / (double)MiB:F1}");
+        $"{clientCpu:F2},{serverCpu:F2},{process.WorkingSet64 / (double)MiB:F1},{daemon.WorkingSet64 / (double)MiB:F1},{clientPeak:F1},{serverPeak:F1}");
   }
 }
