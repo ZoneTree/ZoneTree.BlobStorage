@@ -319,6 +319,9 @@ internal sealed partial class BlobDatabase : IAsyncDisposable
       try
       {
         store.Core.Leases.Expire();
+        // What a restart finds after an unfinished change can use any of the bytes there are.
+        if (store.HasUnfinishedChange)
+          continue;
         if (sweep)
           await store.Stages.ExpireAsync(token).ConfigureAwait(false);
         if (!compact)

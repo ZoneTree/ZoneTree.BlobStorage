@@ -29,7 +29,7 @@ internal sealed class BlobContainerStore
 
   internal BlobContainerSettings Settings => Core.Settings;
 
-  /// <summary>Whether a change failed after its intent, so the store opens again, which finishes it.</summary>
+  /// <summary>Whether a change failed and may have been stored, so the store takes no more until it opens again.</summary>
   internal bool HasUnfinishedChange => Core.HasUnfinishedChange;
 
   /// <summary>Puts, heads, deletes and lists of blobs by name.</summary>

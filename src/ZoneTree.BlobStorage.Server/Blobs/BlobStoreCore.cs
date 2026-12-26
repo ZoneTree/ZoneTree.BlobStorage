@@ -7,8 +7,9 @@ namespace ZoneTree.BlobStorage.Server;
 /// <summary>
 /// Coordinates a container's records, locks, volumes, download leases and usage counts.
 /// For a multi-key change, the core writes a recovery intent, applies the records and
-/// then removes the intent. If a change fails after the intent is written, the container
-/// stops accepting writes. Startup replays pending intents before rebuilding counts.
+/// then removes the intent. If a change fails and may have been stored, the container
+/// stops accepting writes and reclaims nothing, since a restart can find what the records
+/// held before the change or after it. Startup replays pending intents before rebuilding counts.
 /// </summary>
 internal sealed class BlobStoreCore
 {
@@ -59,8 +60,9 @@ internal sealed class BlobStoreCore
   internal bool IsDeleted => deleted;
 
   /// <summary>
-  /// Whether a change failed after its intent was written: the records hold part of it until a store that opens
-  /// finishes it, so this one takes no more changes, which the intent's replay would write over.
+  /// Whether a change failed and may have been stored, in whole or in part. A store that opens finds what became of it,
+  /// and finishes it if its intent was written. This one takes no more changes, which the intent's replay would write
+  /// over, and reclaims nothing.
   /// </summary>
   internal bool HasUnfinishedChange => unfinished;
 
@@ -82,7 +84,7 @@ internal sealed class BlobStoreCore
   /// <summary>Checks that the container takes writes of a blob with a name.</summary>
   internal void ThrowUnlessWritable(string name)
   {
-    ThrowIfDeleted();
+    ThrowUnlessWritable();
     BlobNames.ValidateBlob(name);
   }
 
@@ -90,6 +92,13 @@ internal sealed class BlobStoreCore
   internal void ThrowUnlessWritable()
   {
     ThrowIfDeleted();
+    ThrowIfUnfinished();
+  }
+
+  void ThrowIfUnfinished()
+  {
+    if (unfinished)
+      throw new InvalidOperationException($"Restart the server to recover an unfinished change in container '{Name}'.");
   }
 
   /// <summary>Reads the record of the blob under a key; null if none is there.</summary>
@@ -208,7 +217,7 @@ internal sealed class BlobStoreCore
     catch
     {
       foreach (var admitted in puts.Concat(others))
-        Settle(admitted, committed: false);
+        Release(admitted);
       throw;
     }
     try
@@ -223,7 +232,7 @@ internal sealed class BlobStoreCore
     catch
     {
       foreach (var admitted in others)
-        Settle(admitted, committed: false);
+        Release(admitted);
       throw;
     }
   }
@@ -233,8 +242,7 @@ internal sealed class BlobStoreCore
 
   AdmittedChange Admit(BlobChanges changes)
   {
-    if (unfinished)
-      throw new InvalidOperationException($"Restart the server to recover an unfinished change in container '{Name}'.");
+    ThrowIfUnfinished();
     var items = changes.Items;
     var olds = items.Select(item => ReadOld(item.Key)).ToArray();
     var usage = UsageOf(items, olds);
@@ -262,14 +270,30 @@ internal sealed class BlobStoreCore
         Volumes.Unaccount(extents);
   }
 
-  /// <summary>Counts an admitted change once it is known whether it applied.</summary>
-  void Settle(AdmittedChange change, bool committed)
+  /// <summary>Counts an admitted change that applied.</summary>
+  void Complete(AdmittedChange change)
   {
-    Counts.Settle(change.Usage.Change, committed);
-    if (committed)
-      Count(change.Items, change.Olds, change.Usage);
+    Counts.Settle(change.Usage.Change, committed: true);
+    Count(change.Items, change.Olds, change.Usage);
+  }
+
+  /// <summary>Gives back what an admitted change took that certainly did not apply.</summary>
+  void Release(AdmittedChange change)
+  {
+    Counts.Settle(change.Usage.Change, committed: false);
+    Unaccount(change.Items, change.Items.Count);
+  }
+
+  /// <summary>
+  /// Settles a change whose write failed. One that may have been stored ends the changes of the store, and keeps the
+  /// room and the extents it took and those of the records it replaces, since a restart can find either.
+  /// </summary>
+  void Fail(AdmittedChange change, bool maybeStored)
+  {
+    if (maybeStored)
+      unfinished = true;
     else
-      Unaccount(change.Items, change.Items.Count);
+      Release(change);
   }
 
   void ApplyOne(AdmittedChange change)
@@ -281,10 +305,10 @@ internal sealed class BlobStoreCore
     }
     catch
     {
-      Settle(change, Holds(key, value));
+      Fail(change, MayHold(key, value));
       throw;
     }
-    Settle(change, committed: true);
+    Complete(change);
   }
 
   void PutMany(List<AdmittedChange> changes)
@@ -300,11 +324,11 @@ internal sealed class BlobStoreCore
     catch
     {
       for (var i = 0; i < keys.Length; ++i)
-        Settle(changes[i], Holds(keys[i], values[i]));
+        Fail(changes[i], MayHold(keys[i], values[i]));
       throw;
     }
     foreach (var change in changes)
-      Settle(change, committed: true);
+      Complete(change);
   }
 
   void ApplyWithIntent(AdmittedChange change)
@@ -325,22 +349,17 @@ internal sealed class BlobStoreCore
     }
     catch
     {
-      // The intent holds the change: the store that opens next finishes it, and this one takes no other, which that
-      // would write over. The records can hold an intent whose write failed as well.
-      intended = intended || intentValue != null && Holds(intent, intentValue);
-      if (intended)
-        unfinished = true;
-      Settle(change, intended);
+      Fail(change, intended || intentValue != null && MayHold(intent, intentValue));
       throw;
     }
-    Settle(change, committed: true);
+    Complete(change);
   }
 
   /// <summary>
-  /// Whether a key holds what a write that failed gave it. The tree takes a write before its journal does, so readers
-  /// can see one that failed, and its extents must stay counted.
+  /// Whether a write that failed may have been stored. The tree takes a write before its journal does, so one that a
+  /// read does not find was not stored. One that it finds may be in the tree alone, and gone after a restart.
   /// </summary>
-  bool Holds(byte[] key, byte[] value)
+  bool MayHold(byte[] key, byte[] value)
   {
     try
     {

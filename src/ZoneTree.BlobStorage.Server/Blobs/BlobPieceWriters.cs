@@ -163,6 +163,7 @@ internal sealed class BlobPartWriter : BlobPieceWriter
     Upload = Parse(upload);
     Target = target;
     PartNumber = number;
+    blobs.Store(container).Core.ThrowUnlessWritable();
   }
 
   static byte[] Validate(byte[] target)

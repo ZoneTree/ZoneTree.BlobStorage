@@ -38,6 +38,14 @@ internal readonly record struct WireUploadOutcome(BlobProperties Properties, str
   /// <summary>The outcome of a blob that was not stored, for an error that refuses it.</summary>
   internal static WireUploadOutcome Refused(Exception error) => new(null, WireErrors.CodeOf(error), error.Message);
 
+  /// <summary>The error of an outcome that has one, which refuses the blob.</summary>
+  /// <remarks>Throws an error that refuses nothing, after which the blob may have been stored.</remarks>
+  internal Exception ReadRefusal()
+  {
+    var error = WireErrors.From(ErrorCode, ErrorMessage);
+    return WireErrors.IsRefusal(error) ? error : throw error;
+  }
+
   internal static readonly WireFields<WireUploadOutcome[]> Fields = new(static (writer, outcomes) =>
   {
     writer.WriteVarUInt((ulong)outcomes.Length);

@@ -122,8 +122,8 @@ internal sealed class BlobBatchWriter(RemoteBlobContainer container, RemoteBlobW
         throw FormatReader.Malformed();
       var results = new BlobUploadResult[names.Length];
       for (var i = 0; i < names.Length; ++i)
-        results[i] = outcomes[i] is { ErrorCode: { } code } failed
-            ? new(names[i], null, WireErrors.From(code, failed.ErrorMessage))
+        results[i] = outcomes[i].ErrorCode != null
+            ? new(names[i], null, outcomes[i].ReadRefusal())
             : new(names[i], outcomes[i].Properties with { Container = container.Name, Name = names[i] }, null);
       return results;
     }

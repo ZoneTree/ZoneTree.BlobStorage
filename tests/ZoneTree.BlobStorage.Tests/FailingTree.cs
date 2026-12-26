@@ -22,14 +22,29 @@ internal sealed class FailingTree(IZoneTree<byte[], byte[]> tree, int prefix) : 
   /// <summary>Runs after the tree took a record.</summary>
   internal Action<byte[]> AfterUpsert { get; init; }
 
+  /// <summary>Runs before a read of a record.</summary>
+  internal Action BeforeRead { get; init; }
+
+  /// <summary>
+  /// Chooses the records, by their keys in the container, whose writes fail once the tree has them and before its
+  /// journal does: reads find them, and a restart does not.
+  /// </summary>
+  internal Func<byte[], bool> LosesUpsert { get; init; }
+
+  readonly Dictionary<string, byte[]> lost = [];
+
   /// <summary>How often a lock was tried without waiting for it.</summary>
   internal int LocksTried { get; private set; }
 
   /// <summary>Puts a failing tree under a store while a test's action runs, and returns it.</summary>
-  internal static async Task<FailingTree> RunAsync(BlobContainerStore store, Func<Task> action, Action<byte[]> before = null, Action<byte[]> after = null)
+  internal static async Task<FailingTree> RunAsync(BlobContainerStore store, Func<Task> action, Action<byte[]> before = null, Action<byte[]> after = null,
+      Action beforeRead = null, Func<byte[], bool> loses = null)
   {
     var tree = (IZoneTree<byte[], byte[]>)TreeOf.GetValue(store.Core.Records);
-    var failing = new FailingTree(tree, CompositeKey.Create(store.Id).Length) { BeforeUpsert = before, AfterUpsert = after };
+    var failing = new FailingTree(tree, CompositeKey.Create(store.Id).Length)
+    {
+      BeforeUpsert = before, AfterUpsert = after, BeforeRead = beforeRead, LosesUpsert = loses
+    };
     TreeOf.SetValue(store.Core.Records, failing);
     try
     {
@@ -45,6 +60,11 @@ internal sealed class FailingTree(IZoneTree<byte[], byte[]> tree, int prefix) : 
   public long Upsert(in byte[] key, in byte[] value)
   {
     BeforeUpsert?.Invoke(key[prefix..]);
+    if (LosesUpsert?.Invoke(key[prefix..]) == true)
+    {
+      lost[Convert.ToHexString(key)] = value;
+      throw new IOException("Injected");
+    }
     var index = tree.Upsert(key, value);
     AfterUpsert?.Invoke(key[prefix..]);
     return index;
@@ -63,7 +83,11 @@ internal sealed class FailingTree(IZoneTree<byte[], byte[]> tree, int prefix) : 
   public IZoneTreeLogger Logger => tree.Logger;
   public bool IsReadOnly { get => tree.IsReadOnly; set => tree.IsReadOnly = value; }
   public bool ContainsKey(in byte[] key) => tree.ContainsKey(key);
-  public bool TryGet(in byte[] key, out byte[] value) => tree.TryGet(key, out value);
+  public bool TryGet(in byte[] key, out byte[] value)
+  {
+    BeforeRead?.Invoke();
+    return lost.TryGetValue(Convert.ToHexString(key), out value) || tree.TryGet(key, out value);
+  }
   public void VisitSegments<TVisitor>(in byte[] key, ref TVisitor visitor) where TVisitor : struct, ISegmentRecordVisitor<byte[], byte[]>
       => tree.VisitSegments(key, ref visitor);
   public bool TryAdd(in byte[] key, in byte[] value, out long opIndex) => tree.TryAdd(key, value, out opIndex);

@@ -79,40 +79,132 @@ public sealed class BlobUploadManyTests
     Assert.That(await files.UploadManyAsync([new("a", Bytes(30, 3))]), Has.Count.EqualTo(1));
   }
 
-  [Test]
-  public async Task AWriteOfManyRecordsThatFailsPartwayCountsThoseItStored([Values] bool afterTheTreeTookIt)
+  /// <summary>A write of 20 records that fails at one of them, before the tree takes it or after.</summary>
+  [TestCase(1, false, 0)]
+  [TestCase(1, true, 1)]
+  [TestCase(11, false, 10)]
+  [TestCase(11, true, 11)]
+  public async Task AFailedWriteOfManyRecordsRecoversWhatItStored(int failsAt, bool afterTheTreeTookIt, int stored)
   {
     await using var host = await TestServer.StartAsync(root.FullName);
     var files = await host.Storage.CreateContainerAsync("files");
     await host.Storage.SetContainerQuotaAsync("files", new BlobContainerQuota { MaximumBlobs = 20 });
     var blobs = Enumerable.Range(0, 20).Select(i => new BlobUploadContent($"{i}", Bytes(i % 2 == 0 ? 10 : 10_000, i))).ToArray();
-    var store = host.Store("files");
+    var upload = await files.BeginUploadAsync("parts");
     var written = 0;
-    void FailTheEleventh(byte[] key)
+    void Fail(byte[] key)
     {
-      if (BlobKeys.KindOf(key) == BlobKeys.Blob && ++written == 11)
+      if (BlobKeys.KindOf(key) == BlobKeys.Blob && ++written == failsAt)
         throw new IOException("Injected");
     }
-    await FailingTree.RunAsync(store, async () => await Assert.ThrowsAsync<IOException>(() => files.UploadManyAsync(blobs)),
-        before: afterTheTreeTookIt ? null : FailTheEleventh, after: afterTheTreeTookIt ? FailTheEleventh : null);
+    await FailingTree.RunAsync(host.Store("files"), async () => await Assert.ThrowsAsync<IOException>(() => files.UploadManyAsync(blobs)),
+        before: afterTheTreeTookIt ? null : Fail, after: afterTheTreeTookIt ? Fail : null);
 
-    var stored = afterTheTreeTookIt ? 11 : 10;
-    var listed = new List<BlobItem>();
-    await foreach (var item in files.EnumerateAsync())
-      listed.Add(item);
-    Assert.That(listed, Has.Count.EqualTo(stored));
-    var statistics = await files.GetStatisticsAsync();
-    Assert.That((statistics.Blobs, statistics.Bytes), Is.EqualTo(((long)stored, listed.Sum(item => item.Size))));
-    var extents = listed.Select(item => store.Core.Find(BlobKeys.OfBlob(item.Name)).Extents ?? []).Sum(all => all.Sum(extent => (long)extent.StoredLength));
-    Assert.That(store.Core.Volumes.Snapshot().Sum(volume => volume.Live), Is.EqualTo(extents));
-
+    // The container goes on if nothing was stored, and else takes no change until a restart. Its blobs stay readable.
+    Assert.That(host.Store("files").HasUnfinishedChange, Is.EqualTo(stored != 0));
+    await VerifyAsync(counted: stored == 0);
+    if (stored != 0)
+    {
+      var bytes = host.Store("files").Core.Volumes.StoredBytes();
+      await Assert.ThrowsAsync<InvalidOperationException>(() => files.UploadManyAsync(blobs));
+      await Assert.ThrowsAsync<InvalidOperationException>(() => files.UploadAsync("20", Bytes(10_000, 1)));
+      await Assert.ThrowsAsync<InvalidOperationException>(() => upload.UploadPartAsync(1, Bytes(10_000, 1)));
+      await Assert.ThrowsAsync<InvalidOperationException>(() => upload.UploadPartAsync(1, Bytes(5_000_000, 1)));
+      Assert.That(host.Store("files").Core.Volumes.StoredBytes(), Is.EqualTo(bytes), "A write that is refused stores no bytes.");
+      await host.RestartAsync();
+      files = await host.Storage.GetContainerAsync("files");
+      await VerifyAsync(counted: true);
+    }
     // The room reserved for the others is free again.
     Assert.That(await files.UploadManyAsync(blobs), Has.Count.EqualTo(20));
+
+    async Task VerifyAsync(bool counted)
+    {
+      var core = host.Store("files").Core;
+      var listed = new List<BlobItem>();
+      await foreach (var item in files.EnumerateAsync())
+        listed.Add(item);
+      Assert.That(listed, Has.Count.EqualTo(stored));
+      foreach (var item in listed)
+        Assert.That(await ReadAsync(files, item.Name), Is.EqualTo(blobs[int.Parse(item.Name)].Content.ToArray()));
+      if (!counted)
+        return;
+      var statistics = await files.GetStatisticsAsync();
+      Assert.That((statistics.Blobs, statistics.Bytes), Is.EqualTo(((long)stored, listed.Sum(item => item.Size))));
+      var extents = listed.Select(item => core.Find(BlobKeys.OfBlob(item.Name)).Extents ?? []).Sum(all => all.Sum(extent => (long)extent.StoredLength));
+      Assert.That(core.Volumes.Snapshot().Sum(volume => volume.Live), Is.EqualTo(extents));
+    }
+  }
+
+  public enum Overwrite { Single, Batch, Parts, Version }
+
+  /// <summary>
+  /// A write that fails can leave the records as they were, whether its outcome cannot be read or a read finds what the
+  /// journal never got. The bytes of the blob it replaces must stay.
+  /// </summary>
+  [Test]
+  public async Task AnOverwriteOfUnknownOutcomeKeepsTheBytesOfTheBlobBefore([Values] Overwrite kind, [Values] bool readFails)
+  {
+    await using var host = await TestServer.StartAsync(root.FullName, new()
+    {
+      CompactionInterval = TimeSpan.FromHours(1), DownloadLease = TestServer.TestLease
+    });
+    var files = await host.Storage.CreateContainerAsync("files", new() { Versioning = kind == Overwrite.Version });
+    BlobUploadContent[] Blobs(int size, int seed)
+        => [.. Enumerable.Range(0, kind == Overwrite.Batch ? 5 : 1).Select(i => new BlobUploadContent($"{i}", Bytes(size, seed + i)))];
+    var before = Blobs(10_000, 1);
+    var after = Blobs(kind == Overwrite.Parts ? 5_000_000 : 10_000, 100);
+    await files.UploadManyAsync(before);
+    // A restart seals the volume, so maintenance can take it once nothing uses it.
     await host.RestartAsync();
     files = await host.Storage.GetContainerAsync("files");
-    Assert.That((await files.GetStatisticsAsync()).Blobs, Is.EqualTo(20));
-    foreach (var blob in blobs)
-      Assert.That(await ReadAsync(files, blob.Name), Is.EqualTo(blob.Content.ToArray()));
+    var store = host.Store("files");
+    var intent = kind is Overwrite.Parts or Overwrite.Version;
+    bool Fails(byte[] key) => intent ? BlobKeys.EveryIntent.Contains(key) : BlobKeys.KindOf(key) == BlobKeys.Blob;
+    var failed = false;
+    await FailingTree.RunAsync(store, async () => await Assert.ThrowsAsync<IOException>(() => files.UploadManyAsync(after)),
+        before: key =>
+        {
+          if (!readFails || !Fails(key))
+            return;
+          failed = true;
+          throw new IOException("Injected");
+        },
+        beforeRead: () =>
+        {
+          if (failed)
+            throw new IOException("Injected");
+        },
+        loses: key => !readFails && Fails(key));
+
+    Assert.That(store.HasUnfinishedChange, Is.True);
+    await Task.Delay(host.Lease * 1.5);
+    await host.RunRoundsAsync();
+    await host.RunRoundsAsync();
+    Assert.That(store.Core.Volumes.Snapshot().Select(volume => volume.Record.State), Has.None.EqualTo(BlobVolumeState.Retired));
+    await VerifyAsync();
+    await host.RestartAsync();
+    files = await host.Storage.GetContainerAsync("files");
+    await VerifyAsync();
+    await files.UploadManyAsync(after);
+
+    async Task VerifyAsync()
+    {
+      foreach (var blob in before)
+        Assert.That((await ReadAsync(files, blob.Name)).AsSpan().SequenceEqual(blob.Content.Span), Is.True);
+    }
+  }
+
+  [Test]
+  public void AnOutcomeWithAnErrorThatRefusesNothingFailsTheUpload()
+  {
+    static WireUploadOutcome With(string code) => new(null, code, "message");
+    foreach (var error in new Exception[] { new BlobQuotaExceededException(), new BlobConditionFailedException(), new BlobCorruptionException(), new ArgumentException() })
+      Assert.That(WireUploadOutcome.Refused(error).ReadRefusal(), Is.InstanceOf(error.GetType()));
+    Assert.Throws<IOException>(() => With(PureGate.Socket.Protocol.SocketProtocolError.HandlerFailed).ReadRefusal());
+    Assert.Throws<IOException>(() => With("unknown").ReadRefusal());
+    Assert.Throws<InvalidOperationException>(() => With("invalid").ReadRefusal());
+    Assert.Throws<BlobContainerNotFoundException>(() => With("container_missing").ReadRefusal());
   }
 
   [Test]
