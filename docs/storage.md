@@ -92,7 +92,7 @@ The following table shows which operations can make one another wait.
 | Container catalog | Catalog writers serialize changes through WAL sync. Backup holds the writer gate while capturing the snapshot and volume references. | Requests read an immutable catalog snapshot. Backup releases the gate before copying files. |
 | Accounts and connections | Account changes and session registration share a gate so registration rechecks the login after authentication. Each connection protects its own list of pending transfers. | Credential lookups read a snapshot. Blob requests read their session's current grants. |
 | Volume writer | Opening a new volume takes a container writer lock. Reserving an offset takes a short lock on the current volume. File handles and flush batches have their own synchronization. | Writers reserve disjoint ranges and release the reservation lock before writing or flushing data. |
-| Reader leases | Each container protects its lease expiry queue and reference counts. Maintenance claims an unused volume or multipart version before removing it. | Storage I/O runs outside the lease lock. Inline reads and inline copies skip leases entirely. |
+| Reader leases | Each container protects its lease expiry queue and reference counts. Maintenance claims an unused volume or multipart version before removing it. | Storage I/O runs outside the lease lock. Inline reads, inline copies and volume ranges of up to 256 KiB skip leases. |
 | Metadata administration | A short lock tracks active maintenance calls during shutdown. | Normal requests and background merges run independently of this lock. |
 | Background work | One blob maintenance round runs at a time. Deleted containers share a cleanup queue. Backups run one at a time and coordinate snapshot capture with removal of retired volumes. | Ordinary requests continue during scans, file copies and reclamation. |
 
@@ -107,7 +107,9 @@ sealed volume with zero live bytes. Retirement and new references compete
 for the same atomic counter. If a change spans several volumes and one has
 already retired, the server rolls back the references it just acquired.
 
-Downloads renew protection for the volumes and multipart versions they use.
+A range of up to 256 KiB arrives with the download's reply. The server holds
+its volumes only while it reads them. Larger downloads, and those of multipart
+and append blobs, renew protection for the volumes and versions they use.
 A renewal counts each resource once per lease. Maintenance expires abandoned
 leases even when there is nothing to reclaim. Server-side copies and backups
 keep their references until completion, cancellation or failure, regardless

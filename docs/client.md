@@ -77,6 +77,29 @@ needed. Starting another read on that stream while a read is pending throws
 `ReadAsync` in asynchronous code. Cancelling a pending read leaves its
 segment available for the next call.
 
+### Read many small blobs
+
+Each `DownloadAsync` call waits for its own reply, which limits the rate for
+small blobs. `DownloadManyAsync` puts many of them in each reply:
+
+```csharp
+await foreach (var (name, download) in files.DownloadManyAsync(names))
+{
+    if (download == null)
+        continue; // No blob has this name.
+    await using (download)
+        await download.Content.CopyToAsync(destination);
+}
+```
+
+Items arrive in the order of the names. Dispose each download after reading
+it. It stays readable after the loop moves on. The client reads a few batches
+ahead, so a blob may be read before the loop reaches it. Blobs over 256 KiB,
+multipart blobs and append blobs open one at a time as the loop reaches them.
+The server must also support batch downloads, so upgrade it before its clients.
+
+### Handle failed conditions
+
 A failed condition throws `BlobConditionFailedException`. Read the current
 properties with `GetPropertiesAsync` before deciding whether to merge or retry.
 An upload replaces the metadata too. A version tag identifies a write and

@@ -35,6 +35,8 @@ public sealed partial class ZoneTreeBlobClient
   readonly UploadStreams uploads;
   internal SocketPeer Peer { get; }
   internal BackgroundWork Work { get; } = new("blob client", new ConsoleLogger(), TimeSpan.FromSeconds(10));
+  /// <summary>The batches that batch downloads may read ahead of their callers, all together.</summary>
+  internal SemaphoreSlim BatchesAhead { get; } = new(16);
   int disposed;
 
   ZoneTreeBlobClient(SocketClient socket, SocketPeer peer, UploadStreams uploads)
@@ -99,6 +101,30 @@ public sealed partial class ZoneTreeBlobClient
     if (!reply.Succeeded)
       throw WireErrors.From(reply.ErrorCode, reply.ErrorMessage);
     return call.ReadReply(reply.Payload);
+  }
+
+  /// <summary>Opens a download. A small range comes with the reply, in a pooled buffer the layout then owns.</summary>
+  internal async Task<BlobLayout> OpenDownloadAsync<TTarget, TRequest>(WireCall<TRequest, BlobLayout> call, TTarget target,
+      TRequest fields, CancellationToken cancellationToken) where TTarget : IWireMessage
+  {
+    SharedBuffer reply;
+    try
+    {
+      reply = await Peer.RequestAsync<WireMessage<(TTarget, TRequest, WireCall<TRequest, BlobLayout>)>, SharedBuffer>(
+          call.Service, call.Name, call.Message(target, fields), cancellationToken).ConfigureAwait(false);
+    }
+    catch (SocketProtocolException error)
+    {
+      throw WireErrors.From(error.ErrorCode, error.Message);
+    }
+    try
+    {
+      var layout = call.ReadReply(reply.Memory);
+      if (layout.HoldsBytes)
+        layout.Buffer = reply.Share();
+      return layout;
+    }
+    finally { reply.Dispose(); }
   }
 
   /// <inheritdoc/>

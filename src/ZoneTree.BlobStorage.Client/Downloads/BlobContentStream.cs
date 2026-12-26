@@ -10,7 +10,7 @@ internal sealed class BlobContentStream : Stream
   readonly BlobDownloadChecks Checks;
   // The client's background work, which ends the download's reads and releases its lease as it is disposed.
   readonly BackgroundWork Owner;
-  // The reads and the lease of a download from the server; none for a blob held inline.
+  // The reads and the lease of the download.
   [SuppressMessage("Usage", "CA2213:Disposable fields should be disposed",
       Justification = "Disposed once the reads in flight ended, by the work Dispose leaves the client.")]
   readonly BlobReadAhead ReadAhead;
@@ -28,26 +28,35 @@ internal sealed class BlobContentStream : Stream
     Layout = layout;
     Checks = checks;
     Owner = container.Storage.Work;
-    if (!ReadsExtents(layout))
-      return;
     Lease = new BlobDownloadLease(container, lease, name, layout);
     var copies = new BlobCopyReader(container.Storage, container.Id, name, layout);
     var partLayout = Lease.PartAsync;
     ReadAhead = new BlobReadAhead(token => BlobSegments.OfAsync(layout, partLayout, token), copies.ReadAsync);
   }
 
-  static bool ReadsExtents(BlobLayout layout) => layout.Extents != null || layout.Parts != null;
-
-  /// <summary>The stream of a download's layout, read under its lease; a layout it cannot read has its lease released.</summary>
+  /// <summary>
+  /// The stream of a download's layout: of the bytes the layout holds, or of extents read under its lease. A layout it
+  /// cannot read has its lease released.
+  /// </summary>
   /// <exception cref="BlobCorruptionException">The checksums of the blob's parts do not make the blob's.</exception>
-  internal static BlobContentStream Open(RemoteBlobContainer container, string name, BlobLayout layout, Guid lease)
+  internal static Stream Open(RemoteBlobContainer container, string name, BlobLayout layout, Guid lease)
   {
+    if (layout.HoldsBytes)
+    {
+      if (layout.Bytes.Length != layout.Length)
+      {
+        layout.Buffer?.Dispose();
+        throw new BlobCorruptionException($"The download of blob '{name}' has {layout.Bytes.Length} of its {layout.Length} bytes.");
+      }
+      return new BlobBytesStream(name, layout.Bytes,
+          layout.Offset == 0 && layout.Length == layout.Properties.Size ? layout.Properties.Checksum : null, layout.Buffer);
+    }
     BlobDownloadChecks checks;
     try
     {
       checks = new BlobDownloadChecks(name, layout);
     }
-    catch (BlobCorruptionException) when (ReadsExtents(layout))
+    catch (BlobCorruptionException)
     {
       container.Storage.Work.Finish($"releases the lease of a download of blob '{name}'", () => BlobDownloadLease.ReleaseAsync(container, lease));
       throw;
@@ -74,7 +83,7 @@ internal sealed class BlobContentStream : Stream
     {
       if (buffer.IsEmpty || position >= Layout.Length)
         return 0;
-      if (ReadAhead != null && bytes == null)
+      if (bytes == null)
         StartSegment(ReadAhead.Next());
       return CopyBytes(buffer);
     }
@@ -91,7 +100,7 @@ internal sealed class BlobContentStream : Stream
     {
       if (buffer.IsEmpty || position >= Layout.Length)
         return 0;
-      if (ReadAhead != null && bytes == null)
+      if (bytes == null)
         StartSegment(await ReadAhead.NextAsync(cancellationToken).ConfigureAwait(false));
       return CopyBytes(buffer.Span);
     }
@@ -123,19 +132,16 @@ internal sealed class BlobContentStream : Stream
 
   int CopyBytes(Span<byte> buffer)
   {
-    var available = ReadAhead == null ? Layout.Bytes.Span[(int)position..] : bytes.Array.AsSpan(at, current.Count - at);
+    var available = bytes.Array.AsSpan(at, current.Count - at);
     var count = Math.Min(available.Length, buffer.Length);
     available[..count].CopyTo(buffer);
     Checks.Read(buffer[..count]);
-    if (ReadAhead != null)
+    at += count;
+    if (at == current.Count)
     {
-      at += count;
-      if (at == current.Count)
-      {
-        bytes.Dispose();
-        bytes = null;
-        Checks.Ended(current);
-      }
+      bytes.Dispose();
+      bytes = null;
+      Checks.Ended(current);
     }
     position += count;
     if (position == Layout.Length)
@@ -146,7 +152,7 @@ internal sealed class BlobContentStream : Stream
   protected override void Dispose(bool disposing)
   {
     var previous = disposing ? Interlocked.Or(ref state, Disposed) : Disposed;
-    if ((previous & Disposed) == 0 && ReadAhead != null)
+    if ((previous & Disposed) == 0)
     {
       if ((previous & Reading) == 0)
         bytes?.Dispose();

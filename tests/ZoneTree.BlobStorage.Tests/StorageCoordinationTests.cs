@@ -35,7 +35,7 @@ public sealed class StorageCoordinationTests
   {
     await using var host = await TestServer.StartAsync(root.FullName);
     var files = await host.Storage.CreateContainerAsync("files");
-    await files.UploadAsync("data", new byte[9000]);
+    await files.UploadAsync("data", new byte[WireBlobs.MaximumReplyBytes + 1]);
     var store = host.Store("files");
     var leases = store.Core.Leases;
     store.Downloads.Download(BlobKeys.OfBlob("data"), 0, -1, null, Guid.NewGuid());

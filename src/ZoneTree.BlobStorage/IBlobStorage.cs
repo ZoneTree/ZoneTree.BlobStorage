@@ -113,6 +113,20 @@ public interface IBlobContainer
   Task<BlobDownload> DownloadAsync(string name, BlobDownloadOptions options = null, CancellationToken cancellationToken = default);
 
   /// <summary>
+  /// Downloads many whole blobs, and returns them in the order of their names. Small blobs share replies, which is many
+  /// times faster than a download for each. A large blob, or one made of parts or appends, opens as the enumeration
+  /// reaches it. Blobs are read ahead of the caller, each as it was at some moment during the enumeration.
+  /// </summary>
+  /// <remarks>
+  /// Dispose each download once it is read. A download stays readable after the enumeration moves on or ends.
+  /// A name with no blob gives an item without a download.
+  /// </remarks>
+  /// <exception cref="ArgumentNullException">The names, or one of them, are null.</exception>
+  /// <exception cref="BlobContainerNotFoundException">The container was deleted.</exception>
+  /// <exception cref="BlobCorruptionException">A stream's reads throw it for stored bytes that fail their checksums.</exception>
+  IAsyncEnumerable<BlobDownloadItem> DownloadManyAsync(IEnumerable<string> names, CancellationToken cancellationToken = default);
+
+  /// <summary>
   /// Appends bytes to an append blob, and returns its properties. The first append creates
   /// the blob. Appends to one blob take turns, each read whole after the ones before it, and a download reads the blob
   /// as it was when the download opened. Each append changes the blob's version tag. A blob an upload stored takes no

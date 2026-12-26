@@ -129,10 +129,10 @@ internal sealed class BlobCounts(BlobStoreCore core)
     Interlocked.Add(ref bytesWritten, size);
   }
 
-  /// <summary>Counts a download of bytes.</summary>
-  internal void Downloaded(long size)
+  /// <summary>Counts downloads of bytes, one unless a batch counts its blobs together.</summary>
+  internal void Downloaded(long size, int count = 1)
   {
-    Interlocked.Increment(ref downloads);
+    Interlocked.Add(ref downloads, count);
     Interlocked.Add(ref bytesRead, size);
   }
 

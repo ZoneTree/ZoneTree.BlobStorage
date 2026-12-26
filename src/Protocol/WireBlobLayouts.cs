@@ -22,6 +22,12 @@ internal sealed record BlobLayout(
     BlobProperties Properties, Guid WriteId, byte[] ExtentKey, TimeSpan Lease, long Offset, long Length, ReadOnlyMemory<byte> Bytes,
     IReadOnlyList<BlobExtentLocation> Extents, IReadOnlyList<BlobPartSummary> Parts, IReadOnlyList<long> Volumes)
 {
+  /// <summary>The pooled buffer that holds <see cref="Bytes"/>, which whoever ends with the layout disposes; null for none.</summary>
+  internal SharedBuffer Buffer { get; set; }
+
+  /// <summary>Whether the layout carries the bytes of its range, so reading them takes no other request and no lease.</summary>
+  internal bool HoldsBytes => Extents == null && Parts == null;
+
   /// <summary>Whether the parts are an append blob's appends, whose checksums chain into the blob's.</summary>
   internal bool Appended { get; init; }
 

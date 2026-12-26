@@ -254,7 +254,7 @@ internal sealed class BlobHandler(BlobDatabase database, BlobUsers users, int ma
   {
     if (!Connections.TryGetValue(peer, out var session) || session.IsRevoked)
       return ValueTask.FromResult(SocketStreamResponse.Failed(SocketProtocolError.ConnectionClosed, "Connection closed."));
-    try { return ValueTask.FromResult(service.ReadExtent(session, request)); }
+    try { return ValueTask.FromResult(service.OpenStream(session, request)); }
     catch (Exception error) { return ValueTask.FromResult(SocketStreamResponse.Failed(WireErrors.CodeOf(error), error.Message)); }
   }
 

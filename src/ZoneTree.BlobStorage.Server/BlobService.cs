@@ -168,13 +168,22 @@ internal sealed class BlobService
           ? operation(session, request, token)
           : ValueTask.FromResult(SocketResponse.Failed(SocketProtocolError.UnsupportedOperation, "Unknown blob request."));
 
-  internal SocketStreamResponse ReadExtent(BlobSession session, SocketStreamRequest request)
+  internal SocketStreamResponse OpenStream(BlobSession session, SocketStreamRequest request)
   {
-    if (request.Service != WireBlobs.Service || request.Operation != WireBlobs.ReadExtent)
+    if (request.Service != WireBlobs.Service || request.Operation is not (WireBlobs.ReadExtent or WireBlobs.DownloadMany))
       throw new InvalidOperationException("Unknown stream.");
     var reader = new FormatReader(request.Payload);
     var container = database.Lookup(reader.ReadLong());
     session.Demand(container.Item, BlobPermissions.Read);
+    if (request.Operation == WireBlobs.DownloadMany)
+    {
+      var names = reader.ReadStrings();
+      reader.EnsureEnd();
+      if (names.Contains(null))
+        throw new ArgumentNullException(nameof(request), "A batch download names no blob.");
+      // The stream reads records as it goes, so it holds the store until it ends.
+      return SocketStreamResponse.Success(new BlobBatchStream(container.Store, container.Store.Acquire(), names));
+    }
     using var lease = container.Store.Acquire();
     var (key, writeId, index, extent, offset, count) = BlobExtentReadRequest.ReadFields(ref reader);
     reader.EnsureEnd();
@@ -207,7 +216,11 @@ internal sealed class BlobService
       reader.EnsureEnd();
       var context = new BlobRequest(session, name, store, (id, writer));
       if (!streamed)
-        return WireOutput.Reply(request, call.Reply, await handler(context, fields, token).ConfigureAwait(false));
+      {
+        var answer = await handler(context, fields, token).ConfigureAwait(false);
+        try { return WireOutput.Reply(request, call.Reply, answer); }
+        finally { (answer as BlobLayout)?.Buffer?.Dispose(); }
+      }
 
       if (length is <= 0 or > WireBlobs.MaximumPieceBytes || !call.Content(fields).IsEmpty ||
           request.Payload.Length > WireBlobs.MaxPayloadBytes - length)

@@ -11,7 +11,7 @@ internal interface IWireMessage
 
 /// <summary>
 /// Writes blob messages straight into the transport's pooled buffers. Messages are read
-/// from their payload with <see cref="FormatReader"/>, so the codec does not deserialize.
+/// from their payload with <see cref="FormatReader"/>, so the codec only hands over a reply's bytes.
 /// </summary>
 internal sealed class WireCodec : ISocketMessageCodec
 {
@@ -24,8 +24,15 @@ internal sealed class WireCodec : ISocketMessageCodec
     WireOutput.WriteRequest(message, output);
   }
 
+  // The transport reuses its reply buffer after this returns, so a pooled reply is copied into a buffer the caller owns.
   public T Deserialize<T>(ReadOnlySequence<byte> payload)
-      => throw new NotSupportedException("Blob messages are read from their payload.");
+  {
+    if (typeof(T) != typeof(SharedBuffer))
+      throw new NotSupportedException("Blob messages are read from their payload.");
+    var reply = new SharedBuffer((int)payload.Length);
+    payload.CopyTo(reply.Memory.Span);
+    return (T)(object)reply;
+  }
 }
 
 internal readonly struct WireMessage<TState>(TState state, Action<FormatWriter, TState> write) : IWireMessage

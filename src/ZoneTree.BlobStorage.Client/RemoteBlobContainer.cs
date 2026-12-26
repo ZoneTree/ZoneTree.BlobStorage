@@ -132,7 +132,8 @@ internal sealed class RemoteBlobContainer : IBlobContainer
     var id = StageIdOf(reference);
     var (offset, length) = RangeOf(options);
     var lease = Guid.NewGuid();
-    var layout = await CallAsync(WireBlobCalls.DownloadStage, (id, offset, length, options?.Conditions, lease), cancellationToken).ConfigureAwait(false);
+    var layout = await Storage.OpenDownloadAsync(WireBlobCalls.DownloadStage, Target, (id, offset, length, options?.Conditions, lease), cancellationToken)
+        .ConfigureAwait(false);
     return Download(reference.ToString(), layout, lease);
   }
 
@@ -183,9 +184,15 @@ internal sealed class RemoteBlobContainer : IBlobContainer
     ArgumentNullException.ThrowIfNull(name);
     var (offset, length) = RangeOf(options);
     var lease = Guid.NewGuid();
-    var layout = await CallAsync(WireBlobCalls.Download, (name, options?.VersionTag, offset, length, options?.Conditions, lease), cancellationToken)
-        .ConfigureAwait(false);
+    var layout = await Storage.OpenDownloadAsync(WireBlobCalls.Download, Target,
+        (name, options?.VersionTag, offset, length, options?.Conditions, lease), cancellationToken).ConfigureAwait(false);
     return Download(name, layout, lease);
+  }
+
+  public IAsyncEnumerable<BlobDownloadItem> DownloadManyAsync(IEnumerable<string> names, CancellationToken cancellationToken = default)
+  {
+    ArgumentNullException.ThrowIfNull(names);
+    return new BlobBatchReader(this).ReadAsync(names, cancellationToken);
   }
 
   public async Task<BlobProperties> GetPropertiesAsync(string name, CancellationToken cancellationToken = default)

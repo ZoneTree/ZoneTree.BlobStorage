@@ -121,13 +121,16 @@ internal sealed record BlobRecord
       BlobKeys.Version => BlobKeys.ParseVersion(key).Name,
       _ => null
     };
-    return new BlobProperties(container, name, Size, VersionTag, ContentType, ChecksumText,
-        new DateTimeOffset(CreatedTicks, TimeSpan.Zero), new DateTimeOffset(ModifiedTicks, TimeSpan.Zero), Metadata)
-    {
-      Reference = kind == BlobKeys.Stage ? new BlobReference(container, BlobKeys.UploadId(BlobKeys.ParseStage(key))) : null,
-      IsAppendBlob = IsAppendBlob
-    };
+    return Properties(container, name, kind == BlobKeys.Stage ? new BlobReference(container, BlobKeys.UploadId(BlobKeys.ParseStage(key))) : null);
   }
+
+  internal BlobProperties Properties(string container, string name, BlobReference reference)
+      => new(container, name, Size, VersionTag, ContentType, ChecksumText,
+          new DateTimeOffset(CreatedTicks, TimeSpan.Zero), new DateTimeOffset(ModifiedTicks, TimeSpan.Zero), Metadata)
+      {
+        Reference = reference,
+        IsAppendBlob = IsAppendBlob
+      };
 
   /// <summary>This version with one of its extents in another place.</summary>
   internal BlobRecord WithExtent(int index, BlobExtentLocation location)

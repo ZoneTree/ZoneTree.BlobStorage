@@ -49,6 +49,7 @@ internal static class WireBlobs
   internal const string CommitPart = "blob.part.commit";
   internal const string AbortPieces = "blob.piece.abort";
   internal const string Download = "blob.download";
+  internal const string DownloadMany = "blob.download.many";
   internal const string DownloadPart = "blob.download.part";
   internal const string LeaseDownload = "blob.download.lease";
   internal const string ReleaseDownload = "blob.download.release";
@@ -74,6 +75,24 @@ internal static class WireBlobs
 
   /// <summary>The most bytes one request of an upload carries.</summary>
   internal const int MaximumPieceBytes = 4 * 1024 * 1024;
+
+  /// <summary>
+  /// The most bytes of a blob a download's first reply carries. Smaller ranges take one exchange with the server.
+  /// Larger ones take a lease and stream their extents.
+  /// </summary>
+  internal const int MaximumReplyBytes = 256 * 1024;
+
+  /// <summary>The bytes after which one reply of a batch download ends. Its last blob can pass them.</summary>
+  internal const int BatchBytes = 4 * 1024 * 1024;
+
+  /// <summary>What a batch download's reply says of a blob: its properties and bytes follow.</summary>
+  internal const byte BatchedBytes = 0;
+
+  /// <summary>No blob has the name.</summary>
+  internal const byte BatchedMissing = 1;
+
+  /// <summary>The blob takes a download of its own: it is large, made of parts, or failed to read.</summary>
+  internal const byte BatchedSeparately = 2;
 
   /// <summary>The most uploads a page of their listing holds.</summary>
   internal const int UploadPageSize = 1000;
@@ -179,10 +198,13 @@ internal static class WireBlobs
     writer.WriteBool(properties.IsAppendBlob);
   }
 
-  internal static BlobProperties ReadProperties(ref FormatReader reader)
+  internal static BlobProperties ReadProperties(ref FormatReader reader) => ReadProperties(ref reader, null, null);
+
+  /// <summary>Reads properties, with the names their reader knows for those they were written without.</summary>
+  internal static BlobProperties ReadProperties(ref FormatReader reader, string container, string name)
   {
-    var container = reader.ReadString();
-    var name = reader.ReadString();
+    container = reader.ReadString() ?? container;
+    name = reader.ReadString() ?? name;
     var reference = reader.ReadString();
     return new BlobProperties(container, name, reader.ReadLong(), reader.ReadString(), reader.ReadString(),
         reader.ReadString(), new DateTimeOffset(reader.ReadLong(), TimeSpan.Zero), new DateTimeOffset(reader.ReadLong(), TimeSpan.Zero),

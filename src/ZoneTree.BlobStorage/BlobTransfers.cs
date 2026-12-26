@@ -70,6 +70,11 @@ public sealed class BlobDownloadOptions
   public BlobConditions Conditions { get; init; }
 }
 
+/// <summary>A blob of a batch download.</summary>
+/// <param name="Name">The name asked for.</param>
+/// <param name="Download">The blob's download, which the caller disposes; null if no blob has the name.</param>
+public readonly record struct BlobDownloadItem(string Name, BlobDownload Download);
+
 /// <summary>
 /// A download of a blob: the properties of the version it reads, the range of bytes it reads, and the
 /// stream of those bytes. Disposing it closes the stream.

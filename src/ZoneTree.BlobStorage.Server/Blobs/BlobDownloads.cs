@@ -1,3 +1,4 @@
+using PureGate.Socket.Protocol;
 using ZoneTree.BlobStorage.Protocol;
 
 namespace ZoneTree.BlobStorage.Server;
@@ -13,8 +14,9 @@ internal sealed class BlobDownloads(BlobStoreCore core, BlobVersions versions) :
   }
 
   /// <summary>
-  /// Opens a download of a range of the blob under a key: the layout of the version it reads now, with the volumes
-  /// of its extents and the parts of the version leased under the lease the client names.
+  /// Opens a download of a range of the blob under a key: the layout of the version it reads now. A small range comes
+  /// with its bytes. For a larger one, the volumes of the extents and the parts of the version are leased under the
+  /// lease the client names.
   /// </summary>
   /// <exception cref="BlobNotFoundException">No blob is under the key.</exception>
   /// <exception cref="ArgumentOutOfRangeException">The range starts past the blob's end.</exception>
@@ -26,16 +28,99 @@ internal sealed class BlobDownloads(BlobStoreCore core, BlobVersions versions) :
     if (offset < 0 || offset > record.Size)
       throw new ArgumentOutOfRangeException(nameof(offset), offset, $"The range starts past the end of the {BlobKeys.Describe(key)}, at byte {record.Size}.");
     var count = length < 0 ? record.Size - offset : Math.Min(length, record.Size - offset);
-    var volumes = record.Extents?.Select(extent => extent.Volume).ToArray() ?? [];
-    if (!record.IsInline)
+    var buffer = record.Extents != null && count <= WireBlobs.MaximumReplyBytes ? ReadExtents(record, key, offset, (int)count) : null;
+    var extents = buffer == null ? record.Extents : null;
+    var volumes = extents?.Select(extent => extent.Volume).ToArray() ?? [];
+    if (extents != null || record.HasPartRecords)
       TakeLease(lease, record.HasPartRecords ? [record.WriteId] : [], volumes);
     Counts.Downloaded(count);
-    var bytes = record.IsInline ? record.Bytes.Slice((int)offset, (int)count) : default;
+    var bytes = record.IsInline ? record.Bytes.Slice((int)offset, (int)count) : buffer?.Memory ?? default;
     return new BlobLayout(record.Properties(Name, key), record.WriteId, record.ExtentKeyUnder(key), Options.DownloadLease, offset, count, bytes,
-        record.Extents, record.IsAppendBlob ? AppendsOf(record) : record.Parts, volumes)
+        extents, record.IsAppendBlob ? AppendsOf(record) : record.Parts, volumes)
     {
-      Appended = record.IsAppendBlob
+      Appended = record.IsAppendBlob,
+      Buffer = buffer
     };
+  }
+
+  SharedBuffer ReadExtents(BlobRecord record, byte[] key, long offset, int count)
+  {
+    var buffer = new SharedBuffer(count);
+    if (TryReadExtents(record, key, offset, buffer.Memory.Span))
+      return buffer;
+    buffer.Dispose();
+    return null;
+  }
+
+  /// <summary>
+  /// Reads a range of a blob from its extents. The volumes are held only for the read, so it needs no lease. Returns
+  /// false if an extent cannot be read: the caller then leaves the blob to a leased download, whose reads report why.
+  /// </summary>
+  bool TryReadExtents(BlobRecord record, byte[] key, long offset, Span<byte> destination)
+  {
+    var extentKey = record.ExtentKeyUnder(key);
+    try
+    {
+      for (var index = 0; !destination.IsEmpty; ++index)
+      {
+        var extent = record.Extents[index];
+        if (offset >= extent.PayloadLength)
+        {
+          offset -= extent.PayloadLength;
+          continue;
+        }
+        var count = (int)Math.Min(extent.PayloadLength - offset, destination.Length);
+        BlobExtentStream.ReadRange(Core.Blobs.Volumes, Core.Id, extentKey, record.WriteId, index, extent, offset, destination[..count]);
+        destination = destination[count..];
+        offset = 0;
+      }
+      return true;
+    }
+    catch (Exception error) when (error is SocketProtocolException or BlobCorruptionException or IOException or ArgumentException)
+    {
+      return false;
+    }
+  }
+
+  /// <summary>
+  /// Writes a blob's entry in a batch download's reply: a byte that says what follows, then the blob's properties
+  /// without the names the client has, and its bytes. Returns the blob's size, or null for an entry without bytes.
+  /// </summary>
+  internal long? WriteEntry(WireOutput output, string name)
+  {
+    var writer = new FormatWriter(output);
+    var start = output.Written.Length;
+    var key = BlobKeys.OfBlob(name);
+    try
+    {
+      if (Core.Find(key) is not { } record)
+      {
+        writer.WriteByte(WireBlobs.BatchedMissing);
+        return null;
+      }
+      if (!record.HasPartRecords && record.Size <= WireBlobs.MaximumReplyBytes)
+      {
+        var size = (int)record.Size;
+        writer.WriteByte(WireBlobs.BatchedBytes);
+        WireBlobs.WriteProperties(writer, record.Properties(null, null, null));
+        writer.WriteVarUInt((ulong)size);
+        var bytes = output.GetSpan(size)[..size];
+        if (record.IsInline)
+          record.Bytes.Span.CopyTo(bytes);
+        if (record.IsInline || TryReadExtents(record, key, 0, bytes))
+        {
+          output.Advance(size);
+          return size;
+        }
+      }
+    }
+    catch (BlobCorruptionException)
+    {
+      // The blob's own download reports it.
+    }
+    output.Truncate(start);
+    writer.WriteByte(WireBlobs.BatchedSeparately);
+    return null;
   }
 
   /// <summary>The appends an append blob's record counts, as parts, in order.</summary>

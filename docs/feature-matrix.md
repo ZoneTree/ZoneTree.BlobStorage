@@ -80,6 +80,7 @@ Each column shows the **direct entry point**. A dash means that interface has no
 | Content type and custom metadata | `BlobUploadOptions.ContentType`, `Metadata` | Supply with a write. Copy can preserve or replace them. |
 | Inspect without downloading | `GetPropertiesAsync` | Read. Returns size, version tag, checksum, timestamps, content type, metadata and append status. |
 | Stream or read a byte range | `DownloadAsync`, `Offset`, `Length` | Read. The returned `BlobDownload` exposes the selected range, properties and a forward-only stream. An open download keeps its version across overwrites. |
+| [Read many blobs](client.md#read-many-small-blobs) | `DownloadManyAsync` | Read. Small blobs share replies. Items follow the order of the names, and a missing blob gives an item without a download. |
 | Conditional reads and writes | `BlobConditions.IfMatch`, `IfNoneMatch` | Use a version tag or `*` for existence checks. Helpers include `CreateOnly` and `IfVersion`. A failed condition raises `BlobConditionFailedException`. |
 | Server-side copy | `CopyAsync`, `SourceContainer`, `SourceVersionTag` | Read on source and Write on destination. Copy within or across containers on this server. Source and destination conditions are independent. |
 | Rename | `RenameAsync` | Write. Changes the name within a container, keeps the version tag and avoids moving the bytes. Supports conditions on both names. |
@@ -177,7 +178,7 @@ Both `ZoneTreeBlobClient` and `ZoneTreeBlobServer` implement [`IBlobUserManageme
 | Inline storage | Small payloads can live with their metadata. | `InlineSize` defaults to 4 KiB. Zero disables inlining. Maximum 64 KiB. |
 | Volume storage | Larger payloads occupy checksummed extents in per-container files. | `VolumeSize` targets 1 GiB per file by default. Minimum 8 MiB. |
 | Integrity checks | Verify extents and check whole blobs or complete parts as they are read. | Corruption can raise `BlobCorruptionException`. |
-| Reader protection | Downloads renew leases on volumes and version parts. Inline reads skip leases. Copies and backups hold references until they finish. | `DownloadLease` defaults to one minute. |
+| Reader protection | Downloads renew leases on volumes and version parts. Inline reads and ranges of up to 256 KiB arrive with the reply and skip leases, except for multipart and append blobs. Copies and backups hold references until they finish. | `DownloadLease` defaults to one minute. |
 | Space reclamation | Compact eligible sealed volumes, retire old volumes and clean orphaned parts. | `CompactionThreshold` defaults to 50% unused, `CompactionInterval` to one minute. |
 | Stage expiration | Background scans release expired stages. | `StageLifetime` defaults to one day, `StageSweepInterval` to one hour. |
 | Interrupted writes | Discard abandoned temporary transfers. Explicit multipart uploads remain resumable. | Disconnect and startup cleanup. |

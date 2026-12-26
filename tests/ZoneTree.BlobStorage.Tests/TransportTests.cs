@@ -21,7 +21,7 @@ public sealed class TransportTests
     await using var host = await TestServer.StartAsync(root.FullName, maxHandlers: 1);
     var files = await host.Storage.CreateContainerAsync("files");
     var core = host.Store("files").Core;
-    await files.UploadAsync("source", new byte[9000]);
+    await files.UploadAsync("source", new byte[WireBlobs.MaximumReplyBytes + 1]);
     await using var download = await files.DownloadAsync("source");
     Task copy, head;
     using (await core.Records.LockAsync(BlobKeys.OfBlob("copy")))

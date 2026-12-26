@@ -18,7 +18,8 @@ internal sealed class WireOutput : IBufferWriter<byte>, IMemoryOwner<byte>
 
   WireOutput() { }
 
-  static WireOutput Take()
+  /// <summary>An output that keeps what is written in a pooled buffer until it is disposed.</summary>
+  internal static WireOutput Take()
   {
     var output = cached ?? new WireOutput();
     cached = null;
@@ -49,7 +50,12 @@ internal sealed class WireOutput : IBufferWriter<byte>, IMemoryOwner<byte>
     }
   }
 
-  Memory<byte> IMemoryOwner<byte>.Memory => buffer.AsMemory(0, written);
+  internal Memory<byte> Written => buffer.AsMemory(0, written);
+
+  Memory<byte> IMemoryOwner<byte>.Memory => Written;
+
+  /// <summary>Drops what was written past a length.</summary>
+  internal void Truncate(int length) => written = length;
 
   public Memory<byte> GetMemory(int sizeHint = 0)
   {

@@ -51,6 +51,47 @@ internal sealed class BlobExtentStream : Stream
     return new BlobExtentStream(volumes, volume, key, writeId, index, location, offset, count);
   }
 
+  /// <summary>Reads a range of an extent and checks the blocks it is in.</summary>
+  /// <exception cref="SocketProtocolException">The extent cannot be read, or fails its checksums.</exception>
+  internal static void ReadRange(LocalVolumes volumes, long container, byte[] key, Guid writeId, int index, BlobExtentLocation location,
+      long offset, Span<byte> destination)
+  {
+    using var extent = Open(volumes, container, key, writeId, index, location, offset, destination.Length);
+    if (offset % BlobExtentFormat.BlockSize == 0 &&
+        (destination.Length % BlobExtentFormat.BlockSize == 0 || extent.End == location.PayloadLength))
+      extent.ReadBlocksInto(destination);
+    else
+      extent.ReadExactly(destination);
+  }
+
+  // Whole blocks are checked where they land, without a buffer in between.
+  void ReadBlocksInto(Span<byte> destination)
+  {
+    if (destination.IsEmpty)
+      return;
+    try
+    {
+      ReadHeader();
+      var first = (int)(position / BlobExtentFormat.BlockSize);
+      var last = (int)((End - 1) / BlobExtentFormat.BlockSize);
+      CheckBlocks(new(first, last, position, destination.Length), Volume.Read(Location.PayloadOffset + position, destination), destination);
+      position = End;
+      Volumes.CountRead(destination.Length);
+    }
+    catch (Exception error) when (error is not SocketProtocolException)
+    {
+      throw new SocketProtocolException(WireErrors.CodeOf(error), error.Message);
+    }
+  }
+
+  void ReadHeader()
+  {
+    if (header != null)
+      return;
+    var bytes = new byte[Location.HeaderLength];
+    CheckHeader(bytes, Volume.Read(Location.Offset, bytes));
+  }
+
   public override bool CanRead => true;
   public override bool CanSeek => false;
   public override bool CanWrite => false;
@@ -71,13 +112,10 @@ internal sealed class BlobExtentStream : Stream
     {
       if (NeedsBuffer)
       {
-        if (header == null)
-        {
-          var bytes = new byte[Location.HeaderLength];
-          CheckHeader(bytes, Volume.Read(Location.Offset, bytes));
-        }
+        ReadHeader();
         var range = PrepareBuffer();
-        CheckBlocks(range, Volume.Read(Location.PayloadOffset + range.Start, buffer.AsSpan(0, range.Length)));
+        CheckBlocks(range, Volume.Read(Location.PayloadOffset + range.Start, buffer.AsSpan(0, range.Length)), buffer);
+        Buffered(range);
       }
       return CopyBytes(destination);
     }
@@ -106,7 +144,8 @@ internal sealed class BlobExtentStream : Stream
         var range = PrepareBuffer();
         var read = await Volume.ReadAsync(Location.PayloadOffset + range.Start, buffer.AsMemory(0, range.Length), cancellationToken)
             .ConfigureAwait(false);
-        CheckBlocks(range, read);
+        CheckBlocks(range, read, buffer);
+        Buffered(range);
       }
       return CopyBytes(destination.Span);
     }
@@ -142,7 +181,7 @@ internal sealed class BlobExtentStream : Stream
     return new(firstBlock, lastBlock, start, length);
   }
 
-  void CheckBlocks(BlockRange range, int read)
+  void CheckBlocks(BlockRange range, int read, ReadOnlySpan<byte> bytes)
   {
     var (firstBlock, lastBlock, start, length) = range;
     if (read != length)
@@ -151,11 +190,15 @@ internal sealed class BlobExtentStream : Stream
     {
       var at = (int)((long)block * BlobExtentFormat.BlockSize - start);
       var size = (int)Math.Min(BlobExtentFormat.BlockSize, Location.PayloadLength - (long)block * BlobExtentFormat.BlockSize);
-      if (!BlobExtentFormat.BlockMatches(header, readHeader, block, buffer.AsSpan(at, size)))
+      if (!BlobExtentFormat.BlockMatches(header, readHeader, block, bytes.Slice(at, size)))
         throw Corrupt($"block {block} of the extent fails its checksum");
     }
-    bufferStart = start;
-    bufferLength = length;
+  }
+
+  void Buffered(BlockRange range)
+  {
+    bufferStart = range.Start;
+    bufferLength = range.Length;
   }
 
   void CheckHeader(byte[] bytes, int read)
