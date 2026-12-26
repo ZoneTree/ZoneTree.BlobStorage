@@ -9,7 +9,7 @@ namespace ZoneTree.BlobStorage.Server.Daemon;
 internal static partial class Cli
 {
   static bool Online(string command, string action) =>
-      command is "backup" or "sync-wal" or "checkpoint" or "compact" or "maintenance" || command == "user" && action != null;
+      command is "drain" or "backup" or "sync-wal" or "checkpoint" or "compact" or "maintenance" || command == "user" && action != null;
 
   static IEnumerable<(string Flag, bool IsSwitch, bool IsList)> LocalOptions(string command, string action)
   {
@@ -21,6 +21,16 @@ internal static partial class Cli
       yield return ("admin-password-file", false, false);
     if (command is "init" or "restore" || Online(command, action))
       yield return ("admin", false, false);
+    if (Online(command, action))
+    {
+      yield return ("tcp", true, false);
+      yield return ("tls-client-certificate", false, false);
+      yield return ("tls-client-key", false, false);
+      yield return ("tls-root-certificate", false, false);
+      yield return ("certificate-login", true, false);
+    }
+    if (command == "drain")
+      yield return ("timeout", false, false);
     if (command is "run" or "init" or "restore")
     {
       yield return ("listen", false, true);
@@ -29,6 +39,10 @@ internal static partial class Cli
       foreach (var option in EngineSettings(new()))
         yield return ("storage-" + option.Flag, false, false);
       yield return ("tls-pfx", false, false);
+      yield return ("tls-client-certificates", false, false);
+      yield return ("tls-client-ca", false, false);
+      yield return ("unix-peer-logins", true, false);
+      yield return ("drain-timeout", false, false);
       foreach (var flag in new[] { "port", "unix", "tls-certificate", "tls-key", "max-connections", "max-concurrent-handlers", "max-uploads-per-connection" })
         yield return (flag, false, false);
     }
@@ -39,6 +53,8 @@ internal static partial class Cli
         yield return ("create-containers", true, false);
       if (action is "create" or "permissions")
         yield return ("administrator", true, false);
+      if (action == "create")
+        yield return ("certificate-only", true, false);
       if (action is "create" or "password")
         yield return ("password-file", false, false);
     }
@@ -114,17 +130,42 @@ internal static partial class Cli
         }
         var config = Configure(root, root.ReadConfig(file), flags, env);
         var endpoints = config.EndPoints(root.Root);
-        var socket = endpoints.OfType<UnixDomainSocketEndPoint>().FirstOrDefault();
+        var cert = Get("tls-client-certificate") ?? env("ZTBLOBD_TLS_CLIENT_CERTIFICATE");
+        var key = Get("tls-client-key") ?? env("ZTBLOBD_TLS_CLIENT_KEY");
+        var ca = Get("tls-root-certificate") ?? env("ZTBLOBD_TLS_ROOT_CERTIFICATE");
+        var certificateLogin = bool.Parse(Get("certificate-login") ?? "false");
+        if (cert == null && (key != null || certificateLogin))
+          throw new ArgumentException("Supply --tls-client-certificate.");
+        if (certificateLogin && Get("admin-password-file") != null)
+          throw new ArgumentException("Certificate-only login does not use a password.");
+        using var clientCertificate = cert == null ? null : X509Certificate2.CreateFromPemFile(cert, key ?? cert);
+        using var serverRoot = ca == null ? null : X509Certificate2.CreateFromPem(File.ReadAllText(ca));
+        var socket = cert != null || ca != null || bool.Parse(Get("tcp") ?? "false") ? null :
+            endpoints.OfType<UnixDomainSocketEndPoint>().FirstOrDefault();
         var tcp = endpoints.OfType<IPEndPoint>().FirstOrDefault();
+        if (tcp == null && socket == null)
+          throw new ArgumentException("The configuration has no TCP listener.");
+        var peerLogin = socket != null && config.UnixPeerLogins;
+        if (peerLogin && Get("admin") == null)
+          admin = Environment.UserName;
         await using var client = await ZoneTreeBlobClient.ConnectAsync(new()
         {
           Host = tcp?.Address.ToString() switch { "0.0.0.0" => "127.0.0.1", "::" => "::1", var host => host },
           Port = tcp?.Port ?? 0,
           UnixSocket = socket?.ToString(),
           UseTls = (config.Certificate != null || config.TlsPfx != null) && socket == null,
+          TlsClientCertificate = clientCertificate,
+          TlsRootCertificate = serverRoot,
           UserName = admin,
-          Password = Password(admin)
+          Password = peerLogin || certificateLogin ? null : Password(admin)
         }, token);
+        if (command == "drain")
+        {
+          TimeSpan? timeout = Get("timeout") is { } seconds ? TimeSpan.FromSeconds(int.Parse(seconds)) : null;
+          var interrupted = await client.DrainAsync(timeout, token);
+          ui.Done($"Drained server. Interrupted {interrupted} busy connection(s).");
+          return 0;
+        }
         if (command == "sync-wal")
         {
           await client.SyncWalAsync(token);
@@ -155,6 +196,7 @@ internal static partial class Cli
         var config = Configure(root, null, flags, env);
         config.EndPoints(root.Root);
         using var check = Certificate(root, config, env);
+        using var roots = new ClientAuthorities(root, config);
         var administrator = ZoneTreeBlobUser.Create(admin, Password(admin), isAdmin: true);
         if (command == "restore")
           await ZoneTreeBlobServer.RestoreAsync(Required("from"), root.Data, config.Storage, token);
@@ -221,10 +263,15 @@ internal static partial class Cli
     config = config with
     {
       Storage = StorageSettings(config.Storage, Setting),
+      TlsClientCertificates = Setting("tls-client-certificates") ?? config.TlsClientCertificates,
+      TlsClientCa = Setting("tls-client-ca") ?? config.TlsClientCa,
+      UnixPeerLogins = Setting("unix-peer-logins") is { } peer ? bool.Parse(peer) : config.UnixPeerLogins,
+      DrainTimeoutSeconds = Integer("drain-timeout", config.DrainTimeoutSeconds),
       MaxConnections = Integer("max-connections", config.MaxConnections),
       MaxConcurrentHandlers = Integer("max-concurrent-handlers", config.MaxConcurrentHandlers),
       MaxUploadsPerConnection = Integer("max-uploads-per-connection", config.MaxUploadsPerConnection)
     };
+    config.ValidateTransport();
     ArgumentOutOfRangeException.ThrowIfNegativeOrZero(config.MaxConnections);
     ZoneTreeBlobServer.ValidateHandlerCount(config.MaxConcurrentHandlers);
     ArgumentOutOfRangeException.ThrowIfNegativeOrZero(config.MaxUploadsPerConnection);
@@ -239,9 +286,30 @@ internal static partial class Cli
         X509Certificate2.CreateFromPemFile(Path.GetFullPath(tls.Certificate, root.Root), Path.GetFullPath(tls.Key, root.Root)) : null;
   }
 
+  sealed class ClientAuthorities : IDisposable
+  {
+    internal X509Certificate2Collection Roots { get; } = new();
+
+    internal ClientAuthorities(DataRoot root, DaemonConfig config)
+    {
+      if (config.TlsClientCa == null)
+        return;
+      Roots.ImportFromPemFile(Path.GetFullPath(config.TlsClientCa, root.Root));
+      if (Roots.Count == 0)
+        throw new ArgumentException("The client CA file contains no certificates.");
+    }
+
+    public void Dispose()
+    {
+      foreach (var root in Roots)
+        root.Dispose();
+    }
+  }
+
   static async Task ServeAsync(DataRoot root, DaemonConfig config, Func<string, string> env, CliTerminal ui, CancellationToken token)
   {
     using var certificate = Certificate(root, config, env);
+    using var roots = new ClientAuthorities(root, config);
     if (ui.Interactive)
       Log.Terminal = ui;
     var sockets = Systemd.ListenSockets(env);
@@ -256,6 +324,10 @@ internal static partial class Cli
         EndPoints = endpoints,
         ListenSockets = sockets,
         TlsCertificate = certificate,
+        TlsClientCertificateMode = config.ClientMode,
+        TlsClientCertificateRoots = roots.Roots,
+        UnixPeerLogins = config.UnixPeerLogins,
+        DrainTimeout = TimeSpan.FromSeconds(config.DrainTimeoutSeconds),
         MaxConnections = config.MaxConnections,
         MaxConcurrentHandlers = config.MaxConcurrentHandlers,
         MaxUploadsPerConnection = config.MaxUploadsPerConnection,
@@ -273,11 +345,13 @@ internal static partial class Cli
         Console.WriteLine($"ztblobd listening on {string.Join(", ", server.LocalEndPoints)}");
       var addresses = string.Join(", ", server.LocalEndPoints.Select(DaemonConfig.Describe));
       Systemd.Notify($"READY=1\nSTATUS=Serving {addresses.Replace('\n', ' ').Replace('\r', ' ')}");
-      try { await Task.Delay(Timeout.InfiniteTimeSpan, token); }
+      try { await server.Drained.WaitAsync(token); }
+      catch (OperationCanceledException) when (token.IsCancellationRequested) { }
       finally
       {
         Systemd.Notify("STOPPING=1\nSTATUS=Draining");
-        Log.Info("Stopping listeners and closing storage.");
+        var interrupted = await server.DrainAsync();
+        Log.Info($"Drained server. Interrupted {interrupted} busy connection(s). Closing storage.");
       }
     }
     finally

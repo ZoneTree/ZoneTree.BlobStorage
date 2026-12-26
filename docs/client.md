@@ -41,7 +41,25 @@ extent stream. A download can run longer while chunks keep arriving.
 
 For Unix sockets, set `UnixSocket` to the absolute path. Remote TCP connections
 use TLS and validate the certificate against `Host`. Set `UseTls = true` for
-a TLS listener on loopback. Authentication still requires a user and password.
+a TLS listener on loopback. For [mutual TLS](ztblobd.md#mutual-tls), set
+`TlsClientCertificate` to an `X509Certificate2` with its private key.
+To trust a private server CA in place of system roots, set `TlsRootCertificate`.
+Either option enables TLS and keeps host name validation enabled.
+
+```csharp
+using var certificate = X509Certificate2.CreateFromPemFile("ingest.pem", "ingest.key");
+using var root = X509Certificate2.CreateFromPem(File.ReadAllText("server-ca.pem"));
+await using var ingest = await ZoneTreeBlobClient.ConnectAsync(new()
+{
+    Host = "localhost", UserName = "ingest",
+    TlsClientCertificate = certificate, TlsRootCertificate = root
+});
+```
+
+This example uses `System.Security.Cryptography.X509Certificates` and a
+certificate-only account. For a password account supply `Password` too.
+With [Linux peer login](ztblobd.md#linux-peer-login), set `UnixSocket` and
+`UserName = Environment.UserName` and omit the password and TLS options.
 
 ## Write, read a range and update safely
 
@@ -289,9 +307,9 @@ remain possible. Pass `null` to remove the quota.
 Both `ZoneTreeBlobClient` and `ZoneTreeBlobServer` implement
 [`IBlobUserManagement`](../src/ZoneTree.BlobStorage/IBlobUserManagement.cs).
 Remote administration requires an enabled administrator. The embedded host
-can call these methods directly. The login list includes names, grants and
-disabled status only. The client derives a salted SCRAM verifier locally for
-password changes and account creation.
+can call these methods directly. The login list includes names, grants,
+disabled status and `IsCertificateOnly`. The client derives a salted SCRAM verifier locally for
+password changes and password account creation.
 
 ```csharp
 IBlobUserManagement users = client;
@@ -306,7 +324,8 @@ foreach (var account in await users.GetUsersAsync())
 | Method | Effect |
 | --- | --- |
 | `SetPermissionsAsync` | Replaces both `IsAdmin` and `CanCreate`. Omitted flags default to false. Connected users see the change on the next request. |
-| `ChangePasswordAsync` | Preserves grants and disabled status. Reconnect with the new password. |
+| `CreateCertificateUserAsync` | Creates a certificate-only account for a VerifyFull listener. |
+| `ChangePasswordAsync` | Converts a certificate-only account to a password account. Preserves grants and disabled status. Reconnect with the new password. |
 | `DisableUserAsync` / `EnableUserAsync` | Blocks or allows login while preserving existing grants. |
 | `DisconnectUserAsync` | Ends current sessions. The user can sign in again. |
 | `DeleteUserAsync` | Removes the login and its explicit grants from all containers. Blobs and grants to `Everyone` remain. |
@@ -316,6 +335,13 @@ sessions for the affected user. In-flight operations may already have
 committed. If the affected account is your own, the client closes after
 acknowledgement. Open a new connection for further calls. The server rejects
 any attempt to remove, disable or demote the last enabled administrator.
+
+## Drain the server
+
+`await client.DrainAsync(TimeSpan.FromSeconds(30))` requires administrator
+access. It returns the number of busy connections interrupted at the deadline.
+Omit the timeout to use the server default. The command closes this connection
+too. Cancelling the wait leaves the [drain](ztblobd.md#graceful-drain) running.
 
 ## Inspect and checkpoint metadata
 

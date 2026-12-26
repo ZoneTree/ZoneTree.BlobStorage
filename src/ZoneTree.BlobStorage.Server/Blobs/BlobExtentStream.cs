@@ -23,6 +23,7 @@ internal sealed class BlobExtentStream : Stream
   long bufferStart;
   int bufferLength;
   int disposed;
+  BlobActivity activity;
 
   BlobExtentStream(LocalVolumes volumes, BlobVolume volume, byte[] key, Guid writeId, int index, BlobExtentLocation location, long offset, long count)
   {
@@ -37,7 +38,7 @@ internal sealed class BlobExtentStream : Stream
   }
 
   internal static BlobExtentStream Open(LocalVolumes volumes, long container, byte[] key, Guid writeId, int index, BlobExtentLocation location,
-      long offset, long count)
+      long offset, long count, BlobActivity activity = null)
   {
     if (!BlobKeys.IsBlobKey(key))
       throw new ArgumentException("A read of an extent names the key its blob's extents name, as its layout gave it.", nameof(key));
@@ -48,7 +49,7 @@ internal sealed class BlobExtentStream : Stream
         ?? throw new BlobCorruptionException($"Missing volume {location.Volume} of container {container}.");
     if (!volume.TryAcquire())
       throw new BlobCorruptionException($"Volume {location.Volume} of container {container} is being deleted.");
-    return new BlobExtentStream(volumes, volume, key, writeId, index, location, offset, count);
+    return new BlobExtentStream(volumes, volume, key, writeId, index, location, offset, count) { activity = activity };
   }
 
   /// <summary>Reads a range of an extent and checks the blocks it is in.</summary>
@@ -220,6 +221,7 @@ internal sealed class BlobExtentStream : Stream
     if (disposing && Interlocked.Exchange(ref disposed, 1) == 0)
     {
       Volume.Release();
+      activity?.End();
       if (buffer != null)
         ArrayPool<byte>.Shared.Return(buffer);
       buffer = null;

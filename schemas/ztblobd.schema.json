@@ -38,9 +38,16 @@
     "UnixSocket": { "type": ["string", "null"], "description": "Optional socket path when Listen is absent." },
     "Certificate": { "type": "string", "minLength": 1, "description": "PEM certificate file for TCP." },
     "PrivateKey": { "type": "string", "minLength": 1, "description": "PEM key file. Defaults to the certificate file." },
+    "UnixPeerLogins": { "type": "boolean", "default": false, "description": "Require the Linux peer account name on Unix sockets." },
+    "DrainTimeoutSeconds": { "type": "integer", "minimum": 0, "maximum": 2147483647, "default": 30 },
+    "TlsClientCertificates": { "enum": ["none", "verify-ca", "verify-full"], "default": "none" },
+    "TlsClientCa": { "type": "string", "minLength": 1, "description": "PEM bundle of trusted client authorities." },
     "TlsPfx": { "type": "string", "minLength": 1, "description": "PKCS#12 file. Set the password through ZTBLOBD_TLS_PASSWORD." },
     "Storage": { "$ref": "#/definitions/storage" }
   },
+  "if": { "required": ["TlsClientCertificates"], "properties": { "TlsClientCertificates": { "enum": ["verify-ca", "verify-full"] } } },
+  "then": { "required": ["TlsClientCa"], "anyOf": [{ "required": ["Certificate"] }, { "required": ["TlsPfx"] }] },
+  "else": { "not": { "required": ["TlsClientCa"] } },
   "dependencies": { "PrivateKey": ["Certificate"] },
   "not": { "required": ["TlsPfx", "Certificate"] },
   "definitions": {

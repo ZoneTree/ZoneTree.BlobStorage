@@ -1,6 +1,5 @@
 using System.Collections.Concurrent;
 using System.Net;
-using System.Net.Security;
 using System.Net.Sockets;
 using System.Runtime.CompilerServices;
 using System.Security.Cryptography.X509Certificates;
@@ -28,6 +27,14 @@ public sealed class ZoneTreeBlobServerOptions
   public IReadOnlyList<Socket> ListenSockets { get; init; } = [];
   /// <summary>Certificate with a private key for all TCP listeners. Required outside loopback.</summary>
   public X509Certificate2 TlsCertificate { get; init; }
+  /// <summary>Client certificate policy for TCP. Disabled by default.</summary>
+  public ZoneTreeBlobClientCertificateMode TlsClientCertificateMode { get; init; }
+  /// <summary>Exclusive trust anchors for client certificates. The caller retains ownership.</summary>
+  public X509Certificate2Collection TlsClientCertificateRoots { get; init; } = new();
+  /// <summary>Bind Unix socket logins to the Linux peer's account name. Allows passwordless local login.</summary>
+  public bool UnixPeerLogins { get; init; }
+  /// <summary>Grace period for an administrative drain. Defaults to 30 seconds.</summary>
+  public TimeSpan DrainTimeout { get; init; } = TimeSpan.FromSeconds(30);
   /// <summary>Limit on concurrent connections per listener.</summary>
   public int MaxConnections { get; init; } = 1024;
   internal const int DefaultMaxConcurrentHandlers = 256;
@@ -66,7 +73,8 @@ public sealed partial class ZoneTreeBlobServer : IAsyncDisposable
     if (accounts.Count == 0)
       throw new InvalidDataException("No persisted accounts. Call ZoneTreeBlobServer.InitializeAsync or supply Users.");
     users = new BlobUsers(database, accounts, persist: options.Users is null);
-    handler = new BlobHandler(database, users, options.MaxUploadsPerConnection);
+    drainTimeout = options.DrainTimeout;
+    handler = new BlobHandler(database, users, options.MaxUploadsPerConnection, RequestDrainAsync);
     maintenance = database.MaintainAsync(stopping.Token);
   }
 
@@ -126,6 +134,8 @@ public sealed partial class ZoneTreeBlobServer : IAsyncDisposable
     ArgumentOutOfRangeException.ThrowIfNegativeOrZero(options.MaxConnections);
     ValidateHandlerCount(options.MaxConcurrentHandlers);
     ArgumentOutOfRangeException.ThrowIfNegativeOrZero(options.MaxUploadsPerConnection);
+    ArgumentOutOfRangeException.ThrowIfLessThan(options.DrainTimeout, TimeSpan.Zero);
+    CheckAuthentication(options);
     if (options.TlsCertificate is { HasPrivateKey: false })
       throw new ArgumentException("The TLS certificate requires a private key.");
     cancellationToken.ThrowIfCancellationRequested();
@@ -135,7 +145,10 @@ public sealed partial class ZoneTreeBlobServer : IAsyncDisposable
     try
     {
       server = new ZoneTreeBlobServer(options, database);
-      var auth = new ScramServerAuthenticator(server.users);
+      var auth = new ScramServerAuthenticator(server.users,
+          certificateLogins: options.TlsClientCertificateMode == ZoneTreeBlobClientCertificateMode.VerifyFull);
+      var unixAuth = new ScramServerAuthenticator(server.users, peerLogins: options.UnixPeerLogins, shared: auth);
+      var tls = options.TlsCertificate == null ? null : TlsFilter(options);
       var activated = options.ListenSockets.Count != 0;
       var count = activated ? options.ListenSockets.Count : options.EndPoints.Count;
       for (var index = 0; index < count; ++index)
@@ -153,18 +166,17 @@ public sealed partial class ZoneTreeBlobServer : IAsyncDisposable
           MaxConcurrentHandlers = options.MaxConcurrentHandlers,
           MaxDecompressedPayloadSizeBytes = WireBlobs.MaxMessageBytes,
           HandlerLanes = WireBlobs.HandlerLanes,
-          Authenticator = auth,
-          StreamFilter = local || options.TlsCertificate == null ? NoSocketStreamFilter.Shared :
-              new TlsSocketStreamFilter(_ => throw new NotSupportedException(),
-                  _ => new SslServerAuthenticationOptions { ServerCertificate = options.TlsCertificate })
+          Authenticator = local ? unixAuth : auth,
+          StreamFilter = local || tls == null ? NoSocketStreamFilter.Shared : tls
         };
-        var listener = new SocketListener(fabric);
+        var listener = new SocketListener(fabric, local && options.UnixPeerLogins ? PeerLogins : null);
         server.listeners.Add(listener);
         if (activated)
           await listener.StartFromListenerAsync(options.ListenSockets[index], server.handler, cancellationToken).ConfigureAwait(false);
         else
           await listener.StartAsync(endpoint, server.handler, cancellationToken).ConfigureAwait(false);
       }
+      server.listening.TrySetResult();
       return server;
     }
     catch
@@ -191,7 +203,13 @@ public sealed partial class ZoneTreeBlobServer : IAsyncDisposable
   {
     if (Interlocked.Exchange(ref disposed, 1) != 0)
       return;
+    listening.TrySetCanceled();
     await stopping.CancelAsync().ConfigureAwait(false);
+    Task active;
+    lock (drainGate)
+      active = drain;
+    if (active != null)
+      await active.ConfigureAwait(ConfigureAwaitOptions.SuppressThrowing);
     foreach (var listener in listeners)
       await listener.DisposeAsync().ConfigureAwait(false);
     await users.StopAsync().ConfigureAwait(false);
@@ -206,7 +224,8 @@ public sealed partial class ZoneTreeBlobServer : IAsyncDisposable
   }
 }
 
-internal sealed class BlobHandler(BlobDatabase database, BlobUsers users, int maxUploads) : ISocketPeerHandler
+internal sealed class BlobHandler(BlobDatabase database, BlobUsers users, int maxUploads,
+    Func<BlobSession, SocketRequest, Task<SocketResponse>> drain) : ISocketPeerHandler
 {
   // Only opt in operations that finish with their request bytes and cancellation
   // registrations before returning. Put copies inline bytes or awaits volume I/O.
@@ -239,7 +258,22 @@ internal sealed class BlobHandler(BlobDatabase database, BlobUsers users, int ma
       return SocketResponse.Failed(SocketProtocolError.ConnectionClosed, "Connection closed.");
     try
     {
-      return await service.InvokeAsync(session, request, cancellationToken).ConfigureAwait(false);
+      if (request.Service == WireBlobCalls.Drain.Service && request.Operation == WireBlobCalls.Drain.Name)
+        return await drain(session, request).ConfigureAwait(false);
+      if (!session.Activity.TryBegin(users.Draining, request.Operation))
+        return SocketResponse.Failed(SocketProtocolError.ConnectionClosed, "The server is draining.");
+      try
+      {
+        var response = await service.InvokeAsync(session, request, cancellationToken).ConfigureAwait(false);
+        if (!response.Succeeded)
+          session.Activity.End();
+        return response;
+      }
+      catch
+      {
+        session.Activity.End();
+        throw;
+      }
     }
     catch (Exception error)
     {
@@ -254,8 +288,14 @@ internal sealed class BlobHandler(BlobDatabase database, BlobUsers users, int ma
   {
     if (!Connections.TryGetValue(peer, out var session) || session.IsRevoked)
       return ValueTask.FromResult(SocketStreamResponse.Failed(SocketProtocolError.ConnectionClosed, "Connection closed."));
+    if (!session.Activity.TryBegin(users.Draining, request.Operation))
+      return ValueTask.FromResult(SocketStreamResponse.Failed(SocketProtocolError.ConnectionClosed, "The server is draining."));
     try { return ValueTask.FromResult(service.OpenStream(session, request)); }
-    catch (Exception error) { return ValueTask.FromResult(SocketStreamResponse.Failed(WireErrors.CodeOf(error), error.Message)); }
+    catch (Exception error)
+    {
+      session.Activity.End();
+      return ValueTask.FromResult(SocketStreamResponse.Failed(WireErrors.CodeOf(error), error.Message));
+    }
   }
 
   public ValueTask OnDisconnectedAsync(SocketPeer peer, Exception exception)

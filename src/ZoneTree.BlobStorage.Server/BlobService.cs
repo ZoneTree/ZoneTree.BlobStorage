@@ -78,7 +78,7 @@ internal sealed class BlobService
 
     // Downloads.
     ServeNow(Download, BlobTarget.Store, BlobPermissions.Read, (request, download) => request.Store.Downloads.DownloadVersion(download.Name,
-        download.VersionTag, download.Offset, download.Length, download.Conditions, download.Lease));
+        download.VersionTag, download.Offset, download.Length, download.Conditions, download.Lease, request.Session.Activity));
     ServeNow(DownloadPart, BlobTarget.Store, BlobPermissions.Read, (request, part) =>
     {
       var (extents, volumes) = request.Store.Downloads.DownloadPart(part.Lease, part.WriteId, part.Number);
@@ -93,7 +93,7 @@ internal sealed class BlobService
         (request, stage, token) => request.Store.Stages.StageAsync(stage.Options, stage.Checksum, stage.Content, token));
     ServeNow(HeadStage, BlobTarget.Store, BlobPermissions.Read, (request, id) => request.Store.Writes.Head(BlobKeys.OfStage(id)));
     ServeNow(DownloadStage, BlobTarget.Store, BlobPermissions.Read, (request, download) => request.Store.Downloads.Download(
-        BlobKeys.OfStage(download.Id), download.Offset, download.Length, download.Conditions, download.Lease));
+        BlobKeys.OfStage(download.Id), download.Offset, download.Length, download.Conditions, download.Lease, request.Session.Activity));
     // Versions.
     ServeNow(HeadVersion, BlobTarget.Store, BlobPermissions.Read, (request, version) => request.Store.Versions.Head(version.Name, version.VersionTag));
     ServeNow(ListVersions, BlobTarget.Store, BlobPermissions.Read, (request, list) =>
@@ -184,12 +184,12 @@ internal sealed class BlobService
       if (names.Contains(null))
         throw new ArgumentNullException(nameof(request), "A batch download names no blob.");
       // The stream reads records as it goes, so it holds the store until it ends.
-      return SocketStreamResponse.Success(new BlobBatchStream(container.Store, container.Store.Acquire(), names));
+      return SocketStreamResponse.Success(new BlobBatchStream(container.Store, container.Store.Acquire(), names, session.Activity));
     }
     using var lease = container.Store.Acquire();
     var (key, writeId, index, extent, offset, count) = BlobExtentReadRequest.ReadFields(ref reader);
     reader.EnsureEnd();
-    return SocketStreamResponse.Success(BlobExtentStream.Open(database.Volumes, container.Item.Id, key, writeId, index, extent, offset, count));
+    return SocketStreamResponse.Success(BlobExtentStream.Open(database.Volumes, container.Item.Id, key, writeId, index, extent, offset, count, session.Activity));
   }
 
   void Serve<T, R>(WireCall<T, R> call, BlobTarget target, BlobPermissions? required, Func<BlobRequest, T, CancellationToken, Task<R>> handler)
@@ -223,7 +223,7 @@ internal sealed class BlobService
       if (!streamed)
       {
         var answer = await handler(context, fields, token).ConfigureAwait(false);
-        try { return WireOutput.Reply(request, call.Reply, answer); }
+        try { return WireOutput.Reply(request, call.Reply, answer, session.Activity.Sent); }
         finally { (answer as BlobLayout)?.Buffer?.Dispose(); }
       }
 
@@ -243,7 +243,7 @@ internal sealed class BlobService
             new WireMessage<Guid>(upload, static (w, id) => w.WriteGuid(id)), token).ConfigureAwait(false))
           await stream.ReadExactlyAsync(body, token).ConfigureAwait(false);
         var reply = await handler(context, call.WithContent(fields, body), token).ConfigureAwait(false);
-        return WireOutput.Reply(request, call.Reply, reply);
+        return WireOutput.Reply(request, call.Reply, reply, session.Activity.Sent);
       }
       finally { slots?.Release(); }
     });

@@ -23,6 +23,8 @@ public sealed class ConfigTests
     {
       "ZTBLOBD_DATA_ROOT" => root.Root,
       "ZTBLOBD_ADMIN_PASSWORD" => "example",
+      "ZTBLOBD_UNIX_PEER_LOGINS" => "true",
+      "ZTBLOBD_DRAIN_TIMEOUT" => "9",
       "ZTBLOBD_MAX_CONCURRENT_HANDLERS" => "128",
       "ZTBLOBD_STORAGE_SYNCHRONOUS" => "normal",
       "ZTBLOBD_STORAGE_INLINE_SIZE" => "1KiB",
@@ -32,12 +34,14 @@ public sealed class ConfigTests
       "ZTBLOBD_LISTEN" => "127.0.0.1:2345",
       _ => null
     };
-    var result = await Cli.RunAsync(["init", "--max-concurrent-handlers", "32", "--storage-synchronous", "full", "--storage-inline-size", "2KiB",
+    var result = await Cli.RunAsync(["init", "--drain-timeout", "4", "--max-concurrent-handlers", "32", "--storage-synchronous", "full", "--storage-inline-size", "2KiB",
         "--storage-maintainer-options-merge-threshold", "150", "--listen", "localhost:7801",
         "--listen", "[::1]:7802"], EnvironmentValue, default);
     Assert.That(result, Is.Zero);
     var config = root.ReadConfig();
     Assert.That(config.MaxConcurrentHandlers, Is.EqualTo(32));
+    Assert.That(config.UnixPeerLogins);
+    Assert.That(config.DrainTimeoutSeconds, Is.EqualTo(4));
     Assert.That(config.Schema, Is.EqualTo(DaemonConfig.SchemaUrl));
     Assert.That(config.Storage.MaintainerOptions.MergeThreshold, Is.EqualTo(150));
     Assert.That(config.Storage.DiskSegmentOptions.Mode, Is.EqualTo(Options.DiskSegmentMode.SingleDiskSegment));
@@ -123,6 +127,10 @@ public sealed class ConfigTests
     Assert.That(root.ReadConfig().MaxConcurrentHandlers, Is.EqualTo(1024));
   }
 
+  [TestCase("--drain-timeout", "-1")]
+  [TestCase("--tls-client-certificates", "verify-ca")]
+  [TestCase("--tls-client-certificates", "optional")]
+  [TestCase("--tls-client-ca", "roots.pem")]
   [TestCase("--max-concurrent-handlers", "0")]
   [TestCase("--max-concurrent-handlers", "1025")]
   [TestCase("--storage-mutable-segment-max-item-count", "999")]

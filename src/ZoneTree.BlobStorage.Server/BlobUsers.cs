@@ -12,21 +12,33 @@ internal sealed class BlobUsers(BlobDatabase database, IEnumerable<ZoneTreeBlobU
   volatile ImmutableDictionary<string, ZoneTreeBlobUser> logins = users.ToImmutableDictionary(u => u.Name, StringComparer.Ordinal);
   internal readonly ConcurrentDictionary<SocketPeer, BlobSession> Connections = new();
   volatile bool stopped;
+  volatile bool draining;
+  internal bool Draining => draining;
+
+  // Drain must not queue behind an account change waiting for durable storage.
+  internal void Seal() => draining = true;
 
   internal ZoneTreeBlobUser Find(string name, CancellationToken token)
   {
     token.ThrowIfCancellationRequested();
-    return !stopped && logins.TryGetValue(name ?? string.Empty, out var user) && !user.IsDisabled ? user : null;
+    return !stopped && !draining && logins.TryGetValue(name ?? string.Empty, out var user) && !user.IsDisabled ? user : null;
   }
 
   internal async ValueTask RegisterAsync(SocketPeer peer, int maxUploads, CancellationToken token)
   {
     using var held = await gate.EnterAsync(token).ConfigureAwait(false);
     var identity = peer.RemoteNodeId;
-    if (stopped || identity.Length <= 32 || !logins.TryGetValue(identity[32..], out var user) ||
+    if (stopped || draining || identity.Length <= 32 || !logins.TryGetValue(identity[32..], out var user) ||
         user.IsDisabled || !identity.AsSpan(0, 32).SequenceEqual(user.Identity))
       throw new UnauthorizedAccessException("Login changed during authentication.");
     Connections[peer] = new BlobSession(user, maxUploads, peer);
+    // Seal can race registration. Either the drain sees this connection in its
+    // snapshot or we reject it here before PureGate starts dispatching work.
+    if (draining)
+    {
+      Connections.TryRemove(peer, out _);
+      throw new InvalidOperationException("The server is draining.");
+    }
   }
 
   internal async Task StopAsync()
@@ -52,7 +64,7 @@ internal sealed class BlobUsers(BlobDatabase database, IEnumerable<ZoneTreeBlobU
       snapshot = logins;
     }
     return snapshot.Values.OrderBy(u => u.Name, StringComparer.Ordinal)
-        .Select(u => new BlobUserInfo(u.Name, u.IsAdmin, u.CanCreate, u.IsDisabled)).ToArray();
+        .Select(u => new BlobUserInfo(u.Name, u.IsAdmin, u.CanCreate, u.IsDisabled) { IsCertificateOnly = u.IsCertificateOnly }).ToArray();
   }
 
   // Offline recovery runs under the same exclusive storage lock as initialization.
@@ -69,9 +81,10 @@ internal sealed class BlobUsers(BlobDatabase database, IEnumerable<ZoneTreeBlobU
 
   static ZoneTreeBlobUser Apply(UserChange change, ZoneTreeBlobUser old)
   {
-    if (change.Action == UserAction.Create && old != null)
+    var creating = change.Action is UserAction.Create or UserAction.CreateCertificate;
+    if (creating && old != null)
       throw new InvalidOperationException("The user already exists.");
-    if (change.Action != UserAction.Create && old == null)
+    if (!creating && old == null)
       throw new InvalidOperationException("The user does not exist.");
     if (change.Action == UserAction.Delete)
       return null;

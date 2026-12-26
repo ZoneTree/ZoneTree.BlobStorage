@@ -3,6 +3,8 @@ namespace ZoneTree.BlobStorage.Protocol;
 internal static class WireBlobCalls
 {
   const string Service = WireBlobs.Service;
+  internal static readonly WireCall<long, int> Drain = new(WireBlobs.ControlService, "blob.drain", Fields.Id,
+      new(static (writer, count) => writer.WriteVarUInt((ulong)count), static (ref FormatReader reader) => reader.ReadInt()));
   internal static readonly WireCall<ValueTuple, ValueTuple> SyncWal = new(Service, "blob.sync-wal", Fields.None, Fields.None);
   internal static readonly WireCall<string, ValueTuple> Backup = new(Service, "blob.backup", Fields.Name, Fields.None);
 

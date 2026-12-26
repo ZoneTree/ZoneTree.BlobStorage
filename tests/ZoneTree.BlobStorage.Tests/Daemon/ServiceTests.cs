@@ -607,6 +607,23 @@ public sealed class ServiceTests
   }
 
   [Test]
+  public void InstallForwardsTransportPolicyToInitialization()
+  {
+    var pem = Path.Combine(directory.FullName, "example.pem");
+    File.WriteAllText(pem, "placeholder");
+    var options = new ServiceOptions("install", ["--non-interactive", .. Options, "--unix-peer-logins",
+        "--drain-timeout", "12", "--tls-certificate", pem, "--tls-key", pem,
+        "--tls-client-certificates", "verify-full", "--tls-client-ca", pem]);
+    var terminal = new CliTerminal(output, output, null, null, false, false);
+    var plan = InstallPlan.Create(options, null, terminal, _ => null, host);
+    var args = plan.InitArguments();
+    Assert.That(args, Does.Contain("--unix-peer-logins"));
+    Assert.That(args[Array.IndexOf(args, "--drain-timeout") + 1], Is.EqualTo("12"));
+    Assert.That(args[Array.IndexOf(args, "--tls-client-certificates") + 1], Is.EqualTo("verify-full"));
+    Assert.That(args[Array.IndexOf(args, "--tls-client-ca") + 1], Is.EqualTo(pem));
+  }
+
+  [Test]
   public void InstallationRechecksTheDirectoryAfterReviewAndReleasesTheLockOnFailure()
   {
     var options = new ServiceOptions("install", ["--non-interactive", .. Options]);

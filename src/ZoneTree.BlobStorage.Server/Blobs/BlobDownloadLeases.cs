@@ -13,6 +13,7 @@ internal sealed class BlobDownloadLeases(TimeSpan duration, BlobVolumeRegistry r
   sealed class Lease(Guid id)
   {
     internal readonly Guid Id = id;
+    internal BlobActivity Activity;
     internal LinkedListNode<Lease> Deadline;
     internal long Expires;
     internal readonly HashSet<long> Volumes = [];
@@ -25,7 +26,7 @@ internal sealed class BlobDownloadLeases(TimeSpan duration, BlobVolumeRegistry r
   }
 
   // Server-owned leases are always released in finally and have no deadline.
-  internal void Take(Guid lease, IReadOnlyList<Guid> versions, IReadOnlyList<long> volumes, bool owned = false)
+  internal void Take(Guid lease, IReadOnlyList<Guid> versions, IReadOnlyList<long> volumes, bool owned = false, BlobActivity activity = null)
   {
     if (versions.Count == 0 && volumes.Count == 0)
       return;
@@ -47,7 +48,8 @@ internal sealed class BlobDownloadLeases(TimeSpan duration, BlobVolumeRegistry r
 
       if (!Leases.TryGetValue(lease, out var held))
       {
-        Leases.Add(lease, held = new Lease(lease));
+        Leases.Add(lease, held = new Lease(lease) { Activity = activity });
+        activity?.BeginDownload();
         if (!owned)
           held.Deadline = Expirations.AddLast(held);
       }
@@ -89,6 +91,7 @@ internal sealed class BlobDownloadLeases(TimeSpan duration, BlobVolumeRegistry r
   void Remove(Lease held)
   {
     Leases.Remove(held.Id);
+    held.Activity?.End();
     if (held.Deadline != null)
       Expirations.Remove(held.Deadline);
     Unpin(held.Volumes, VolumePins);

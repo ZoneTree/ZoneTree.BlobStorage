@@ -12,10 +12,11 @@ namespace ZoneTree.BlobStorage.Server;
 /// known one, with a salt derived from the name, and fails at the proof like a wrong password: the handshake does
 /// not reveal which users exist. The server's signature goes with ready, only after the proof passed.
 /// </summary>
-sealed class ScramServerAuthenticator(BlobUsers users) : ISocketAuthenticator
+sealed class ScramServerAuthenticator(BlobUsers users, bool certificateLogins = false,
+    bool peerLogins = false, ScramServerAuthenticator shared = null) : ISocketAuthenticator
 {
-  readonly byte[] unknownKey = RandomNumberGenerator.GetBytes(32);
-  readonly LoginBackoff backoff = new();
+  readonly byte[] unknownKey = shared?.unknownKey ?? RandomNumberGenerator.GetBytes(32);
+  readonly LoginBackoff backoff = shared?.backoff ?? new();
 
   public ValueTask<SocketHandshakeHello> CreateHelloAsync(string localNodeId, int protocolVersion, CancellationToken cancellationToken) =>
       throw new NotSupportedException("The server authenticator answers handshakes; it does not start them.");
@@ -23,7 +24,7 @@ sealed class ScramServerAuthenticator(BlobUsers users) : ISocketAuthenticator
   public ValueTask<SocketHandshakeChallenge> CreateChallengeAsync(string localNodeId, SocketHandshakeHello remoteHello, CancellationToken cancellationToken)
   {
     var user = users.Find(remoteHello.NodeId, cancellationToken);
-    var signature = user != null
+    var signature = user is { IsCertificateOnly: false }
         ? Scram.ChallengeSignature(user.Credential)
         : $"s={Convert.ToBase64String(HMACSHA256.HashData(unknownKey, Encoding.UTF8.GetBytes(remoteHello.NodeId ?? string.Empty))[..16])},i={Scram.DefaultIterations}";
     return ValueTask.FromResult(new SocketHandshakeChallenge(remoteHello.Version, localNodeId, Scram.NewNonce(), signature));
@@ -38,11 +39,21 @@ sealed class ScramServerAuthenticator(BlobUsers users) : ISocketAuthenticator
   public async ValueTask<SocketAuthenticationResult> AuthenticateProofAsync(SocketHandshakeHello remoteHello, SocketHandshakeChallenge localChallenge, SocketHandshakeProof remoteProof, CancellationToken cancellationToken)
   {
     var name = remoteHello.NodeId ?? string.Empty;
+    // PureGate checks the OS identity or certificate against this same identity
+    // before sending ready. A password account still needs SCRAM over TLS.
+    if (string.IsNullOrEmpty(remoteProof?.Signature))
+    {
+      var login = users.Find(name, cancellationToken);
+      return login != null && !string.IsNullOrEmpty(remoteHello.Nonce) &&
+          (login.IsCertificateOnly ? certificateLogins : peerLogins)
+          ? SocketAuthenticationResult.Success(login.Identity + name)
+          : SocketAuthenticationResult.Failed("authentication failed");
+    }
     // A password guess takes its turn, as the name's failures allow.
     if (!await backoff.WaitTurnAsync(name, cancellationToken).ConfigureAwait(false))
       return SocketAuthenticationResult.Failed("authentication failed");
     var user = users.Find(name, cancellationToken);
-    if (user != null && !string.IsNullOrEmpty(remoteHello.Nonce)
+    if (user is { IsCertificateOnly: false } && !string.IsNullOrEmpty(remoteHello.Nonce)
         && Scram.VerifyProof(user.Credential, Scram.AuthMessage(user.Name, remoteHello.Nonce, localChallenge.Nonce, localChallenge.Signature), remoteProof?.Signature))
     {
       backoff.Succeeded(name);
@@ -55,7 +66,7 @@ sealed class ScramServerAuthenticator(BlobUsers users) : ISocketAuthenticator
   public ValueTask<SocketHandshakeCompletion> CreateCompletionAsync(string localNodeId, SocketHandshakeHello remoteHello, SocketHandshakeChallenge localChallenge, SocketHandshakeProof remoteProof, CancellationToken cancellationToken)
   {
     var user = users.Find(remoteHello.NodeId, cancellationToken);
-    if (user == null)
+    if (user?.Credential == null || string.IsNullOrEmpty(remoteProof?.Signature))
       return default;
     var message = Scram.AuthMessage(user.Name, remoteHello.Nonce, localChallenge.Nonce, localChallenge.Signature);
     return ValueTask.FromResult(new SocketHandshakeCompletion(remoteHello.Version, localNodeId, Scram.ServerSignature(user.Credential.ServerKey, message)));

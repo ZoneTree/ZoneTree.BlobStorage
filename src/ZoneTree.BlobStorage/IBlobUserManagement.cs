@@ -10,7 +10,11 @@ public sealed record BlobUserPermissions
 }
 
 /// <summary>Public account details without password or verifier material.</summary>
-public sealed record BlobUserInfo(string Name, bool IsAdmin, bool CanCreate, bool IsDisabled);
+public sealed record BlobUserInfo(string Name, bool IsAdmin, bool CanCreate, bool IsDisabled)
+{
+  /// <summary>Whether this account requires a matching client certificate instead of SCRAM.</summary>
+  public bool IsCertificateOnly { get; init; }
+}
 
 /// <summary>Online account administration. Remote calls require an enabled administrator.</summary>
 public interface IBlobUserManagement
@@ -20,6 +24,9 @@ public interface IBlobUserManagement
 
   /// <summary>Creates an enabled account. An existing name is rejected.</summary>
   Task CreateUserAsync(string name, string password, BlobUserPermissions permissions = null, CancellationToken cancellationToken = default);
+
+  /// <summary>Creates a passwordless login restricted to a matching certificate on VerifyFull listeners.</summary>
+  Task CreateCertificateUserAsync(string name, BlobUserPermissions permissions = null, CancellationToken cancellationToken = default);
 
   /// <summary>Replaces the credential and revokes existing sessions. Preserves grants and disabled status.</summary>
   Task ChangePasswordAsync(string name, string password, CancellationToken cancellationToken = default);

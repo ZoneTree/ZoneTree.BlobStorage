@@ -56,7 +56,7 @@ startup. Keep this directory private to the service account (mode 0700).
 ### Online administration
 
 Leave the server running. The CLI connects to the configured Unix socket or
-TCP endpoint as `admin`. Use `--admin <name>` for another administrator and
+TCP endpoint as `admin` by default. Peer login uses your Linux account. Use `--admin <name>` for another administrator and
 `--config <file>` for a different endpoint configuration. These commands
 also work with an [embedded server](storage.md#embed-the-server) when the
 configuration points to its listener.
@@ -87,6 +87,27 @@ supply the new password separately with `--password-file`,
 one line per missing password in that order. Protect password files with
 mode 0600. Use `--user=<name>` in place of a positional name beginning with
 a dash.
+
+### Graceful drain
+
+```sh
+ztblobd drain --data ./data --timeout 45
+```
+
+An administrator can stop the listeners and let active requests, leased
+downloads, open piece writers and temporary uploads finish. The daemon
+refuses new work during the drain. It closes the remaining connections at
+the deadline, reports how many were still busy, then closes storage and
+exits. An interrupted write may have committed. Check its result after
+reconnecting. Persistent multipart uploads can be resumed after restart.
+
+The default grace period is 30 seconds. Set `DrainTimeoutSeconds`,
+`--drain-timeout` or `ZTBLOBD_DRAIN_TIMEOUT` for the server. SIGTERM and
+Ctrl+C use that value. The command's `--timeout` overrides it for one drain.
+Zero ends the grace period immediately. The timeout covers waiting for
+transfers. Storage cleanup can take longer. Allow time for both in
+systemd's `TimeoutStopSec`. With socket activation, stop the socket unit too
+if the server should stay offline.
 
 ### Offline recovery
 
@@ -353,6 +374,67 @@ TCP outside loopback requires TLS. For PEM files set `Certificate` and
 read access to the service account. For PKCS#12 use `TlsPfx` or
 `--tls-pfx` with `ZTBLOBD_TLS_PASSWORD` if needed. Keep passwords outside
 the configuration. Use the certificate's hostname in the client.
+
+### Mutual TLS
+
+For TCP, configure the server certificate above and set
+`TlsClientCertificates` and `TlsClientCa` in the same JSON object.
+
+```json
+{
+  "Listen": ["127.0.0.1:7800"],
+  "Certificate": "/etc/ztblobd/server.pem",
+  "PrivateKey": "/etc/ztblobd/server.key",
+  "TlsClientCertificates": "verify-full",
+  "TlsClientCa": "/etc/ztblobd/clients-ca.pem"
+}
+```
+
+| Mode | Client requirements |
+| --- | --- |
+| `none` (default) | SCRAM password. Omit the client CA file. |
+| `verify-ca` | Password and a valid client certificate issued by a CA in the PEM bundle. |
+| `verify-full` | The certificate must also name the user. Password accounts still require SCRAM. |
+
+The server checks DNS subject alternative names for an exact, case-sensitive
+match. It checks the common name only when there are no DNS names. Only
+the configured client authorities are trusted. Revocation lists are not
+checked. Use short-lived certificates and disable compromised accounts.
+
+Use `--tls-client-certificates` and `--tls-client-ca` with `init`, `run`,
+`restore` or a new `install`. For online commands, the client uses the
+first configured TCP address when you supply certificate files. The
+server certificate must cover that address.
+
+```sh
+ztblobd user create ingest --data ./data --certificate-only \
+  --tls-client-certificate admin.pem --tls-client-key admin.key \
+  --tls-root-certificate server-ca.pem
+```
+
+The example authenticates the existing administrator with a password
+and certificate. To sign in as a certificate-only user, also pass
+`--certificate-login` and select that account with `--admin`. A certificate-only
+account can log in only over `verify-full` TCP. Setting a password converts
+it to a password account. Keep a working administrator when changing modes.
+
+The three client file options also accept `ZTBLOBD_TLS_CLIENT_CERTIFICATE`,
+`ZTBLOBD_TLS_CLIENT_KEY` and `ZTBLOBD_TLS_ROOT_CERTIFICATE`. The client key
+can be in the certificate PEM. Omit the server CA option for system trust.
+
+### Linux peer login
+
+Set `UnixPeerLogins` to true or pass `--unix-peer-logins` to require the
+kernel-reported Unix socket UID to resolve to the requested account name.
+The account must exist and be enabled. For password accounts, a matching
+peer can omit the password. Supplying a correct password cannot override
+a different Linux user name. This setting also applies to inherited Unix
+sockets. TCP keeps its own authentication policy.
+
+Online commands prefer a configured Unix socket and use your Linux user
+name in peer mode. Pass `--tcp` to use the first TCP listener instead.
+Before enabling peer login on a Unix-only host, grant administrator access
+to a matching Linux account with access to the socket.
 
 ### Troubleshooting
 

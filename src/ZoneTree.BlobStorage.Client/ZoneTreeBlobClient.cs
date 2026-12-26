@@ -1,8 +1,10 @@
 using System.Net;
 using System.Net.Security;
 using System.Net.Sockets;
+using System.Security.Cryptography.X509Certificates;
 using PureGate.Socket.Fabric;
 using PureGate.Socket.Protocol;
+using PureGate.Socket.Security;
 using PureGate.Socket.Transport;
 using ZoneTree.BlobStorage.Protocol;
 using ZoneTree.Logging;
@@ -20,8 +22,12 @@ public sealed class ZoneTreeBlobClientOptions
   public string UnixSocket { get; init; }
   /// <summary>Case-sensitive name of the server account.</summary>
   public required string UserName { get; init; }
-  /// <summary>Password used to prove the client's identity during the SCRAM handshake.</summary>
-  public required string Password { get; init; }
+  /// <summary>Password for SCRAM. Omit for a Unix peer login or a certificate-only account.</summary>
+  public string Password { get; init; }
+  /// <summary>Client certificate with private key. Implies TLS.</summary>
+  public X509Certificate2 TlsClientCertificate { get; init; }
+  /// <summary>Private CA to trust for the server in place of system roots. Host validation still applies.</summary>
+  public X509Certificate2 TlsRootCertificate { get; init; }
   /// <summary>Request TLS even on loopback. Remote TCP hosts automatically use TLS.</summary>
   public bool UseTls { get; init; }
   /// <summary>Time allowed for the authentication handshake.</summary>
@@ -53,11 +59,18 @@ public sealed partial class ZoneTreeBlobClient
   {
     ArgumentNullException.ThrowIfNull(options);
     ArgumentException.ThrowIfNullOrWhiteSpace(options.UserName);
-    ArgumentException.ThrowIfNullOrEmpty(options.Password);
-    EndPoint endpoint = !string.IsNullOrEmpty(options.UnixSocket)
+    var local = !string.IsNullOrEmpty(options.UnixSocket);
+    if (!local && options.TlsClientCertificate == null)
+      ArgumentException.ThrowIfNullOrEmpty(options.Password);
+    if (options.TlsClientCertificate is { HasPrivateKey: false })
+      throw new ArgumentException("The TLS client certificate requires a private key.");
+    if (local && (options.TlsClientCertificate != null || options.TlsRootCertificate != null || options.UseTls))
+      throw new ArgumentException("TLS options require a TCP connection.");
+    EndPoint endpoint = local
         ? new UnixDomainSocketEndPoint(options.UnixSocket)
         : IPAddress.TryParse(options.Host, out var address) ? new IPEndPoint(address, options.Port) : new DnsEndPoint(options.Host, options.Port);
-    var tls = options.UseTls || endpoint is IPEndPoint ip && !IPAddress.IsLoopback(ip.Address)
+    var tls = options.UseTls || options.TlsClientCertificate != null || options.TlsRootCertificate != null ||
+        endpoint is IPEndPoint ip && !IPAddress.IsLoopback(ip.Address)
         || endpoint is DnsEndPoint && options.Host != "localhost";
     var fabric = new SocketFabricOptions
     {
@@ -68,9 +81,8 @@ public sealed partial class ZoneTreeBlobClient
       HandlerLanes = WireBlobs.HandlerLanes,
       RequestTimeout = Timeout.InfiniteTimeSpan,
       HandshakeTimeout = options.ConnectTimeout,
-      Authenticator = new ScramClientAuthenticator(options.UserName, options.Password),
-      StreamFilter = tls ? new TlsSocketStreamFilter(_ => new SslClientAuthenticationOptions { TargetHost = options.Host },
-          _ => throw new NotSupportedException()) : NoSocketStreamFilter.Shared
+      Authenticator = string.IsNullOrEmpty(options.Password) ? NoSocketAuthenticator.Shared : new ScramClientAuthenticator(options.UserName, options.Password),
+      StreamFilter = tls ? ClientTls(options) : NoSocketStreamFilter.Shared
     };
     var uploads = new UploadStreams();
     var socket = new SocketClient(endpoint, uploads, fabric);
@@ -89,6 +101,24 @@ public sealed partial class ZoneTreeBlobClient
       await socket.DisposeAsync().ConfigureAwait(false);
       throw;
     }
+  }
+
+  static TlsSocketStreamFilter ClientTls(ZoneTreeBlobClientOptions options)
+  {
+    var client = options.TlsClientCertificate == null ? null :
+        SslStreamCertificateContext.Create(options.TlsClientCertificate, null, offline: true);
+    return new(_ => new SslClientAuthenticationOptions
+    {
+      TargetHost = options.Host,
+      ClientCertificateContext = client,
+      CertificateChainPolicy = options.TlsRootCertificate == null ? null : new X509ChainPolicy
+      {
+        TrustMode = X509ChainTrustMode.CustomRootTrust,
+        CustomTrustStore = { options.TlsRootCertificate },
+        RevocationMode = X509RevocationMode.NoCheck,
+        DisableCertificateDownloads = true
+      }
+    }, _ => throw new NotSupportedException());
   }
 
   internal async Task<TReply> CallAsync<TTarget, TRequest, TReply>(WireCall<TRequest, TReply> call, TTarget target,
@@ -137,6 +167,15 @@ public sealed partial class ZoneTreeBlobClient
   /// <summary>Creates a named backup on the server. Requires administrator access.</summary>
   public Task BackupAsync(string name, CancellationToken cancellationToken = default)
       => CallAsync(WireBlobCalls.Backup, WireTarget.None, name, cancellationToken);
+
+  /// <summary>Stops the server after a grace period. Returns the number of busy connections at timeout.</summary>
+  /// <remarks>Requires administrator access. Cancellation stops waiting, leaving the server draining.</remarks>
+  public Task<int> DrainAsync(TimeSpan? timeout = null, CancellationToken cancellationToken = default)
+  {
+    if (timeout < TimeSpan.Zero)
+      throw new ArgumentOutOfRangeException(nameof(timeout));
+    return CallAsync(WireBlobCalls.Drain, WireTarget.None, timeout?.Ticks ?? -1, cancellationToken);
+  }
 
   /// <summary>Stops background work and closes the connection.</summary>
   public async ValueTask DisposeAsync()

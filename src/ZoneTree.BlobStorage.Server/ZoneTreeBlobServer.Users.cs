@@ -13,6 +13,10 @@ public sealed partial class ZoneTreeBlobServer : IBlobUserManagement
       => ChangeAsync(UserChange.WithPassword(UserAction.Create, name, password, permissions ?? new()), cancellationToken);
 
   /// <inheritdoc/>
+  public Task CreateCertificateUserAsync(string name, BlobUserPermissions permissions = null, CancellationToken cancellationToken = default)
+      => ChangeAsync(new(UserAction.CreateCertificate, name, permissions ?? new()), cancellationToken);
+
+  /// <inheritdoc/>
   public Task ChangePasswordAsync(string name, string password, CancellationToken cancellationToken = default)
       => ChangeAsync(UserChange.WithPassword(UserAction.Password, name, password), cancellationToken);
 
