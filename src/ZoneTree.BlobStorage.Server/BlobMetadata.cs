@@ -17,6 +17,8 @@ internal sealed class BlobMetadata : IDisposable
   static readonly byte[] Sequence = CompositeKey.Create(0L, "sequence");
   static readonly byte[] Containers = CompositeKey.Create(0L, "container");
   static readonly byte[] Users = CompositeKey.Create(0L, "user");
+  static readonly byte[] Totals = CompositeKey.Create(0L, "totals");
+  internal static byte[] TotalsKey(long id) => CompositeKey.Create(0L, "totals", id);
   internal static byte[] ContainerKey(long id) => CompositeKey.Create(0L, "container", id);
   static byte[] UserKey(string name) => CompositeKey.Create(0L, "user", name);
 
@@ -137,6 +139,29 @@ internal sealed class BlobMetadata : IDisposable
         add(items[0]);
     }
   }
+
+  /// <summary>
+  /// Takes the totals a clean shutdown saved, by the IDs of their containers. They go from the disk before any record can
+  /// change, so a start after a crash never finds totals from before its last changes.
+  /// </summary>
+  internal async Task<Dictionary<long, byte[]>> TakeTotalsAsync()
+  {
+    var saved = new Dictionary<long, byte[]>();
+    using (var rows = Tree.CreateIterator(IteratorType.NoRefresh))
+    {
+      rows.Seek(Totals);
+      while (rows.Next() && rows.CurrentKey.AsSpan().StartsWith(Totals))
+        saved.Add(CompositeKey.Get<long>(rows.CurrentKey, 2), rows.CurrentValue);
+    }
+    if (saved.Count == 0)
+      return saved;
+    foreach (var id in saved.Keys)
+      Tree.ForceDelete(TotalsKey(id));
+    await SyncAsync().ConfigureAwait(false);
+    return saved;
+  }
+
+  internal void PutTotals(long id, BlobTotals totals) => Tree.Upsert(TotalsKey(id), totals.Encode());
 
   internal void Advance(long id)
   {

@@ -1,3 +1,4 @@
+using ZoneTree.Composite;
 using ZoneTree.Logging;
 
 namespace ZoneTree.BlobStorage.Server;
@@ -94,87 +95,68 @@ internal sealed class BlobContainerStore
       drained.SetResult();
   }
 
+  /// <summary>Whether the store counted its records as it opened, rather than starting from saved totals.</summary>
+  internal bool CountedRecords { get; private set; }
+
   /// <summary>
-  /// Finishes the intents a store that stopped left, then scans the records: counts the blobs, their earlier versions
-  /// and their bytes, the bytes of the parts of uploads that have not ended, the bytes each volume's blobs and parts
-  /// use, reads the volumes, the uploads and the links of
-  /// staged blobs, and finds the parts no upload or blob keeps, and the uploads that ended with their connections,
-  /// which it discards.
+  /// Finishes the intents a store that stopped left, and reads the volumes, the uploads and the links of staged blobs.
+  /// Starts from the totals a clean shutdown saved, or counts every record without them. Then it discards the uploads
+  /// that ended with their connections.
   /// </summary>
-  internal async Task LoadAsync()
+  /// <param name="saved">The saved totals; null for none that can be used.</param>
+  internal async Task LoadAsync(BlobTotals saved)
   {
-    Core.FinishIntents();
-    var multipart = new HashSet<Guid>();
-    var withParts = new HashSet<Guid>();
-    var pending = new HashSet<Guid>();
-    // The bytes of the parts under each write, which count toward the quota for an upload that has not ended.
-    var partBytes = new Dictionary<Guid, long>();
+    // An intent changes records that the saved totals count as they were.
+    if (Core.FinishIntents())
+      saved = null;
     var ephemeral = new List<Guid>();
-    using (var iterator = Core.Records.CreateIterator())
+    try
     {
-      while (iterator.Next())
+      Read(BlobKeys.EveryVolume, (key, value) => Core.Volumes.Load(BlobVolumeRecord.Decode(BlobKeys.ParseVolume(key), value)));
+      Read(BlobKeys.EveryStage, (key, value) => Stages.Track(key, BlobRecord.Decode(key, value)));
+      Read(BlobKeys.EveryUpload, (key, value) =>
       {
-        var key = iterator.CurrentKey;
-        try
-        {
-          switch (BlobKeys.KindOf(key))
-          {
-            case BlobKeys.Blob:
-            case BlobKeys.Version:
-            case BlobKeys.Stage:
-              {
-                var record = BlobRecord.Decode(key, iterator.CurrentValue);
-                Core.Counts.Add(key, record);
-                if (record.HasPartRecords)
-                  multipart.Add(record.WriteId);
-                else if (record.Extents != null)
-                  Core.Volumes.LoadUse(record.Extents);
-                Stages.Track(key, record);
-                break;
-              }
-            case BlobKeys.Part:
-              {
-                var part = BlobPartRecord.Decode(key, iterator.CurrentValue);
-                Core.Volumes.LoadUse(part.Extents);
-                var writeId = BlobKeys.ParsePart(key).WriteId;
-                withParts.Add(writeId);
-                partBytes[writeId] = partBytes.GetValueOrDefault(writeId) + part.Size;
-                break;
-              }
-            case BlobKeys.Upload:
-              {
-                var writeId = BlobKeys.ParseUpload(key);
-                pending.Add(writeId);
-                if (BlobUploadRecord.Decode(key, iterator.CurrentValue).Ephemeral)
-                  ephemeral.Add(writeId);
-                break;
-              }
-            case BlobKeys.Volume:
-              Core.Volumes.Load(BlobVolumeRecord.Decode(BlobKeys.ParseVolume(key), iterator.CurrentValue));
-              break;
-          }
-        }
-        catch (BlobCorruptionException error)
-        {
-          // Skipping a record would let compaction reclaim extents it still owns.
-          throw new InvalidDataException($"Cannot load a damaged record of container '{Name}'.", error);
-        }
-      }
+        if (BlobUploadRecord.Decode(key, value).Ephemeral)
+          ephemeral.Add(BlobKeys.ParseUpload(key));
+      });
     }
-    foreach (var number in Core.Volumes.EndLoad())
-      throw new BlobCorruptionException($"Missing metadata for volume {number} in container '{Name}'.");
-    // The parts of the uploads that have not ended count toward the quota until they do.
-    foreach (var writeId in pending)
-      Core.Counts.AddPending(writeId, partBytes.GetValueOrDefault(writeId));
-    Core.Counts.EndLoad();
-    // Parts that no upload and no blob keeps go, as do the uploads that ended with the connections that began them.
-    foreach (var writeId in withParts)
+    catch (BlobCorruptionException error)
     {
-      if (!multipart.Contains(writeId) && !pending.Contains(writeId))
-        Core.QueueOrphan(writeId);
+      throw new InvalidDataException($"Cannot load a damaged record of container '{Name}'.", error);
     }
+    var totals = saved;
+    if (totals == null || Core.Volumes.LoadUse(totals.Volumes) != null)
+    {
+      CountedRecords = true;
+      totals = BlobTotals.Count(Core.Records, Name);
+      if (Core.Volumes.LoadUse(totals.Volumes) is { } missing)
+        throw new BlobCorruptionException($"A record in container '{Name}' references unavailable volume {missing}.");
+    }
+    Core.Counts.Load(totals);
+    foreach (var writeId in totals.Orphans)
+      Core.QueueOrphan(writeId);
     foreach (var writeId in ephemeral)
       await Uploads.DiscardEndedAsync(writeId).ConfigureAwait(false);
+  }
+
+  void Read(CompositeKeyRange range, Action<byte[], byte[]> load)
+  {
+    using var iterator = Core.Records.CreateIterator();
+    iterator.Seek(range.Lower);
+    while (iterator.Next() && range.Contains(iterator.CurrentKey))
+      load(iterator.CurrentKey.ToArray(), iterator.CurrentValue);
+  }
+
+  /// <summary>
+  /// Ends the store as the server shuts down, and returns what its records add up to; null if an operation still holds
+  /// it, or if its counts may differ from its records. The next start counts them then.
+  /// </summary>
+  internal BlobTotals Close()
+  {
+    // Without the catalog's reference no operation can start, so nothing changes the records after this.
+    if (Interlocked.CompareExchange(ref references, 0, 1) != 1 || Core.NeedsRecount)
+      return null;
+    return Core.Counts.Save(Core.Volumes.Uses(), [.. Core.Orphans]);
   }
 
   internal BlobContainerStatistics Statistics() => Core.Counts.Statistics(Name, Core.Volumes.StoredBytes());

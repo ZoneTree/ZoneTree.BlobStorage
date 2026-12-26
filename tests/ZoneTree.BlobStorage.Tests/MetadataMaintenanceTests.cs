@@ -130,6 +130,7 @@ public sealed class MetadataMaintenanceTests
       DiskSegmentMaxItemCount = 10000,
       MaintainerOptions = { EnablePeriodicCompaction = false, MinimumBottomSegmentsToMerge = 0 }
     });
+    host.DropsTotals = true;
     var files = await host.Storage.CreateContainerAsync("files");
     var core = host.Store("files").Core;
     await files.UploadAsync("sample", "content"u8.ToArray());

@@ -8,7 +8,6 @@ internal sealed class BlobVolumeRegistry(BlobRecords records, string container)
   // Only opening and forgetting volumes change membership. Each volume owns its
   // live count and publishes its state only after the metadata write.
   readonly ConcurrentDictionary<long, Entry> Volumes = new(concurrencyLevel: 1, capacity: 3);
-  readonly Dictionary<long, (long Live, long Reached)> Counted = [];
   long last;
 
   sealed class Entry(BlobVolumeRecord record)
@@ -63,35 +62,29 @@ internal sealed class BlobVolumeRegistry(BlobRecords records, string container)
     }
   }
 
-  // Startup scans the container before accepting requests.
+  // Startup loads the volumes before accepting requests.
   internal void Load(BlobVolumeRecord record)
   {
     Volumes[record.Number] = new Entry(record);
     last = Math.Max(last, record.Number);
   }
 
-  internal void LoadUse(IEnumerable<BlobExtentLocation> extents)
+  /// <summary>
+  /// Counts in the bytes of the loaded volumes that records use. Returns the number of a volume that is missing or
+  /// takes no references, before it counts any; null for none.
+  /// </summary>
+  internal long? LoadUse(BlobTotals.VolumeUse[] uses)
   {
-    foreach (var extent in extents)
-    {
-      var (live, reached) = Counted.GetValueOrDefault(extent.Volume);
-      Counted[extent.Volume] = (live + extent.StoredLength, Math.Max(reached, extent.Offset + extent.StoredLength));
-    }
+    foreach (var use in uses)
+      if (Find(use.Number) is not { State: not BlobVolumeState.Retired })
+        return use.Number;
+    foreach (var use in uses)
+      Volumes[use.Number].TryAccount(use.Live, use.Reached);
+    return null;
   }
 
-  internal long[] EndLoad()
-  {
-    var missing = new List<long>();
-    foreach (var (number, (live, reached)) in Counted)
-    {
-      if (!Volumes.TryGetValue(number, out var entry))
-        missing.Add(number);
-      else if (!entry.TryAccount(live, reached))
-        throw new BlobCorruptionException($"A record in container '{container}' references unavailable volume {number}.");
-    }
-    Counted.Clear();
-    return [.. missing];
-  }
+  internal BlobTotals.VolumeUse[] Uses()
+      => Volumes.Where(pair => pair.Value.Live != 0).Select(pair => new BlobTotals.VolumeUse(pair.Key, pair.Value.Live, pair.Value.Reached)).ToArray();
 
   internal void Account(ReadOnlySpan<BlobExtentLocation> extents) => Adjust(extents, adding: true);
 

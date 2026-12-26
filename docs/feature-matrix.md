@@ -175,7 +175,7 @@ Both `ZoneTreeBlobClient` and `ZoneTreeBlobServer` implement [`IBlobUserManageme
 | Blob write durability | `normal` appends to the WAL before replying. Power loss can undo recent writes. `full` waits for disk sync on every write. | `Storage.Synchronous` defaults to `normal`. Temporary WAL copies cover volume extents up to 64 KiB and can cover up to 512 KiB after a slow flush. In `full`, batch uploads flush the volume instead. See [write durability](storage.md#write-durability). |
 | Explicit WAL sync | Make all previously completed writes durable across containers without starting a checkpoint. | Any authenticated client or the embedded host. |
 | Catalog and account durability | Container settings, permissions and stored logins always wait for WAL sync. | Independent of the blob write policy. |
-| Crash recovery | Replay unfinished multi-key changes, recover volumes and rebuild usage counts. | Automatic on opening the store. |
+| Crash recovery | Replay unfinished multi-key changes, recover volumes and rebuild usage counts. After a clean shutdown, saved counts are loaded instead. | Automatic on opening the store. |
 | Inline storage | Small payloads can live with their metadata. | `InlineSize` defaults to 4 KiB. Zero disables inlining. Maximum 64 KiB. |
 | Volume storage | Larger payloads occupy checksummed extents in per-container files. | `VolumeSize` targets 1 GiB per file by default. Minimum 8 MiB. |
 | Integrity checks | Verify extents and check whole blobs or complete parts as they are read. | Corruption can raise `BlobCorruptionException`. |

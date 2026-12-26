@@ -36,8 +36,18 @@ internal sealed class BlobCounts(BlobStoreCore core)
   /// <summary>The bytes the records hold themselves, which the stored bytes count with the volumes'.</summary>
   internal long InlineBytes => Interlocked.Read(ref inlineBytes);
 
-  // Startup builds all three byte counters before it discards interrupted uploads.
-  internal void EndLoad() => charged = new(bytes + versionBytes + uploadBytes, blobs);
+  /// <summary>Starts from what the records add up to, before the container takes requests.</summary>
+  internal void Load(BlobTotals totals)
+  {
+    (blobs, bytes, versions, versionBytes, inlineBytes) = totals.Used;
+    foreach (var (writeId, pending) in totals.Uploads)
+      AddPending(writeId, pending);
+    charged = new(bytes + versionBytes + uploadBytes, blobs);
+  }
+
+  /// <summary>What the records add up to while no operation changes them, for the volumes' use and the orphans the store gives.</summary>
+  internal BlobTotals Save(BlobTotals.VolumeUse[] volumes, Guid[] orphans)
+      => new(new(blobs, bytes, versions, versionBytes, inlineBytes), volumes, PendingParts.Select(part => (part.Key, part.Value)).ToArray(), orphans);
 
   /// <summary>Counts a version in under a key: a blob for a blob's or a staged blob's key, an earlier version for one's.</summary>
   internal void Add(ReadOnlySpan<byte> key, BlobRecord record) => Count(key, record, 1);

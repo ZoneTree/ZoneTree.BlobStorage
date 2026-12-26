@@ -8,6 +8,12 @@ internal sealed class TestServer(ZoneTreeBlobServerOptions options, string user)
 {
   internal static readonly TimeSpan TestLease = TimeSpan.FromSeconds(1);
   internal TimeSpan Lease => options.Storage.DownloadLease;
+  ZoneTreeBlobServer stopped;
+  /// <summary>
+  /// Whether a stop drops the saved totals, so the next start counts the records as it does after a crash; for a test
+  /// that writes records behind the server's back.
+  /// </summary>
+  internal bool DropsTotals { get; set; }
   internal ZoneTreeBlobServer Server { get; private set; }
   internal BlobDatabase Database => Server.Database;
   internal ZoneTreeBlobClient Storage { get; private set; }
@@ -47,7 +53,50 @@ internal sealed class TestServer(ZoneTreeBlobServerOptions options, string user)
   internal async Task StopAsync()
   {
     await Storage.DisposeAsync();
+    if (stopped == Server)
+      return;
+    stopped = Server;
     await Server.DisposeAsync();
+    await VerifyTotalsAsync();
+  }
+
+  /// <summary>
+  /// Checks that the totals the shutdown saved are what the records add up to. Compaction deletes volumes by them, so
+  /// every test that stops a server checks them for what it did.
+  /// </summary>
+  async Task VerifyTotalsAsync()
+  {
+    using var metadata = await BlobMetadata.OpenAsync(options.DataDirectory, requireExisting: true, options.Storage, options.Logger);
+    if (DropsTotals)
+    {
+      await metadata.TakeTotalsAsync();
+      return;
+    }
+    var containers = new List<ContainerRecord>();
+    metadata.ReadContainers(containers.Add, _ => { });
+    foreach (var container in containers)
+    {
+      if (!metadata.Tree.TryGet(BlobMetadata.TotalsKey(container.Id), out var bytes))
+        continue;
+      var records = new BlobRecords(metadata.Tree, container.Id, metadata.SyncAsync);
+      // The next start finishes an intent that a test left, and counts the records then.
+      using (var intents = records.CreateIterator())
+      {
+        intents.Seek(BlobKeys.EveryIntent.Lower);
+        if (intents.Next() && BlobKeys.EveryIntent.Contains(intents.CurrentKey))
+          continue;
+      }
+      var saved = BlobTotals.Decode(bytes);
+      var counted = BlobTotals.Count(records, container.Name);
+      Assert.That(saved.Used, Is.EqualTo(counted.Used), container.Name);
+      Assert.That(saved.Volumes.Select(volume => (volume.Number, volume.Live)),
+          Is.EquivalentTo(counted.Volumes.Select(volume => (volume.Number, volume.Live))), container.Name);
+      // Blobs that went may have reached further into a volume than those that are left.
+      foreach (var volume in counted.Volumes)
+        Assert.That(saved.Volumes.Single(other => other.Number == volume.Number).Reached, Is.GreaterThanOrEqualTo(volume.Reached), container.Name);
+      Assert.That(saved.Uploads.Where(upload => upload.Bytes != 0), Is.EquivalentTo(counted.Uploads.Where(upload => upload.Bytes != 0)), container.Name);
+      Assert.That(saved.Orphans, Is.SupersetOf(counted.Orphans), container.Name);
+    }
   }
 
   internal async Task RestartAsync()

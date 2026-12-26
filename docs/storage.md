@@ -17,8 +17,10 @@ write-ahead log (WAL). The file names below are relative to the daemon root.
 
 Keep the entire root on persistent local storage. Do not copy individual
 live files as a backup. Startup takes an exclusive lock, validates the catalog,
-replays unfinished multi-record operations, rebuilds usage counts, restores
+replays unfinished multi-record operations, loads usage counts, restores
 pending extents and discards temporary uploads left by closed connections.
+A clean shutdown saves the usage counts. After a crash, startup rebuilds
+them by reading every record, so it takes longer the more blobs there are.
 Explicit multipart uploads can resume by ID. Checksums detect corruption
 while reading data.
 Recovery from lost or damaged data requires a separate backup.
@@ -34,7 +36,9 @@ has identical blob names.
 
 `WriteAheadLogMode.Shared` keeps journal entries ordered across memory
 segments. A multi-key change records an intent first. Recovery finishes
-any remaining intents before rebuilding usage and quota counts.
+any remaining intents before it rebuilds usage and quota counts. The counts
+that a clean shutdown saved are removed durably before the next startup
+accepts a change, so a crash never leaves outdated counts behind.
 
 If a metadata write fails and the server is certain that it stored nothing,
 the container continues to work. If the outcome is uncertain, the container

@@ -18,6 +18,7 @@ internal sealed class BlobStoreCore
   long lastIntent;
   volatile bool deleted;
   volatile bool unfinished;
+  volatile bool miscounted;
 
   internal BlobStoreCore(BlobDatabase blobs, ContainerRecord record, BlobRecords records)
   {
@@ -66,6 +67,12 @@ internal sealed class BlobStoreCore
   /// </summary>
   internal bool HasUnfinishedChange => unfinished;
 
+  /// <summary>
+  /// Whether the counts may differ from the records: after an unfinished change, or once a change replaced a record
+  /// that cannot be read, whose part of the counts is unknown.
+  /// </summary>
+  internal bool NeedsRecount => unfinished || miscounted;
+
   /// <summary>The versions whose parts no record holds any more.</summary>
   internal ICollection<Guid> Orphans => OrphanWrites.Keys;
 
@@ -107,7 +114,7 @@ internal sealed class BlobStoreCore
 
   /// <summary>
   /// Reads the record a write replaces; null if no blob is under the key, or for a record that cannot be read, which
-  /// the write replaces as well and the counts never held.
+  /// the write replaces as well. The next start counts the records again then.
   /// </summary>
   internal BlobRecord FindReplaced(byte[] key, out bool exists)
   {
@@ -120,6 +127,7 @@ internal sealed class BlobStoreCore
     }
     catch (BlobCorruptionException error)
     {
+      miscounted = true;
       Blobs.Logger.LogError($"The record that a write replaces in container '{Name}' is corrupt. The write replaces it.", error);
       return null;
     }
@@ -415,7 +423,7 @@ internal sealed class BlobStoreCore
 
   /// <summary>
   /// What a key holds before a change, as the counts hold it: a blob's or a part's record; null for none, for a key
-  /// that counts nothing, and for a record that cannot be read, which the counts never held.
+  /// that counts nothing, and for a record that cannot be read, after which the next start counts the records again.
   /// </summary>
   object ReadOld(byte[] key)
   {
@@ -432,6 +440,7 @@ internal sealed class BlobStoreCore
     }
     catch (BlobCorruptionException error)
     {
+      miscounted = true;
       Blobs.Logger.LogError($"The record that a change replaces in container '{Name}' is corrupt. The change replaces it.", error);
       return null;
     }
@@ -549,9 +558,9 @@ internal sealed class BlobStoreCore
   /// <summary>
   /// Finishes the intents a store that stopped left, in the order they were written, as the store opens and before it
   /// reads any other record: each key is written as its intent says, which a change that applied in part writes again
-  /// to the same values, then the intent goes.
+  /// to the same values, then the intent goes. Returns whether any changed records.
   /// </summary>
-  internal void FinishIntents()
+  internal bool FinishIntents()
   {
     var intents = new List<(byte[] Key, byte[] Value)>();
     using (var iterator = Records.CreateIterator())
@@ -560,6 +569,7 @@ internal sealed class BlobStoreCore
       while (iterator.Next() && BlobKeys.EveryIntent.Contains(iterator.CurrentKey))
         intents.Add((iterator.CurrentKey.ToArray(), iterator.CurrentValue));
     }
+    var changed = false;
     foreach (var (key, value) in intents)
     {
       lastIntent = Math.Max(lastIntent, BlobKeys.ParseIntent(key));
@@ -574,9 +584,11 @@ internal sealed class BlobStoreCore
         Blobs.Logger.LogError($"The {BlobKeys.Describe(key)} of container '{Name}' is malformed. It changes nothing and stays.", error);
         continue;
       }
-      foreach (var (changed, bytes) in changes)
-        Write(changed, bytes);
+      changed = true;
+      foreach (var (target, bytes) in changes)
+        Write(target, bytes);
       Records.Delete(key);
     }
+    return changed;
   }
 }

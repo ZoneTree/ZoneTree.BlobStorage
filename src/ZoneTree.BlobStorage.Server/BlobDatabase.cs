@@ -36,6 +36,7 @@ internal sealed partial class BlobDatabase : IAsyncDisposable
   readonly AsyncGate reclaiming = new();
   readonly AsyncGate rounds = new();
   readonly List<Task> cleanups = [];
+  bool loaded;
 
   internal BlobMetadata Metadata { get; }
   internal BlobMetadataMaintenance Maintenance { get; }
@@ -70,14 +71,19 @@ internal sealed partial class BlobDatabase : IAsyncDisposable
       List<long> dropped = [];
       metadata.ReadContainers(item => database.catalog = database.catalog.Add(database.NewEntry(item)), dropped.Add);
       Directory.CreateDirectory(database.Volumes.Directory);
+      var totals = await metadata.TakeTotalsAsync().ConfigureAwait(false);
       foreach (var store in database.Snapshot())
       {
-        await store.LoadAsync().ConfigureAwait(false);
+        var saved = totals.GetValueOrDefault(store.Id);
+        await store.LoadAsync(saved == null ? null : BlobTotals.Decode(saved)).ConfigureAwait(false);
+        if (saved != null && store.CountedRecords)
+          database.Logger.LogWarning($"The saved totals of container '{store.Name}' could not be used. Its records were counted.");
         database.Recovery.Replay(store);
         database.RecoverVolumes(store);
       }
       foreach (var id in dropped)
         database.ScheduleCleanup(id);
+      database.loaded = true;
       return database;
     }
     catch
@@ -366,7 +372,27 @@ internal sealed partial class BlobDatabase : IAsyncDisposable
       await Task.WhenAll(cleanups).ConfigureAwait(false);
       await Recovery.DrainAsync().ConfigureAwait(false);
       Volumes.Dispose();
+      if (loaded)
+        SaveTotals();
     }
     finally { Metadata.Dispose(); }
+  }
+
+  // Nothing changes the records any more. A container without saved totals only
+  // takes longer to open, so a failure here does not fail the shutdown.
+  void SaveTotals()
+  {
+    foreach (var store in Snapshot())
+    {
+      try
+      {
+        if (store.Close() is { } totals)
+          Metadata.PutTotals(store.Id, totals);
+      }
+      catch (Exception error)
+      {
+        Logger.LogWarning($"Could not save the totals of container '{store.Name}'. The next start counts its records. {error.Message}");
+      }
+    }
   }
 }
