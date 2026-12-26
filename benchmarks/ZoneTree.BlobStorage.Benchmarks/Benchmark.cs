@@ -6,6 +6,8 @@ sealed class Benchmark(ZoneTreeBlobClient client, Process process, Process daemo
 {
   const int MiB = 1024 * 1024;
   int round;
+  double clientPeak;
+  double serverPeak;
   int Concurrency => options.Workload == "raw" ? 1 : options.Concurrency;
 
   internal async Task RunAsync(int number)
@@ -171,8 +173,12 @@ sealed class Benchmark(ZoneTreeBlobClient client, Process process, Process daemo
 
     process.Refresh();
     daemon.Refresh();
-    var clientPeak = process.PeakWorkingSet64 / (double)MiB;
-    var serverPeak = daemon.PeakWorkingSet64 / (double)MiB;
+    // Linux RSS counters are approximate and the reported high-water mark
+    // can fluctuate slightly. Keep the highest value observed since startup.
+    var clientRss = process.WorkingSet64 / (double)MiB;
+    var serverRss = daemon.WorkingSet64 / (double)MiB;
+    clientPeak = Math.Max(clientPeak, Math.Max(clientRss, process.PeakWorkingSet64 / (double)MiB));
+    serverPeak = Math.Max(serverPeak, Math.Max(serverRss, daemon.PeakWorkingSet64 / (double)MiB));
     Array.Sort(samples);
     double Percentile(int p) => samples[(count * p - 1) / 100] * 1000.0 / Stopwatch.Frequency;
     var workers = Math.Min(count, Concurrency);
@@ -183,6 +189,6 @@ sealed class Benchmark(ZoneTreeBlobClient client, Process process, Process daemo
     var p99 = Percentile(99);
     Console.WriteLine($"{name,-10} {size / 1024,7} {workers,9} {count,9} {seconds,10:F3} {rate,11:F0} {bandwidth,9} {p50,9:F3} {p95,9:F3} {p99,9:F3} {sync,9} {clientPeak,16:F1} {serverPeak,16:F1}");
     csv.WriteLine($"{revision},{round},{name},{size},{workers},{count},{seconds:F6},{rate:F2},{bandwidth},{p50:F4},{p95:F4},{p99:F4},{sync}," +
-        $"{clientCpu:F2},{serverCpu:F2},{process.WorkingSet64 / (double)MiB:F1},{daemon.WorkingSet64 / (double)MiB:F1},{clientPeak:F1},{serverPeak:F1}");
+        $"{clientCpu:F2},{serverCpu:F2},{clientRss:F1},{serverRss:F1},{clientPeak:F1},{serverPeak:F1}");
   }
 }
