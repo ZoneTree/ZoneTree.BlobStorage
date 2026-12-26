@@ -18,7 +18,7 @@ database on a particular drive. Allow 20 GiB free for the full three-round run.
 
 ## Linux x64 measurements, 2026-12-26
 
-[Revision d699674](https://github.com/ZoneTree/ZoneTree.BlobStorage/commit/d6996741ab3ed08199284a44fddc6578098d6f75)
+[Revision 9f2c4a7](https://github.com/ZoneTree/ZoneTree.BlobStorage/commit/9f2c4a71db7240c1054082ed21c650b07e83b323)
 ran on an Intel Core Ultra 7 265KF with 20 logical CPUs, 62 GiB available to
 Linux, a Samsung 9100 PRO 1 TB NVMe drive with ext4, kernel 7.3.0-15-generic
 and SDK 11.0.101. Both processes shared the machine. Sixteen workers shared
@@ -41,27 +41,29 @@ failure before sync. Downloads read just-uploaded data with warm caches.
 
 | Operation | Payload | Count/round | Ops/s | MiB/s | p50 ms | p95 ms | p99 ms | Sync ms |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
-| upload | 1 KiB | 20,000 | 194,602 | 190.04 | 0.060 | 0.173 | 0.399 | 5.972 |
-| download | 1 KiB | 20,000 | 214,554 | 209.52 | 0.052 | 0.156 | 0.265 | — |
-| upload | 4 KiB | 20,000 | 120,540 | 470.86 | 0.104 | 0.250 | 0.500 | 23.412 |
-| download | 4 KiB | 20,000 | 173,032 | 675.90 | 0.073 | 0.181 | 0.265 | — |
-| upload | 64 KiB | 16,384 | 3,113 | 194.56 | 5.063 | 5.708 | 7.206 | 2.771 |
-| download | 64 KiB | 16,384 | 33,028 | 2,064.26 | 0.446 | 0.812 | 1.200 | — |
-| upload | 1 MiB | 1,024 | 947 | 946.65 | 8.957 | 63.727 | 102.323 | 2.669 |
-| download | 1 MiB | 1,024 | 1,354 | 1,354.40 | 3.577 | 49.603 | 53.244 | — |
-| upload | 4 MiB | 256 | 253 | 1,013.10 | 43.598 | 148.766 | 153.957 | 2.772 |
-| download | 4 MiB | 256 | 418 | 1,672.56 | 23.851 | 78.254 | 83.343 | — |
-| upload | 16 MiB | 64 | 62 | 994.01 | 251.089 | 301.336 | 311.812 | 2.764 |
-| download | 16 MiB | 64 | 124 | 1,976.38 | 121.930 | 155.909 | 215.218 | — |
-| head | — | 20,000 | 250,526 | — | 0.042 | 0.132 | 0.197 | — |
-| list | — | 20,000 | 90,379 | — | 0.144 | 0.344 | 0.601 | — |
-| rename | — | 20,000 | 167,499 | — | 0.073 | 0.206 | 0.341 | 12.754 |
-| delete | — | 20,000 | 230,728 | — | 0.048 | 0.144 | 0.215 | 3.240 |
-| append | 1 KiB | 20,000 | 3,216 | 3.14 | 4.891 | 5.446 | 6.866 | 5.640 |
+| upload | 1 KiB | 20,000 | 104,600 | 102.15 | 0.059 | 0.187 | 0.418 | 13.599 |
+| download | 1 KiB | 20,000 | 245,473 | 239.72 | 0.048 | 0.140 | 0.209 | — |
+| upload | 4 KiB | 20,000 | 140,841 | 550.16 | 0.092 | 0.227 | 0.492 | 23.457 |
+| download | 4 KiB | 20,000 | 189,840 | 741.56 | 0.068 | 0.158 | 0.227 | — |
+| upload | 64 KiB | 16,384 | 4,447 | 277.93 | 3.512 | 3.970 | 4.610 | 3.002 |
+| download | 64 KiB | 16,384 | 35,823 | 2,238.93 | 0.408 | 0.762 | 1.089 | — |
+| upload | 1 MiB | 1,024 | 860 | 859.71 | 9.379 | 60.217 | 90.769 | 2.743 |
+| download | 1 MiB | 1,024 | 1,948 | 1,947.69 | 3.570 | 51.028 | 61.116 | — |
+| upload | 4 MiB | 256 | 246 | 983.56 | 40.961 | 133.304 | 146.704 | 2.852 |
+| download | 4 MiB | 256 | 399 | 1,596.93 | 25.532 | 72.727 | 76.295 | — |
+| upload | 16 MiB | 64 | 63 | 1,006.00 | 225.746 | 259.342 | 366.805 | 3.377 |
+| download | 16 MiB | 64 | 146 | 2,328.69 | 105.485 | 148.987 | 178.551 | — |
+| head | — | 20,000 | 272,656 | — | 0.040 | 0.129 | 0.180 | — |
+| list | — | 20,000 | 94,952 | — | 0.128 | 0.350 | 0.543 | — |
+| rename | — | 20,000 | 179,845 | — | 0.066 | 0.195 | 0.357 | 12.781 |
+| delete | — | 20,000 | 240,788 | — | 0.044 | 0.130 | 0.195 | 3.377 |
+| append | 1 KiB | 20,000 | 5,190 | 5.07 | 3.032 | 3.580 | 4.045 | 5.493 |
 
-This is a quick pass. Some rows finished in under 100 ms. Each 16 MiB row
-has only 64 samples, so its p99 is the slowest request in that round.
-Increase `--mib` for more large-object samples.
+This is a quick pass. Some rows finished in under 100 ms. For example,
+1 KiB uploads ranged from 90,073 to 193,723 ops/s across the three rounds.
+Use the longer run below for inline throughput. Each 16 MiB row has only
+64 samples, so its p99 is the slowest request in that round. Increase
+`--mib` for more large-object samples.
 
 ## Longer run for inline blobs
 
@@ -77,10 +79,10 @@ of the suite.
 
 | Operation | Payload | Count/round | Ops/s | MiB/s | p50 ms | p95 ms | p99 ms | Sync ms |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
-| upload | 1 KiB | 500,000 | 180,548 | 176.32 | 0.065 | 0.178 | 0.303 | 21.029 |
-| download | 1 KiB | 500,000 | 218,890 | 213.76 | 0.049 | 0.153 | 0.273 | — |
-| upload | 4 KiB | 500,000 | 133,742 | 522.43 | 0.100 | 0.237 | 0.385 | 23.500 |
-| download | 4 KiB | 500,000 | 142,254 | 555.68 | 0.066 | 0.193 | 0.360 | — |
+| upload | 1 KiB | 500,000 | 185,064 | 180.73 | 0.061 | 0.171 | 0.299 | 15.327 |
+| download | 1 KiB | 500,000 | 217,565 | 212.47 | 0.049 | 0.153 | 0.267 | — |
+| upload | 4 KiB | 500,000 | 133,370 | 520.97 | 0.100 | 0.240 | 0.396 | 14.894 |
+| download | 4 KiB | 500,000 | 149,077 | 582.33 | 0.066 | 0.193 | 0.375 | — |
 
 ## What the runner measures
 
