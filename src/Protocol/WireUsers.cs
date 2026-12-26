@@ -30,12 +30,13 @@ internal static class WireUsers
           writer.WriteBool(user.CanCreate);
           writer.WriteBool(user.IsDisabled);
           writer.WriteBool(user.IsCertificateOnly);
+          writer.WriteBool(user.CanBackUp);
         }
       }, static (ref FormatReader reader) =>
       {
         List<BlobUserInfo> users = [];
         for (var remaining = reader.ReadCount(); remaining > 0; --remaining)
-          users.Add(new(reader.ReadString(), reader.ReadBool(), reader.ReadBool(), reader.ReadBool()) { IsCertificateOnly = reader.ReadBool() });
+          users.Add(new(reader.ReadString(), reader.ReadBool(), reader.ReadBool(), reader.ReadBool()) { IsCertificateOnly = reader.ReadBool(), CanBackUp = reader.ReadBool() });
         return users;
       }));
 
@@ -49,6 +50,7 @@ internal static class WireUsers
         {
           writer.WriteBool(change.Grants.IsAdmin);
           writer.WriteBool(change.Grants.CanCreate);
+          writer.WriteBool(change.Grants.CanBackUp);
         }
         if (change.Action is UserAction.Create or UserAction.Password)
           writer.WriteString(change.Verifier);
@@ -57,7 +59,7 @@ internal static class WireUsers
         var action = (UserAction)reader.ReadByte();
         var name = reader.ReadString();
         var grants = action is UserAction.Create or UserAction.CreateCertificate or UserAction.Permissions
-            ? new BlobUserPermissions { IsAdmin = reader.ReadBool(), CanCreate = reader.ReadBool() } : null;
+            ? new BlobUserPermissions { IsAdmin = reader.ReadBool(), CanCreate = reader.ReadBool(), CanBackUp = reader.ReadBool() } : null;
         var verifier = action is UserAction.Create or UserAction.Password ? reader.ReadString() : null;
         return new(action, name, grants, verifier);
       }), Fields.Flag);

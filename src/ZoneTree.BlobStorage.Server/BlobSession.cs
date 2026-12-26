@@ -14,6 +14,11 @@ internal sealed class BlobSession(ZoneTreeBlobUser user, int maxUploads, SocketP
   internal ZoneTreeBlobUser User => Volatile.Read(ref current) ?? throw new UnauthorizedAccessException("The session was revoked.");
   internal bool Admin => User.IsAdmin;
   internal bool CanCreate => User.CanCreate;
+  internal void DemandBackUp()
+  {
+    if (User is { IsAdmin: false, CanBackUp: false })
+      throw new UnauthorizedAccessException("Backing up the server requires a login with that permission.");
+  }
   internal bool IsRevoked => Volatile.Read(ref current) == null;
   internal void Revoke() => Interlocked.Exchange(ref current, null);
 
@@ -40,6 +45,7 @@ internal sealed class BlobSession(ZoneTreeBlobUser user, int maxUploads, SocketP
   readonly Lock gate = new();
   readonly Dictionary<long, BlobPieceWriter> writes = [];
   readonly Dictionary<Guid, BlobContainerStore> ephemeral = [];
+  BackupSnapshot snapshot;
   long next;
   bool disposed;
 
@@ -88,8 +94,36 @@ internal sealed class BlobSession(ZoneTreeBlobUser user, int maxUploads, SocketP
       ephemeral.Remove(id);
   }
 
+  /// <summary>Holds a snapshot until its client ends it or leaves.</summary>
+  internal void Hold(BackupSnapshot taken)
+  {
+    lock (gate)
+      if (!disposed && snapshot == null)
+      {
+        snapshot = taken;
+        return;
+      }
+    taken.Dispose();
+    throw new InvalidOperationException("The connection cannot begin another backup.");
+  }
+
+  internal BackupSnapshot Snapshot(Guid id)
+  {
+    lock (gate)
+      return snapshot is { } held && held.Info.Id == id ? held : throw new InvalidOperationException("The backup ended.");
+  }
+
+  internal void Release(BackupSnapshot held)
+  {
+    lock (gate)
+      if (snapshot == held)
+        snapshot = null;
+    held.Dispose();
+  }
+
   public async ValueTask DisposeAsync()
   {
+    BackupSnapshot held;
     BlobPieceWriter[] writers;
     KeyValuePair<Guid, BlobContainerStore>[] uploads;
     lock (gate)
@@ -101,7 +135,9 @@ internal sealed class BlobSession(ZoneTreeBlobUser user, int maxUploads, SocketP
       uploads = [.. ephemeral];
       writes.Clear();
       ephemeral.Clear();
+      (held, snapshot) = (snapshot, null);
     }
+    held?.Dispose();
     foreach (var writer in writers)
       writer.Dispose();
     foreach (var (id, store) in uploads)

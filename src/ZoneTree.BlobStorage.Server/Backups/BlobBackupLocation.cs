@@ -1,5 +1,6 @@
 using System.Security.Authentication;
 using ZoneTree.BlobStorage.Client;
+using ZoneTree.Logging;
 
 namespace ZoneTree.BlobStorage.Server;
 
@@ -36,9 +37,65 @@ public sealed class BlobBackupLocation
     return new(null, server, container);
   }
 
+  internal bool IsDirectory => directory != null;
+
   /// <summary>The directory, or the server and the container.</summary>
-  public override string ToString() => directory ?? (server.UnixSocket is { Length: > 0 } socket ? $"unix:{socket}/{container}"
-      : $"{(server.Host.Contains(':') ? $"[{server.Host}]" : server.Host)}:{server.Port}/{container}");
+  public override string ToString() => directory ?? $"{Describe(server)}/{container}";
+
+  internal static string Describe(ZoneTreeBlobClientOptions server) => server.UnixSocket is { Length: > 0 } socket ? $"unix:{socket}"
+      : $"{(server.Host.Contains(':') ? $"[{server.Host}]" : server.Host)}:{server.Port}";
+
+  void RequireDirectory()
+  {
+    if (!IsDirectory)
+      throw new InvalidOperationException($"Only the server that backs up to {this} can change its backups.");
+  }
+
+  /// <summary>
+  /// Backs up another server into this directory, over a connection that this side opens. It copies only what the
+  /// directory does not have yet. One that is interrupted leaves no backup behind, and the next one continues with what
+  /// it had copied.
+  /// </summary>
+  /// <param name="source">The server, and a login that may back it up.</param>
+  /// <param name="name">A name that keeps the backup until it is deleted. Without one, it is named after its time and the retention rules apply to it.</param>
+  /// <param name="options">The retention rules and the speed limit. The location and the interval stay unset.</param>
+  /// <param name="takeOver">Uses the directory although it has the backups of another storage, which can then no longer back up there.</param>
+  /// <param name="cancellationToken">Stops the backup.</param>
+  /// <exception cref="InvalidOperationException">The name is taken, or the directory is not one that the backups of this server can go to.</exception>
+  /// <exception cref="IOException">The server failed or refused, or another process is writing to the directory.</exception>
+  public Task<BlobBackup> PullAsync(ZoneTreeBlobClientOptions source, string name = null, BlobBackupOptions options = null, bool takeOver = false,
+      CancellationToken cancellationToken = default) => PullAsync(source, name, options, takeOver, null, new(), cancellationToken);
+
+  internal Task<BlobBackup> PullAsync(ZoneTreeBlobClientOptions source, string name, BlobBackupOptions options, bool takeOver, string refusal,
+      WorkCounts work, CancellationToken token)
+  {
+    ArgumentNullException.ThrowIfNull(source);
+    RequireDirectory();
+    options ??= new();
+    options.Validate();
+    if (options.Location != null || options.Interval != null)
+      throw new ArgumentException("A single backup takes no location or interval.", nameof(options));
+    if (name != null)
+      BackupNames.ValidateNew(name);
+    return BackupPull.RunAsync(new(this, options, new ConsoleLogger(), work), source, this, name, takeOver, refusal, token);
+  }
+
+  /// <summary>Deletes a backup in a directory and the space only it uses, without the server it is of.</summary>
+  /// <exception cref="InvalidOperationException">There is no such backup, or the location is on a server.</exception>
+  /// <exception cref="IOException">Another process is writing to the directory.</exception>
+  public Task DeleteAsync(string name, CancellationToken cancellationToken = default)
+  {
+    BackupNames.ValidatePoint(name);
+    return ChangeAsync((writer, target, store) => writer.DeleteAsync(target, store, name, cancellationToken), cancellationToken);
+  }
+
+  Task<BlobBackup> ChangeAsync(Func<BackupWriter, IBackupTarget, Guid, Task<BlobBackup>> change, CancellationToken token)
+  {
+    RequireDirectory();
+    var writer = new BackupWriter(this, new(), new ConsoleLogger(), new());
+    return UseAsync(create: false, async target =>
+        await change(writer, target, await writer.ReadStoreAsync(target, token).ConfigureAwait(false)).ConfigureAwait(false), token);
+  }
 
   /// <summary>Lists the backups, newest first.</summary>
   /// <exception cref="DirectoryNotFoundException">There is no such directory or container.</exception>
@@ -47,11 +104,16 @@ public sealed class BlobBackupLocation
 
   /// <summary>Reads everything a backup needs and checks it.</summary>
   /// <param name="name">The backup, or null for the newest one.</param>
+  /// <param name="removeDamaged">
+  /// Deletes what turns out damaged in a directory, so the next backup copies it again if its server still has it. Every
+  /// backup that needs it stays incomplete until then.
+  /// </param>
   /// <param name="cancellationToken">Stops the check.</param>
   /// <exception cref="InvalidDataException">Something is missing or damaged. The message names it.</exception>
   /// <exception cref="InvalidOperationException">There is no such backup.</exception>
-  public Task<BlobBackup> VerifyAsync(string name = null, CancellationToken cancellationToken = default)
-      => UseAsync(create: false, target => BackupReader.VerifyAsync(target, name, removeDamaged: false, cancellationToken), cancellationToken);
+  public Task<BlobBackup> VerifyAsync(string name = null, bool removeDamaged = false, CancellationToken cancellationToken = default)
+      => removeDamaged ? ChangeAsync((writer, target, store) => writer.RepairAsync(target, store, name, cancellationToken), cancellationToken)
+          : UseAsync(create: false, target => BackupReader.VerifyAsync(target, name, removeDamaged: false, cancellationToken), cancellationToken);
 
   /// <summary>Restores a backup to a new data directory, which appears once it is complete.</summary>
   /// <param name="name">The backup, or null for the newest one.</param>

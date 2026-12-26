@@ -420,7 +420,7 @@ foreach (var account in await users.GetUsersAsync())
 
 | Method | Effect |
 | --- | --- |
-| `SetPermissionsAsync` | Replaces both `IsAdmin` and `CanCreate`. Omitted flags default to false. Connected users see the change on the next request. |
+| `SetPermissionsAsync` | Replaces `IsAdmin`, `CanCreate` and `CanBackUp`, which allows only [pulling backups](backup.md#pull-backups-to-your-own-machine) of the server. Omitted flags default to false. Connected users see the change on the next request. |
 | `CreateCertificateUserAsync` | Creates a certificate-only account for a VerifyFull listener. |
 | `ChangePasswordAsync` | Converts a certificate-only account to a password account. Preserves grants and disabled status. Reconnect with the new password. |
 | `DisableUserAsync` / `EnableUserAsync` | Blocks or allows login while preserving existing grants. |

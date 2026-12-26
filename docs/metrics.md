@@ -204,6 +204,9 @@ and then reads its data with `blob.extent.read`.
 | `ztblob_backup_sent_bytes_total` | | Bytes that backups sent to their location. |
 | `ztblob_backup_last_duration_seconds` | | How long the last completed backup took, in whole seconds. Absent until one completes. |
 | `ztblob_backup_last_success_timestamp_seconds` | | Time of the last completed backup, also after a restart. Absent without one. |
+| `ztblob_backup_last_pulled_timestamp_seconds` | | When a client last completed a backup it [pulled](backup.md#pull-backups-to-your-own-machine) from this server, also after a restart. Absent without one. |
+| `ztblob_pulls_total` | `location`, `result` | Scheduled pulls of other servers by this one: `ok` or `failed`. Absent without any. |
+| `ztblob_pull_last_success_timestamp_seconds` | `location` | Time of the last completed pull, also after a restart. Absent without one. |
 
 ### Containers
 
@@ -267,6 +270,9 @@ groups:
         expr: ztblob_build_info unless on (instance) ztblob_backup_last_success_timestamp_seconds
         for: 1d
 ```
+
+If another machine pulls the backups, use
+`ztblob_backup_last_pulled_timestamp_seconds` in the last two rules.
 
 These queries are a starting point for a dashboard.
 

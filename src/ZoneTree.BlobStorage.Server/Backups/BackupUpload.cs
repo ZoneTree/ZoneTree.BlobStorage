@@ -40,6 +40,16 @@ internal sealed class BackupUpload(IBackupTarget target, RateLimit rate, WorkCou
 
   internal void Remove(IEnumerable<string> names) => objects.ExceptWith(names);
 
+  /// <summary>The hashes of the chunks that the location has, one after the other.</summary>
+  internal byte[] StoredChunks()
+  {
+    var names = objects.Where(static name => name.StartsWith(BackupNames.Records, StringComparison.Ordinal)).ToArray();
+    var hashes = new byte[names.Length * RecordChunks.HashLength];
+    for (var i = 0; i < names.Length; ++i)
+      Convert.FromHexString(names[i].AsSpan(names[i].LastIndexOf('/') + 1), hashes.AsSpan(i * RecordChunks.HashLength), out _, out _);
+    return hashes;
+  }
+
   internal IReadOnlyDictionary<long, long> PiecesOf(string volume) => pieces.GetValueOrDefault(volume);
 
   void Count(long bytes)
@@ -55,12 +65,21 @@ internal sealed class BackupUpload(IBackupTarget target, RateLimit rate, WorkCou
     Count(content.Length);
   }
 
-  internal async Task SendAsync(string path, string name, VolumePiece piece, CancellationToken token)
+  internal async Task SendAsync(string name, Stream piece, CancellationToken token)
   {
-    using var file = File.OpenHandle(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete);
-    var content = new VolumePieces.Source(file, name, piece, rate);
+    var content = new Counted(rate.Limit(piece), this);
     await using (content.ConfigureAwait(false))
       await target.WriteAsync(name, content, token).ConfigureAwait(false);
-    Count(piece.Length + VolumePieces.TrailerLength);
+  }
+
+  /// <summary>Counts a piece as it goes, as a large one takes minutes on a slow connection.</summary>
+  sealed class Counted(Stream content, BackupUpload upload) : StreamWrapper(content)
+  {
+    public override async ValueTask<int> ReadAsync(Memory<byte> buffer, CancellationToken cancellationToken = default)
+    {
+      var read = await Content.ReadAsync(buffer, cancellationToken).ConfigureAwait(false);
+      upload.Count(read);
+      return read;
+    }
   }
 }

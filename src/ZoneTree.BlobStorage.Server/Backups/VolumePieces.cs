@@ -47,15 +47,15 @@ internal static class VolumePieces
     return pieces;
   }
 
-  static XxHash3 HashOf(string name)
+  internal static XxHash3 HashOf(string name)
   {
     var hash = new XxHash3();
     hash.Append(Encoding.UTF8.GetBytes(name));
     return hash;
   }
 
-  /// <summary>Reads a piece from the file of its volume, no faster than a rate allows, and its trailer after it.</summary>
-  internal sealed class Source(SafeFileHandle file, string name, VolumePiece piece, RateLimit rate) : Stream
+  /// <summary>Reads a piece from the file of its volume, which it owns, and its trailer after it.</summary>
+  internal sealed class Source(SafeFileHandle file, string name, VolumePiece piece) : ReadOnlyStream
   {
     readonly XxHash3 hash = HashOf(name);
     long position = piece.Start;
@@ -72,7 +72,6 @@ internal static class VolumePieces
           throw new IOException($"A volume ends at byte {position}, before the end of '{name}'.");
         hash.Append(buffer.Span[..count]);
         position += count;
-        await rate.WaitAsync(count, cancellationToken).ConfigureAwait(false);
         return count;
       }
       var trailer = new byte[TrailerLength];
@@ -84,19 +83,12 @@ internal static class VolumePieces
       return rest.Length;
     }
 
-    public override Task<int> ReadAsync(byte[] buffer, int offset, int count, CancellationToken cancellationToken)
-        => ReadAsync(buffer.AsMemory(offset, count), cancellationToken).AsTask();
-
-    public override bool CanRead => true;
-    public override bool CanSeek => false;
-    public override bool CanWrite => false;
-    public override long Length => throw new NotSupportedException();
-    public override long Position { get => throw new NotSupportedException(); set => throw new NotSupportedException(); }
-    public override void Flush() { }
-    public override int Read(byte[] buffer, int offset, int count) => throw new NotSupportedException();
-    public override long Seek(long offset, SeekOrigin origin) => throw new NotSupportedException();
-    public override void SetLength(long value) => throw new NotSupportedException();
-    public override void Write(byte[] buffer, int offset, int count) => throw new NotSupportedException();
+    protected override void Dispose(bool disposing)
+    {
+      if (disposing)
+        file.Dispose();
+      base.Dispose(disposing);
+    }
   }
 
   /// <summary>

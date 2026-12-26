@@ -10,6 +10,8 @@ public sealed class ZoneTreeBlobUser
   public bool IsAdmin { get; }
   /// <summary>Whether the user has an explicit grant to create containers.</summary>
   public bool CanCreate { get; }
+  /// <summary>Whether the user has an explicit grant to back up the server, which reads all containers.</summary>
+  public bool CanBackUp { get; }
   /// <summary>SCRAM salt for use when persisting this account.</summary>
   public ReadOnlyMemory<byte> Salt => Credential?.Salt;
   /// <summary>Iteration count used to derive this account's SCRAM credential.</summary>
@@ -38,10 +40,10 @@ public sealed class ZoneTreeBlobUser
   private ZoneTreeBlobUser(bool canCreate) => CanCreate = canCreate;
 
   /// <summary>Creates a certificate-only login without a password or stored private key.</summary>
-  public static ZoneTreeBlobUser CreateForCertificate(string name, bool isAdmin = false, bool canCreate = false)
-      => new(name, null, isAdmin, canCreate);
+  public static ZoneTreeBlobUser CreateForCertificate(string name, bool isAdmin = false, bool canCreate = false, bool canBackUp = false)
+      => new(name, null, isAdmin, canCreate, canBackUp);
 
-  internal ZoneTreeBlobUser(string name, ScramCredential credential, bool isAdmin, bool canCreate, bool disabled = false)
+  internal ZoneTreeBlobUser(string name, ScramCredential credential, bool isAdmin, bool canCreate, bool canBackUp = false, bool disabled = false)
   {
     ArgumentException.ThrowIfNullOrWhiteSpace(name);
     if (name.Any(char.IsControl))
@@ -50,22 +52,24 @@ public sealed class ZoneTreeBlobUser
     Credential = credential;
     IsAdmin = isAdmin;
     CanCreate = canCreate;
+    CanBackUp = canBackUp;
     IsDisabled = disabled;
   }
 
   /// <summary>Derives a new login verifier using a fresh salt.</summary>
-  public static ZoneTreeBlobUser Create(string name, string password, bool isAdmin = false, bool canCreate = false)
+  public static ZoneTreeBlobUser Create(string name, string password, bool isAdmin = false, bool canCreate = false, bool canBackUp = false)
   {
     ArgumentException.ThrowIfNullOrEmpty(password);
-    return new(name, Scram.Derive(password, Scram.NewSalt(), Scram.DefaultIterations), isAdmin, canCreate);
+    return new(name, Scram.Derive(password, Scram.NewSalt(), Scram.DefaultIterations), isAdmin, canCreate, canBackUp);
   }
 
   /// <summary>Loads a previously saved verifier and its grants without needing the original password.</summary>
   public static ZoneTreeBlobUser FromCredential(string name, ReadOnlySpan<byte> salt, int iterations,
-      ReadOnlySpan<byte> storedKey, ReadOnlySpan<byte> serverKey, bool isAdmin = false, bool canCreate = false, bool isDisabled = false)
+      ReadOnlySpan<byte> storedKey, ReadOnlySpan<byte> serverKey, bool isAdmin = false, bool canCreate = false, bool canBackUp = false,
+      bool isDisabled = false)
   {
     if (storedKey.Length != 32 || serverKey.Length != 32 || iterations < Scram.DefaultIterations || salt.IsEmpty)
       throw new ArgumentException("Invalid SCRAM-SHA-256 verifier.");
-    return new(name, new ScramCredential(salt.ToArray(), iterations, storedKey.ToArray(), serverKey.ToArray()), isAdmin, canCreate, isDisabled);
+    return new(name, new ScramCredential(salt.ToArray(), iterations, storedKey.ToArray(), serverKey.ToArray()), isAdmin, canCreate, canBackUp, isDisabled);
   }
 }

@@ -85,6 +85,9 @@ internal sealed class ServerTarget : IBackupTarget
   public Task DeleteAsync(IReadOnlyCollection<string> names, CancellationToken token)
       => names.Count == 0 ? Task.CompletedTask : container.DeleteManyAsync(names, token);
 
+  // The name of the last writer in the location tells of others.
+  public void Reserve() { }
+
   public Task DeleteUnfinishedAsync() => Task.CompletedTask;
 
   public bool IsDamage(Exception error) => error is BlobCorruptionException;

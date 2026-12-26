@@ -14,6 +14,12 @@ internal static partial class Cli
 
   static IEnumerable<(string Flag, bool IsSwitch, bool IsList)> LocalOptions(string command, string action)
   {
+    if (command == "backup" && action == "pull")
+    {
+      foreach (var flag in PullFlags())
+        yield return flag;
+      yield break;
+    }
     yield return ("data", false, false);
     yield return ("no-color", true, false);
     if (command is "run" or "user" || Online(command, action))
@@ -62,7 +68,10 @@ internal static partial class Cli
     {
       yield return ("user", false, false);
       if (action is null or "create" or "permissions")
+      {
         yield return ("create-containers", true, false);
+        yield return ("back-up", true, false);
+      }
       if (action is "create" or "permissions")
         yield return ("administrator", true, false);
       if (action == "create")
@@ -134,6 +143,11 @@ internal static partial class Cli
     {
       if (command == "backup")
       {
+        if (action == "pull")
+        {
+          await PullBackupAsync(Get, env, ui, token);
+          return 0;
+        }
         ValidateBackupAction(action, flags);
         if (NamesSource(flags))
         {
@@ -265,7 +279,7 @@ internal static partial class Cli
         var config = Configure(root, existing, flags, env);
         using var metadata = await BlobMetadata.OpenAsync(root.Data, requireExisting: true, storage: config.Storage).ConfigureAwait(false);
         await BlobUsers.ResetOfflineAsync(metadata, name, Password(name),
-            Get("create-containers") is { } create ? bool.Parse(create) : null);
+            Get("create-containers") is { } create ? bool.Parse(create) : null, Get("back-up") is { } backUp ? bool.Parse(backUp) : null);
         ui.Done($"Updated {name}");
         return 0;
       }
@@ -333,6 +347,8 @@ internal static partial class Cli
     };
     config.ValidateTransport();
     config.MetricsEndPoint(root.Root);
+    foreach (var pull in config.Pull ?? [])
+      (pull ?? throw new ArgumentException("Pull has an empty entry.")).Validate(scheduled: true);
     ArgumentOutOfRangeException.ThrowIfNegativeOrZero(config.MaxConnections);
     ZoneTreeBlobServer.ValidateHandlerCount(config.MaxConcurrentHandlers);
     ArgumentOutOfRangeException.ThrowIfNegativeOrZero(config.MaxUploadsPerConnection);
@@ -375,11 +391,40 @@ internal static partial class Cli
     }
   }
 
+  /// <summary>The servers that the daemon backs up, with the certificates of their logins.</summary>
+  sealed class PullAccess : IDisposable
+  {
+    readonly List<BackupAccess> opened = [];
+
+    internal PullAccess(List<PullConfig> configs, string root)
+    {
+      try
+      {
+        foreach (var config in configs)
+          opened.Add(config.Open(root, () => null));
+      }
+      catch
+      {
+        Dispose();
+        throw;
+      }
+    }
+
+    internal IReadOnlyList<BlobBackupPull> Pulls => [.. opened.Select(static access => new BlobBackupPull(access.Server, access.Options))];
+
+    public void Dispose()
+    {
+      foreach (var access in opened)
+        access.Dispose();
+    }
+  }
+
   static async Task ServeAsync(DataRoot root, DaemonConfig config, Func<string, string> env, CliTerminal ui, CancellationToken token)
   {
     using var certificate = Certificate(root, config, env);
     using var roots = new ClientAuthorities(root, config);
     using var backup = (config.Backup ?? new()).Open(root.Root, () => env("ZTBLOBD_BACKUP_PASSWORD"));
+    using var pulls = new PullAccess(config.Pull ?? [], root.Root);
     if (ui.Interactive)
       Log.Terminal = ui;
     var sockets = Systemd.ListenSockets(env);
@@ -407,6 +452,7 @@ internal static partial class Cli
         MaxUploadsPerConnection = config.MaxUploadsPerConnection,
         ContainerMetrics = config.MetricsContainers,
         Backup = backup.Options,
+        Pulls = pulls.Pulls,
         Storage = config.Storage,
         // Completed backups are at this level, and little else.
         Logger = new ConsoleLogger(ZoneTreeLogLevel.Info)
@@ -427,6 +473,8 @@ internal static partial class Cli
         if (config.Backup != null)
           ui.Row("Backups", $"{backup.Options.Location?.ToString() ?? "in the data directory"}, " +
               (config.Backup.Interval is { } interval ? $"every {interval}" : "on request"));
+        foreach (var pull in config.Pull ?? [])
+          ui.Row("Pulls", $"{pull.Server} to {pull.Directory}, every {pull.Interval}");
         ui.Note("Press Ctrl+C to stop.");
       }
       else

@@ -174,12 +174,35 @@ public sealed class OnlineUserTests
     await Assert.ThrowsAsync<UnauthorizedAccessException>(() => Connect("worker", Secret));
     await using var worker = await Connect("worker", "separate-password");
     Assert.That(await Run("permissions", "worker", "--administrator"), Is.EqualTo(2));
+    Assert.That(await Run("permissions", "worker", "--administrator", "--create-containers"), Is.EqualTo(2));
     await Assert.ThrowsAsync<UnauthorizedAccessException>(() => worker.GetUsersAsync());
     await worker.CreateContainerAsync("docs");
-    Assert.That(await Run("permissions", "worker", "--administrator", "--create-containers=false"), Is.Zero);
+    Assert.That(await Run("permissions", "worker", "--administrator", "--create-containers=false", "--back-up=false"), Is.Zero);
     await worker.GetUsersAsync();
     Assert.That(await Run("disable", "worker"), Is.Zero);
     await Assert.ThrowsAsync<InvalidOperationException>(() => admin.DisableUserAsync("owner"));
+  }
+
+  [Test]
+  public async Task TheGrantToBackUpIsKeptAndListed()
+  {
+    await admin.CreateUserAsync("keeper", Secret, new() { CanBackUp = true });
+    async Task<BlobUserInfo> Read() => (await admin.GetUsersAsync()).Single(user => user.Name == "keeper");
+    Assert.That(await Read(), Is.EqualTo(new BlobUserInfo("keeper", false, false, false) { CanBackUp = true }));
+    // Other changes of the account leave it.
+    await admin.ChangePasswordAsync("keeper", Secret + "2");
+    await admin.DisableUserAsync("keeper");
+    await admin.EnableUserAsync("keeper");
+    Assert.That((await Read()).CanBackUp, Is.True);
+    await server.DisposeAsync();
+    using (var metadata = await BlobMetadata.OpenAsync(Path.Combine(root.FullName, "storage"), requireExisting: true))
+    {
+      Assert.That(metadata.ReadUsers().Single(user => user.Name == "keeper").CanBackUp, Is.True);
+      await BlobUsers.ResetOfflineAsync(metadata, "keeper", Secret, null);
+      Assert.That(metadata.ReadUsers().Single(user => user.Name == "keeper").CanBackUp, Is.True);
+      await BlobUsers.ResetOfflineAsync(metadata, "keeper", Secret, null, canBackUp: false);
+      Assert.That(metadata.ReadUsers().Single(user => user.Name == "keeper").CanBackUp, Is.False);
+    }
   }
 
   [Test]

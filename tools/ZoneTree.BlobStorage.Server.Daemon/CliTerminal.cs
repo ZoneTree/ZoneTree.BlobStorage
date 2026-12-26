@@ -51,6 +51,19 @@ sealed partial class CliTerminal(TextWriter output, TextWriter errors, Func<stri
     output.Write($"  {Warning("!")}  ");
     Text(message);
   }
+  int progress;
+
+  /// <summary>Shows how far a command is on a line of its own, which the next one replaces. Null clears it.</summary>
+  public void Progress(string message)
+  {
+    var line = message == null ? "" : $"     {message}";
+    output.Write($"\r{line.PadRight(progress)}");
+    if (message == null)
+      output.Write('\r');
+    output.Flush();
+    progress = line.Length;
+  }
+
   public void Finish(string message) => output.WriteLine($"\n  {Good("◆")}  {Bold(message)}\n");
 
   public void Command(string label, string command)

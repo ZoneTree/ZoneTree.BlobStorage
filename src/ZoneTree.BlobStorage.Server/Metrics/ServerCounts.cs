@@ -30,6 +30,9 @@ internal sealed class WorkCounts
 
   /// <summary>When the last backup completed, in seconds since 1970; zero for none.</summary>
   internal long LastBackup;
+
+  /// <summary>When a client last completed a backup it pulled, in seconds since 1970; zero for never.</summary>
+  internal long LastPulled;
 }
 
 /// <summary>Connections accepted since startup, and those that ended before their login did, by what ended them.</summary>

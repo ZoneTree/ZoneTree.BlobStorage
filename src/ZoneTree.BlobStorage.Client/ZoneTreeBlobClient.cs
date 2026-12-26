@@ -57,7 +57,7 @@ public sealed partial class ZoneTreeBlobClient
     Maintenance = new(token => CallAsync(WireMaintenance.Status, WireTarget.None, default, token),
         (request, token) => CallAsync(WireMaintenance.Execute, WireTarget.None, request, token));
     Backups = new(token => CallAsync(WireBackups.List, WireTarget.None, default, token),
-        (request, token) => CallAsync(WireBackups.Execute, WireTarget.None, request, token));
+        (request, token) => CallAsync(WireBackups.Execute, WireTarget.None, request, token)) { Feed = new BackupFeed(this) };
   }
 
   /// <summary>Opens a connection. The caller owns the returned client.</summary>

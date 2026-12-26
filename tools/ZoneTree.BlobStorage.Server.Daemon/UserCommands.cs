@@ -10,26 +10,28 @@ internal static partial class Cli
       throw new ArgumentException(action == "list" ? "Listing users takes no account name." : "Supply an account name.");
     if (flags.ContainsKey("password-file") && flags.TryGetValue("certificate-only", out var cert) && bool.Parse(cert.Single()))
       throw new ArgumentException("A certificate-only account has no password.");
-    if (action == "permissions" && (!flags.ContainsKey("administrator") || !flags.ContainsKey("create-containers")))
-      throw new ArgumentException("Set both --administrator=true|false and --create-containers=true|false.");
+    if (action == "permissions" && !(flags.ContainsKey("administrator") && flags.ContainsKey("create-containers") && flags.ContainsKey("back-up")))
+      throw new ArgumentException("Set --administrator=true|false, --create-containers=true|false and --back-up=true|false.");
   }
 
   static async Task ManageUserAsync(IBlobUserManagement client, string action, string name,
       Dictionary<string, List<string>> flags, Func<string> newPassword, CancellationToken token)
   {
+    bool Granted(string flag) => flags.TryGetValue(flag, out var value) && bool.Parse(value.Single());
     BlobUserPermissions Grants() => new()
     {
-      IsAdmin = flags.TryGetValue("administrator", out var admin) && bool.Parse(admin.Single()),
-      CanCreate = flags.TryGetValue("create-containers", out var create) && bool.Parse(create.Single())
+      IsAdmin = Granted("administrator"),
+      CanCreate = Granted("create-containers"),
+      CanBackUp = Granted("back-up")
     };
 
     switch (action)
     {
       case "list":
         var users = await client.GetUsersAsync(token);
-        Console.WriteLine("NAME\tADMIN\tCREATE\tDISABLED\tCERTIFICATE_ONLY");
+        Console.WriteLine("NAME\tADMIN\tCREATE\tBACK_UP\tDISABLED\tCERTIFICATE_ONLY");
         foreach (var user in users)
-          Console.WriteLine($"{user.Name}\t{user.IsAdmin}\t{user.CanCreate}\t{user.IsDisabled}\t{user.IsCertificateOnly}");
+          Console.WriteLine($"{user.Name}\t{user.IsAdmin}\t{user.CanCreate}\t{user.CanBackUp}\t{user.IsDisabled}\t{user.IsCertificateOnly}");
         break;
       case "create" when flags.TryGetValue("certificate-only", out var cert) && bool.Parse(cert.Single()):
         await client.CreateCertificateUserAsync(name, Grants(), token);

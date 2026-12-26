@@ -12,11 +12,14 @@ internal sealed class DirectoryTarget : IBackupTarget
   const UnixFileMode PrivateFile = UnixFileMode.UserRead | UnixFileMode.UserWrite;
   const UnixFileMode PrivateDirectory = PrivateFile | UnixFileMode.UserExecute;
   const string PendingPrefix = ".pending-";
+  const string LockFile = ".lock";
+  const int WouldBlock = 11;
   const int BufferSize = 1024 * 1024;
 
   readonly string root;
   readonly LocalFileStreamProvider files = new();
   readonly ConcurrentDictionary<string, byte> changed = new(StringComparer.Ordinal);
+  FileStream reservation;
 
   internal DirectoryTarget(string root) => this.root = root;
 
@@ -26,7 +29,7 @@ internal sealed class DirectoryTarget : IBackupTarget
       // The root of a file system of its own has a lost+found.
       => Task.FromResult(!Directory.Exists(root) || !Directory.EnumerateFileSystemEntries(root).Any(static path => !IsIgnored(Path.GetFileName(path))));
 
-  static bool IsIgnored(string name) => name == "lost+found" || name.StartsWith(PendingPrefix, StringComparison.Ordinal);
+  static bool IsIgnored(string name) => name is "lost+found" or LockFile || name.StartsWith(PendingPrefix, StringComparison.Ordinal);
 
   public async IAsyncEnumerable<BackupObject> ListAsync(string prefix, [EnumeratorCancellation] CancellationToken token)
   {
@@ -152,5 +155,25 @@ internal sealed class DirectoryTarget : IBackupTarget
     return Task.CompletedTask;
   }
 
-  public ValueTask DisposeAsync() => ValueTask.CompletedTask;
+  public void Reserve()
+  {
+    CreateDirectory(root);
+    try
+    {
+      reservation = new FileStream(PathOf(LockFile), new FileStreamOptions
+      {
+        Mode = FileMode.OpenOrCreate,
+        Access = FileAccess.ReadWrite,
+        Share = FileShare.None,
+        BufferSize = 0,
+        UnixCreateMode = PrivateFile
+      });
+    }
+    catch (IOException error) when (error.HResult == WouldBlock)
+    {
+      throw new IOException($"Another process is writing backups to {root}. Try again once it is done.", error);
+    }
+  }
+
+  public ValueTask DisposeAsync() => reservation?.DisposeAsync() ?? ValueTask.CompletedTask;
 }

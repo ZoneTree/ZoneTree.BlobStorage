@@ -1,4 +1,5 @@
 using System.Buffers;
+using System.Buffers.Binary;
 using PureGate.Socket.Protocol;
 using static ZoneTree.BlobStorage.Protocol.WireBlobCalls;
 
@@ -31,7 +32,7 @@ internal sealed class BlobService
     this.database = database;
     Drain = new(WireBlobCalls.Drain.Name, (session, request, _) => new(drain(session, request)));
     operations.Add((WireBlobCalls.Drain.Service, WireBlobCalls.Drain.Name), Drain);
-    foreach (var stream in new[] { WireBlobs.ReadExtent, WireBlobs.DownloadMany })
+    foreach (var stream in new[] { WireBlobs.ReadExtent, WireBlobs.DownloadMany, WireBackups.ReadRecords, WireBackups.ReadPiece })
       operations.Add((WireBlobs.Service, stream), new(stream, unknown.Invoke));
     Serve(WireMaintenance.Status, BlobTarget.None, null, (request, _, token) => request.Session.Admin
         ? database.Maintenance.StatusAsync(token) : throw new UnauthorizedAccessException("Maintenance requires administrator access."));
@@ -57,6 +58,33 @@ internal sealed class BlobService
         ? database.Backups.ListAsync(token) : throw new UnauthorizedAccessException("Backups require administrator access."));
     Serve(WireBackups.Execute, BlobTarget.None, null, (request, operation, token) => request.Session.Admin
         ? database.Backups.ExecuteAsync(operation, token) : throw new UnauthorizedAccessException("Backups require administrator access."));
+    Serve(WireBackups.Store, BlobTarget.None, null, (request, _, _) =>
+    {
+      request.Session.DemandBackUp();
+      return database.Backups.ReadStoreAsync();
+    });
+    Serve(WireBackups.Begin, BlobTarget.None, null, async (request, known, token) =>
+    {
+      request.Session.DemandBackUp();
+      var snapshot = await database.Backups.LendAsync(known, request.Session.Principal, token).ConfigureAwait(false);
+      request.Session.Hold(snapshot);
+      return snapshot.Info;
+    });
+    Serve(WireBackups.Volumes, BlobTarget.None, null, (request, id, token) =>
+    {
+      request.Session.DemandBackUp();
+      return request.Session.Snapshot(id).ReadVolumesAsync(token);
+    });
+    ServeStep(WireBackups.End, BlobTarget.None, null, async (request, end, _) =>
+    {
+      var snapshot = request.Session.Snapshot(end.Snapshot);
+      try
+      {
+        if (end.Completed)
+          await snapshot.CompleteAsync(null).ConfigureAwait(false);
+      }
+      finally { request.Session.Release(snapshot); }
+    });
     ServeNow(GetContainer, BlobTarget.Named, BlobPermissions.None, (request, _) => (request.Store.Id, request.Store.Name));
     ServeNow(ContainerProperties, BlobTarget.Named, BlobPermissions.None, (request, _) => database.Get(request.Store.Id).Properties);
     ServeNow(ListContainers, BlobTarget.None, null, (request, _) => database.List(request.Session));
@@ -193,6 +221,8 @@ internal sealed class BlobService
 
   internal SocketStreamResponse OpenStream(BlobSession session, SocketStreamRequest request, StreamCount count)
   {
+    if (request.Service == WireBlobs.Service && request.Operation is WireBackups.ReadRecords or WireBackups.ReadPiece)
+      return SocketStreamResponse.Success(new ServedStream(OpenBackup(session, request), session.Activity, count));
     if (request.Service != WireBlobs.Service || request.Operation is not (WireBlobs.ReadExtent or WireBlobs.DownloadMany))
       throw new InvalidOperationException("Unknown stream.");
     var reader = new FormatReader(request.Payload);
@@ -212,6 +242,30 @@ internal sealed class BlobService
     reader.EnsureEnd();
     return SocketStreamResponse.Success(BlobExtentStream.Open(database.Volumes, container.Item.Id, key, writeId, index, extent, offset, length,
         session.Activity, count));
+  }
+
+  static ReadOnlyStream OpenBackup(BlobSession session, SocketStreamRequest request)
+  {
+    session.DemandBackUp();
+    var reader = new FormatReader(request.Payload);
+    var snapshot = session.Snapshot(reader.ReadGuid());
+    if (request.Operation == WireBackups.ReadPiece)
+    {
+      var (volume, piece) = (WireBackups.ReadVolume(ref reader), new VolumePiece(reader.ReadLong(), reader.ReadLong()));
+      reader.EnsureEnd();
+      return snapshot.OpenPiece(volume, piece);
+    }
+    var hashes = reader.ReadBytes().Span;
+    reader.EnsureEnd();
+    if (hashes.Length % WireBackups.HashLength != 0)
+      throw new InvalidDataException("The list of stored chunks is malformed.");
+    var stored = new HashSet<(UInt128, UInt128)>(hashes.Length / WireBackups.HashLength);
+    for (; hashes.Length != 0; hashes = hashes[WireBackups.HashLength..])
+      stored.Add(Key(hashes));
+    return new RecordStream(snapshot.ReadRecords(hash => stored.Contains(Key(hash))));
+
+    static (UInt128, UInt128) Key(ReadOnlySpan<byte> hash)
+        => (BinaryPrimitives.ReadUInt128LittleEndian(hash), BinaryPrimitives.ReadUInt128LittleEndian(hash[16..]));
   }
 
   void Serve<T, R>(WireCall<T, R> call, BlobTarget target, BlobPermissions? required, Func<BlobRequest, T, CancellationToken, Task<R>> handler)

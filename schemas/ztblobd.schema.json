@@ -54,7 +54,12 @@
     "MetricsTokenFile": { "type": ["string", "null"], "description": "File with the bearer token that requests for metrics need, on one line." },
     "MetricsContainers": { "type": "boolean", "default": false, "description": "Report the metrics of each container too, under its name." },
     "Storage": { "$ref": "#/definitions/storage" },
-    "Backup": { "$ref": "#/definitions/backup" }
+    "Backup": { "$ref": "#/definitions/backup" },
+    "Pull": {
+      "description": "Other servers that this one backs up over a connection it opens, each to a directory of its own.",
+      "type": ["array", "null"],
+      "items": { "$ref": "#/definitions/pull" }
+    }
   },
   "if": { "required": ["TlsClientCertificates"], "properties": { "TlsClientCertificates": { "enum": ["verify-ca", "verify-full"] } } },
   "then": { "required": ["TlsClientCa"], "anyOf": [{ "required": ["Certificate"] }, { "required": ["TlsPfx"] }] },
@@ -97,6 +102,28 @@
         "KeepDaily": { "type": ["integer", "null"], "minimum": 1, "description": "Keep the newest backup of each of this many days in UTC." },
         "KeepWeekly": { "type": ["integer", "null"], "minimum": 1, "description": "Keep the newest backup of each of this many ISO weeks in UTC." },
         "MaximumBytesPerSecond": { "oneOf": [{ "type": "integer", "minimum": 0 }, { "$ref": "#/definitions/sizeString" }], "default": 0, "description": "Average speed limit of backups in bytes per second, from 64KiB. Zero for no limit." }
+      }
+    },
+    "pull": {
+      "description": "A server to back up, when, and how long to keep the backups.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["Server", "User", "Directory", "Interval"],
+      "dependencies": { "TlsClientKey": ["TlsClientCertificate"] },
+      "properties": {
+        "Server": { "type": "string", "description": "The ztblobd to back up, as host:port, [IPv6]:port or unix:/path. The port defaults to 7800.", "examples": ["media.example.com"] },
+        "User": { "type": "string", "description": "Login on that server that may back it up." },
+        "PasswordFile": { "type": ["string", "null"], "description": "File with the password of the login on one line. Relative paths start at the data root." },
+        "Directory": { "type": "string", "description": "Directory that holds the backups of this server and nothing else. Relative paths start at the data root.", "examples": ["/home/you/backups/media"] },
+        "TlsRootCertificate": { "type": ["string", "null"], "description": "PEM certificate authority to trust for the server in place of the system's." },
+        "TlsClientCertificate": { "type": ["string", "null"], "description": "PEM client certificate for the server." },
+        "TlsClientKey": { "type": ["string", "null"], "description": "PEM key of the client certificate, if it is in a file of its own." },
+        "AllowUnencryptedTcp": { "type": "boolean", "default": false, "description": "Connect to the server without TLS, for example inside a VPN such as WireGuard." },
+        "Interval": { "$ref": "#/definitions/timeSpan", "description": "Time from the start of a backup to the start of the next, at least one second. One that was due while this server was down runs once it starts.", "examples": ["1.00:00:00"] },
+        "KeepLast": { "type": ["integer", "null"], "minimum": 1, "description": "Keep this many of the newest backups. Without any Keep setting all stay. Named backups always stay." },
+        "KeepDaily": { "type": ["integer", "null"], "minimum": 1, "description": "Keep the newest backup of each of this many days in UTC." },
+        "KeepWeekly": { "type": ["integer", "null"], "minimum": 1, "description": "Keep the newest backup of each of this many ISO weeks in UTC." },
+        "MaximumBytesPerSecond": { "oneOf": [{ "type": "integer", "minimum": 0 }, { "$ref": "#/definitions/sizeString" }], "default": 0, "description": "Average speed limit in bytes per second, from 64KiB. Zero for no limit." }
       }
     },
     "timeSpan": {

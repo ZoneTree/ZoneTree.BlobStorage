@@ -21,10 +21,40 @@ internal static partial class Cli
         (source.TlsClientCertificate != null || Console.IsInputRedirected ? null : Prompt($"Password of {source.User} on {source.Server}: ")));
   }
 
+  /// <summary>The flags that back up another server into a directory here, which needs no server here.</summary>
+  static IEnumerable<(string Flag, bool IsSwitch, bool IsList)> PullFlags() =>
+      [("directory", false, false), .. BackupSettings.LoginFlags.Select(static flag => (flag.Flag, flag.IsSwitch, false)),
+      .. BackupSettings.LimitFlags.Select(static flag => (flag, false, false)), ("name", false, false), ("take-over", true, false), ("no-color", true, false)];
+
+  static async Task PullBackupAsync(Func<string, string> option, Func<string, string> env, CliTerminal ui, CancellationToken token)
+  {
+    var config = new PullConfig().WithFlags(option);
+    foreach (var (flag, value) in new[] { ("server", config.Server), ("user", config.User), ("directory", config.Directory) })
+      if (string.IsNullOrWhiteSpace(value))
+        throw new ArgumentException($"Missing --{flag}.");
+    config.Validate(scheduled: false);
+    using var access = config.Open(Environment.CurrentDirectory, () => env("ZTBLOBD_PULL_PASSWORD") ??
+        (config.TlsClientCertificate != null || Console.IsInputRedirected ? null : Prompt($"Password of {config.User} on {config.Server}: ")));
+    var location = access.Options.Location;
+    // Nobody would notice that the disk with the backups is not mounted, and that a full one goes to the disk below it.
+    var refusal = ui.Interactive ? null
+        : $"There are no backups at {location} yet. Check that it is mounted. Run the first pull in a terminal, or add --take-over to start here.";
+    var work = new WorkCounts();
+    var pull = location.PullAsync(access.Server, option("name"), config.Options(null), bool.Parse(option("take-over") ?? "false"), refusal, work, token);
+    if (ui.Interactive)
+    {
+      while (await Task.WhenAny(pull, Task.Delay(TimeSpan.FromSeconds(1), token)) != pull)
+        ui.Progress($"Received {FormatSize(Interlocked.Read(ref work.BackupBytes))}");
+      ui.Progress(null);
+    }
+    var backup = await pull;
+    ui.Done($"Created backup {backup.Name} of {config.Server}. Received {FormatSize(backup.SentBytes)} of {FormatSize(backup.Size)}.");
+  }
+
   static void ValidateBackupAction(string action, Dictionary<string, List<string>> flags)
   {
     if (action is not (null or "list" or "verify" or "delete"))
-      throw new ArgumentException("Expected backup, backup list, backup verify or backup delete.");
+      throw new ArgumentException("Expected backup, backup list, backup verify, backup delete or backup pull.");
     if (action == null && NamesSource(flags))
       throw new ArgumentException("A new backup goes to the location in the server's configuration.");
     if (action == "delete" && !flags.ContainsKey("name"))
@@ -55,14 +85,20 @@ internal static partial class Cli
 
   static async Task ReadBackupsAsync(BlobBackupLocation location, string action, Func<string, string> option, CliTerminal ui, CancellationToken token)
   {
-    if (action == "delete")
-      throw new ArgumentException("Delete backups through their server, which also reclaims their space.");
-    if (option("remove-damaged") != null)
-      throw new ArgumentException("Remove damaged contents through their server, which sends them again.");
-    if (action == "list")
-      PrintBackups(await location.ListAsync(token));
-    else
-      ui.Done(Verified(await location.VerifyAsync(option("name"), token)));
+    var name = option("name");
+    switch (action)
+    {
+      case "list":
+        PrintBackups(await location.ListAsync(token));
+        break;
+      case "verify":
+        ui.Done(Verified(await location.VerifyAsync(name, bool.Parse(option("remove-damaged") ?? "false"), token)));
+        break;
+      case "delete":
+        await location.DeleteAsync(name, token);
+        ui.Done($"Deleted backup {name}");
+        break;
+    }
   }
 
   static string Verified(BlobBackup backup) => $"Backup {backup.Name} is complete. It restores {FormatSize(backup.Size)}.";

@@ -32,7 +32,7 @@ data directory. Clients connect over TCP or a Unix socket.
 | Reclaim space | Inline small objects, verify checksums on reads, and compact volumes automatically or [on demand](docs/storage.md#storage-maintenance) while readers hold leases. |
 | Operate a server | Named systemd services, installation previews, startup controls, logs, socket activation and executable upgrades with rollback. |
 | [Monitor a server](https://github.com/ZoneTree/ZoneTree.BlobStorage/blob/main/docs/metrics.md) | Scrape Prometheus metrics from the daemon, or collect the same metrics from an embedded host through OpenTelemetry. |
-| [Back up on a schedule](https://github.com/ZoneTree/ZoneTree.BlobStorage/blob/main/docs/backup.md) | Send only what changed to another disk or another `ztblobd` while clients work, with retention rules, checks and a speed limit. Restore from the backups alone. |
+| [Back up on a schedule](https://github.com/ZoneTree/ZoneTree.BlobStorage/blob/main/docs/backup.md) | Send only what changed to another disk or another `ztblobd` while clients work, with retention rules, checks and a speed limit. Restore from the backups alone. Or pull backups to your own machine with one command. |
 
 The storage and transfer code comes from ZoneTree.Distributed. Each server
 uses one raw ZoneTree with a shared write-ahead log for every container,

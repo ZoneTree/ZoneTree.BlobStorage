@@ -191,6 +191,43 @@ public sealed class ConfigTests
     Assert.That(File.Exists(root.ConfigFile), Is.False);
   }
 
+  const string Pull = """{"Server":"media.example.com","User":"backup","PasswordFile":"secret","Directory":"media","Interval":"1.00:00:00","KeepDaily":14}""";
+
+  [Test]
+  public void ServersToPullComeFromTheFile()
+  {
+    var root = new DataRoot(directory.FullName);
+    File.WriteAllText(Path.Combine(root.Root, "secret"), "password\n");
+    File.WriteAllText(root.ConfigFile, $$"""{"Pull":[{{Pull}}]}""");
+    var pull = root.ReadConfig().Pull.Single();
+    pull.Validate(scheduled: true);
+    using var access = pull.Open(root.Root, () => null);
+    Assert.That(access.Options.Location.ToString(), Is.EqualTo(Path.Combine(root.Root, "media")));
+    Assert.That((access.Options.Interval, access.Options.KeepDaily), Is.EqualTo((TimeSpan.FromDays(1), 14)));
+    Assert.That((access.Server.Host, access.Server.Port, access.Server.UserName, access.Server.Password),
+        Is.EqualTo(("media.example.com", DaemonConfig.DefaultPort, "backup", "password")));
+  }
+
+  [TestCase("\"User\":\"backup\",", "")]
+  [TestCase("\"Directory\":\"media\",", "")]
+  [TestCase("\"Interval\":\"1.00:00:00\",", "")]
+  [TestCase("1.00:00:00", "00:00:00.1")]
+  [TestCase("\"KeepDaily\":14", "\"KeepDaily\":0")]
+  [TestCase("\"KeepDaily\":14", "\"Container\":\"main\"")]
+  [TestCase("\"KeepDaily\":14", "\"TlsClientKey\":\"key\"")]
+  [TestCase("media.example.com", "media.example.com:0")]
+  [TestCase("secret", "missing")]
+  public async Task AnInvalidPullStopsTheStart(string text, string replacement)
+  {
+    var data = Path.Combine(directory.FullName, "data");
+    string Env(string name) => name == "ZTBLOBD_ADMIN_PASSWORD" ? "example" : null;
+    Assert.That(await Cli.RunAsync(["init", "--data", data, "--port", "0"], Env, default), Is.Zero);
+    File.WriteAllText(Path.Combine(data, "secret"), "password");
+    File.WriteAllText(Path.Combine(data, "ztblobd.json"), $$"""{"Port":0,"Pull":[{{Pull.Replace(text, replacement)}}]}""");
+    using var stop = new CancellationTokenSource(TimeSpan.FromSeconds(20));
+    Assert.That(await Cli.RunAsync(["run", "--data", data], Env, stop.Token), Is.Not.Zero);
+  }
+
   [Test]
   public void EditorSchemaCoversEverySettingAndRejectsUnknownProperties()
   {
@@ -201,6 +238,7 @@ public sealed class ConfigTests
     Check(root, typeof(DaemonConfig));
     Check(definitions.GetProperty("storage"), typeof(BlobStorageOptions));
     Check(definitions.GetProperty("backup"), typeof(BackupConfig));
+    Check(definitions.GetProperty("pull"), typeof(PullConfig));
     Check(definitions.GetProperty("diskSegmentOptions"), typeof(Options.DiskSegmentOptions));
     Check(definitions.GetProperty("maintainerOptions"), typeof(BlobMaintainerOptions));
     Check(definitions.GetProperty("writeAheadLogOptions"), typeof(BlobWriteAheadLogOptions));

@@ -42,6 +42,14 @@ internal static class BackupNames
       throw new ArgumentException("A backup name has up to 128 ASCII letters, digits, '-', '_' and '.', and starts with a letter or a digit.", nameof(name));
   }
 
+  /// <summary>Checks the name that a new backup is to have for good.</summary>
+  internal static void ValidateNew(string name)
+  {
+    ValidatePoint(name);
+    if (TryParseAutomatic(name, out _))
+      throw new ArgumentException("Backups without a name of their own are named like this. Choose another name.");
+  }
+
   internal static string Point(string name) => Points + name;
 
   internal static string Chunk(ReadOnlySpan<byte> hash)
@@ -59,6 +67,9 @@ internal static class BackupNames
 
   internal static string Volume(long container, long number, ulong identity)
       => string.Create(CultureInfo.InvariantCulture, $"{Volumes}{container}/{number}-{identity:x16}/");
+
+  internal static string Piece(SnapshotVolume volume, VolumePiece piece)
+      => Piece(Volume(volume.Container, volume.Number, volume.Identity), piece);
 
   internal static string Piece(string volume, VolumePiece piece) => string.Create(CultureInfo.InvariantCulture, $"{volume}{piece.Start}-{piece.End}");
 

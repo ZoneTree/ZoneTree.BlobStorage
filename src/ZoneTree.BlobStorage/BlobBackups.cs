@@ -28,6 +28,9 @@ public sealed class BlobBackups
     this.execute = execute;
   }
 
+  /// <summary>Reads a backup from the server of a client; null for a server in this process.</summary>
+  internal IBackupFeed Feed { get; init; }
+
   /// <summary>
   /// Backs up now, sending only what the location does not have yet. An interrupted backup leaves no backup behind, and
   /// the next one continues with what it had sent.

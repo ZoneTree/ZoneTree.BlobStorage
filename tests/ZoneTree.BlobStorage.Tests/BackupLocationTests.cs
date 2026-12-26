@@ -439,7 +439,8 @@ public sealed class BackupLocationTests(bool remote)
   {
     await using var host = await StartAsync(new() { Location = location, Interval = TimeSpan.FromSeconds(1), KeepLast = 3 });
     await (await host.Storage.CreateContainerAsync("files")).UploadAsync("a", Bytes(100, 1));
-    await TestServer.WaitUntilAsync(async () => (await location.ListAsync()).Count == 3);
+    // Unlike the location, the server can list its backups before the first one.
+    await TestServer.WaitUntilAsync(async () => (await host.Storage.Backups.ListAsync()).Count == 3);
     var newest = (await location.ListAsync())[0].CreatedAt;
     await TestServer.WaitUntilAsync(async () => (await location.ListAsync())[0].CreatedAt > newest);
     Assert.That(await location.ListAsync(), Has.Count.LessThanOrEqualTo(4));

@@ -21,10 +21,11 @@ public sealed class BackupPartsTests
     volume.EndWrite(second);
     volume.EndWrite(later);
     Assert.That(settled.IsCompleted, Is.False, "The first write can still fill its bytes.");
-    // A second backup takes over from one that gave up.
+    // Another backup has a write more to wait for.
     Assert.That(volume.TryReserve(1000, out var last), Is.True);
     var again = volume.SettleAsync();
     volume.EndWrite(first);
+    Assert.That(settled.Wait(TimeSpan.FromSeconds(10)), Is.True);
     Assert.That(again.IsCompleted, Is.False);
     volume.EndWrite(last);
     Assert.That(again.Wait(TimeSpan.FromSeconds(10)), Is.True);

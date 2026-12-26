@@ -23,6 +23,7 @@ Each column shows the **direct entry point**. A dash means that interface has no
 | [Inspect usage and activity](#statistics-and-limits) | Container and server statistics | `ConnectionCount` | `status`, `logs` |
 | [Collect metrics](metrics.md) | — | `WriteMetrics`, meter `ZoneTree.BlobStorage.Server`, `ContainerMetrics` | `--metrics-listen`, `--metrics-token-file`, `--metrics-containers` |
 | [Create and manage backups](#backup-and-restore) | `client.Backups` | `server.Backups`, `Backup` options | `backup`, `Backup`, `--backup-*` |
+| [Pull backups of another server](#backup-and-restore) | — | `BlobBackupLocation.PullAsync`, `Pulls` | `backup pull`, `Pull` |
 | [Restore into a new directory](#backup-and-restore) | — | `BlobBackupLocation.RestoreAsync` | `restore` |
 | [Configure storage](storage.md#metadata-engine-settings) | — | `BlobStorageOptions` | `Storage`, `--storage-*`, `ZTBLOBD_STORAGE_*` |
 | [Sync completed writes](storage.md#write-durability) | `client.SyncWalAsync()` | `server.SyncWalAsync()` | `sync-wal` |
@@ -60,7 +61,7 @@ Each column shows the **direct entry point**. A dash means that interface has no
 
 [Storage interface](../src/ZoneTree.BlobStorage/IBlobStorage.cs) · [Permission model](../src/ZoneTree.BlobStorage/BlobPermissions.cs) · [Examples](client.md#permissions-and-quotas)
 
-**Read**, **Write** and **Administer** are independent container grants. **Any** means at least one of the three. A **server administrator** has all container rights. **CanCreate** is a server grant for creating containers.
+**Read**, **Write** and **Administer** are independent container grants. **Any** means at least one of the three. A **server administrator** has all container rights. **CanCreate** is a server grant for creating containers, and **CanBackUp** one for pulling backups of the whole server.
 
 | Feature | Client method | Access and behavior |
 | --- | --- | --- |
@@ -142,7 +143,7 @@ Both `ZoneTreeBlobClient` and `ZoneTreeBlobServer` implement [`IBlobUserManageme
 | Create | `CreateUserAsync` | `user create <name>` | Defaults to no server grants. Duplicate names are rejected. |
 | Create a certificate-only login | `CreateCertificateUserAsync` | `user create <name> --certificate-only` | Requires a matching certificate over VerifyFull TCP. Setting a password converts the account to SCRAM. |
 | Rotate password | `ChangePasswordAsync` | `user password <name>` | Revokes sessions and preserves grants and disabled status. The client sends a derived SCRAM verifier. |
-| Replace server grants | `SetPermissionsAsync` | `user permissions <name>` | Set both `--administrator` and `--create-containers` to true or false. Live sessions use new grants on their next request. |
+| Replace server grants | `SetPermissionsAsync` | `user permissions <name>` | Set `--administrator`, `--create-containers` and `--back-up` to true or false. Live sessions use new grants on their next request. |
 | Disable login | `DisableUserAsync` | `user disable <name>` | Revokes sessions and blocks new logins. Keeps grants. |
 | Enable login | `EnableUserAsync` | `user enable <name>` | Allows the user to reconnect. |
 | Force reconnection | `DisconnectUserAsync` | `user disconnect <name>` | Ends current sessions. The same credential can sign in again. |
@@ -202,15 +203,16 @@ Both `ZoneTreeBlobClient` and `ZoneTreeBlobServer` implement [`IBlobUserManageme
 
 ## Backup and restore
 
-[Setup, schedule and restore](backup.md) · [Backup tests](../tests/ZoneTree.BlobStorage.Tests/BackupLocationTests.cs)
+[Setup, schedule and restore](backup.md) · [Backup tests](../tests/ZoneTree.BlobStorage.Tests/BackupLocationTests.cs) · [Pull tests](../tests/ZoneTree.BlobStorage.Tests/BackupPullTests.cs)
 
 | Feature | Entry point | Behavior and boundaries |
 | --- | --- | --- |
 | Location | `Directory` or `Server` under `Backup`, `BlobBackupLocation` | A directory, or a container on another `ztblobd` over TLS, plain TCP or a Unix socket. Both have the same contents. One storage per location. |
 | Incremental backups | `Backups.CreateAsync`, `ztblobd backup` | Server administrator. All containers at one moment while clients continue. Sends only what the location lacks, and continues after an interruption. |
+| Pull | `BlobBackupLocation.PullAsync`, `Pulls`, `ztblobd backup pull`, `Pull` | Another machine backs up the server into a local directory over a connection it opens. Needs a login with CanBackUp. The same format, retention and restore. |
 | Schedule and retention | `Interval`, `KeepLast`, `KeepDaily`, `KeepWeekly` | Off by default. Catches up after downtime and retries after failures. Named backups stay until deleted. |
 | Speed limit | `MaximumBytesPerSecond` | Average rate, from 64 KiB per second. Unlimited by default. |
-| Verify and repair | `Backups.VerifyAsync`, `backup verify --remove-damaged` | Reads and checks a whole backup. The next backup replaces what was damaged, if the server still has it. |
+| Verify, repair and delete | `Backups` or `BlobBackupLocation`, `backup verify --remove-damaged`, `backup delete` | Reads and checks a whole backup. The next backup replaces what was damaged, if the server still has it. For a directory, `--from` needs no server. |
 | Restore | `BlobBackupLocation.RestoreAsync`, `ztblobd restore` | Needs only the location. Requires a new target, which appears once it is complete and checked. |
 | Exclusions | `ExcludedFromBackups` | Such containers restore empty, with their settings and grants. Logins and `ztblobd.json` are never in a backup. |
 | Reestablish access | `InitializeAsync` or `ztblobd restore --admin <name>` | The CLI initializes an administrator. Review restored grants before reusing case-sensitive names. |

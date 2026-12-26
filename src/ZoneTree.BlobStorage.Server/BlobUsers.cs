@@ -68,11 +68,11 @@ internal sealed class BlobUsers(BlobDatabase database, IEnumerable<ZoneTreeBlobU
       snapshot = logins;
     }
     return snapshot.Values.OrderBy(u => u.Name, StringComparer.Ordinal)
-        .Select(u => new BlobUserInfo(u.Name, u.IsAdmin, u.CanCreate, u.IsDisabled) { IsCertificateOnly = u.IsCertificateOnly }).ToArray();
+        .Select(u => new BlobUserInfo(u.Name, u.IsAdmin, u.CanCreate, u.IsDisabled) { IsCertificateOnly = u.IsCertificateOnly, CanBackUp = u.CanBackUp }).ToArray();
   }
 
   // Offline recovery runs under the same exclusive storage lock as initialization.
-  internal static Task ResetOfflineAsync(BlobMetadata metadata, string name, string password, bool? canCreate)
+  internal static Task ResetOfflineAsync(BlobMetadata metadata, string name, string password, bool? canCreate, bool? canBackUp = null)
   {
     var damaged = false;
     var accounts = metadata.ReadUsers(_ => damaged = true);
@@ -81,7 +81,12 @@ internal sealed class BlobUsers(BlobDatabase database, IEnumerable<ZoneTreeBlobU
     if (takesOver && !damaged)
       throw new InvalidOperationException("Initialize the first administrator with ZoneTreeBlobServer.InitializeAsync.");
     var old = accounts.FirstOrDefault(u => u.Name == name);
-    var grants = new BlobUserPermissions { IsAdmin = takesOver || (old?.IsAdmin ?? false), CanCreate = canCreate ?? old?.CanCreate ?? false };
+    var grants = new BlobUserPermissions
+    {
+      IsAdmin = takesOver || (old?.IsAdmin ?? false),
+      CanCreate = canCreate ?? old?.CanCreate ?? false,
+      CanBackUp = canBackUp ?? old?.CanBackUp ?? false
+    };
     var change = UserChange.WithPassword(old == null ? UserAction.Create : UserAction.Password, name, password, grants);
     return metadata.SetUserAsync(Apply(change, old));
   }
@@ -108,7 +113,8 @@ internal sealed class BlobUsers(BlobDatabase database, IEnumerable<ZoneTreeBlobU
       UserAction.Enable => false,
       _ => old?.IsDisabled ?? false
     };
-    return new(change.Name, credential, change.Grants?.IsAdmin ?? old.IsAdmin, change.Grants?.CanCreate ?? old.CanCreate, disabled);
+    return new(change.Name, credential, change.Grants?.IsAdmin ?? old.IsAdmin, change.Grants?.CanCreate ?? old.CanCreate,
+        change.Grants?.CanBackUp ?? old.CanBackUp, disabled);
   }
 
   internal async Task<bool> ChangeAsync(BlobSession caller, UserChange change, CancellationToken token)

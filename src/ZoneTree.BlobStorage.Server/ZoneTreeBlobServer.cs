@@ -53,6 +53,8 @@ public sealed class ZoneTreeBlobServerOptions
   public BlobStorageOptions Storage { get; init; } = new();
   /// <summary>Location, schedule and retention of backups. By default they are created on request in the data directory.</summary>
   public BlobBackupOptions Backup { get; init; } = new();
+  /// <summary>Other servers that this one backs up on a schedule, each to a directory of its own.</summary>
+  public IReadOnlyList<BlobBackupPull> Pulls { get; init; } = [];
   /// <summary>
   /// Report sizes, traffic and quotas for each container too, under its name. Adds up to 13 series per container to the
   /// server's metrics. Off by default.
@@ -76,6 +78,7 @@ public sealed partial class ZoneTreeBlobServer : IAsyncDisposable
   readonly CancellationTokenSource stopping = new();
   readonly Task maintenance;
   readonly Task backups;
+  readonly Task pulls;
   readonly BlobHandler handler;
   readonly BlobUsers users;
   readonly ConnectionCounts connections = new();
@@ -97,9 +100,11 @@ public sealed partial class ZoneTreeBlobServer : IAsyncDisposable
         options.AllowAnonymousAccess ? ZoneTreeBlobUser.Anonymous(options.AllowAnonymousContainerCreation) : null);
     drainTimeout = options.DrainTimeout;
     handler = new BlobHandler(database, users, options.MaxUploadsPerConnection, RequestDrainAsync);
-    metrics = new BlobMetrics(this, database, users, connections, handler.Operations, options.ContainerMetrics);
+    BackupPull[] pulling = [.. options.Pulls.Select(pull => new BackupPull(pull, database.Metadata, database.Logger))];
+    metrics = new BlobMetrics(this, database, users, connections, handler.Operations, options.ContainerMetrics, pulling);
     maintenance = database.MaintainAsync(stopping.Token);
     backups = database.Backups.RunScheduleAsync(stopping.Token);
+    pulls = Task.WhenAll(pulling.Select(pull => pull.RunScheduleAsync(stopping.Token)));
   }
 
   /// <summary>Bound addresses, including the actual ports selected at startup.</summary>
@@ -164,6 +169,7 @@ public sealed partial class ZoneTreeBlobServer : IAsyncDisposable
     ArgumentOutOfRangeException.ThrowIfNegativeOrZero(options.MaxUploadsPerConnection);
     ArgumentOutOfRangeException.ThrowIfLessThan(options.DrainTimeout, TimeSpan.Zero);
     CheckAuthentication(options);
+    CheckPulls(options);
     if (options.TlsCertificate is { HasPrivateKey: false })
       throw new ArgumentException("The TLS certificate requires a private key.");
     cancellationToken.ThrowIfCancellationRequested();
@@ -219,6 +225,18 @@ public sealed partial class ZoneTreeBlobServer : IAsyncDisposable
     }
   }
 
+  static void CheckPulls(ZoneTreeBlobServerOptions options)
+  {
+    HashSet<string> used = new(StringComparer.Ordinal) { (options.Backup?.Location ?? BlobBackupLocation.InDirectory(Path.Combine(options.DataDirectory, "backups"))).ToString() };
+    foreach (var pull in options.Pulls)
+    {
+      ArgumentNullException.ThrowIfNull(pull, nameof(options));
+      pull.Validate();
+      if (!used.Add(pull.Options.Location.ToString()))
+        throw new ArgumentException($"{pull.Options.Location} holds other backups. Each server needs a directory of its own.");
+    }
+  }
+
   /// <summary>Stops the listeners, drains sessions and releases the data directory.</summary>
   public async ValueTask DisposeAsync()
   {
@@ -236,7 +254,7 @@ public sealed partial class ZoneTreeBlobServer : IAsyncDisposable
       await listener.DisposeAsync().ConfigureAwait(false);
     await users.StopAsync().ConfigureAwait(false);
     await handler.DrainAsync().ConfigureAwait(false);
-    try { await Task.WhenAll(maintenance, backups).ConfigureAwait(false); }
+    try { await Task.WhenAll(maintenance, backups, pulls).ConfigureAwait(false); }
     catch (OperationCanceledException) when (stopping.IsCancellationRequested) { }
     finally
     {

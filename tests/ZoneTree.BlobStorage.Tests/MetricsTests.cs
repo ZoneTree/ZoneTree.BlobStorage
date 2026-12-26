@@ -38,7 +38,7 @@ public sealed class MetricsTests
   }
 
   /// <summary>The samples of a server, by their names and labels as the text has them.</summary>
-  static Dictionary<string, double> Collect(ZoneTreeBlobServer server) => Parse(Text(server.WriteMetrics));
+  internal static Dictionary<string, double> Collect(ZoneTreeBlobServer server) => Parse(Text(server.WriteMetrics));
 
   /// <summary>Reads the text as Prometheus does, and fails if it breaks the format.</summary>
   static Dictionary<string, double> Parse(string text)

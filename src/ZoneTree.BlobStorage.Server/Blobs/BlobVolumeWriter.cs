@@ -99,7 +99,8 @@ internal sealed class BlobWriterVolume(BlobDatabase blobs, long container, long 
   // One reference while filling, one per reservation and one per outstanding metadata commit.
   int references = 1;
   int writing;
-  Settling settling;
+  // Those that backups wait for, which can overlap.
+  readonly List<Settling> settling = [];
 
   /// <summary>The writes a caller waits for: those that reserved their bytes before an end.</summary>
   sealed class Settling(long end, int writes)
@@ -141,26 +142,27 @@ internal sealed class BlobWriterVolume(BlobDatabase blobs, long container, long 
 
   internal void EndWrite(long offset)
   {
-    Settling settled = null;
     lock (Gate)
     {
       --writing;
-      if (settling != null && offset < settling.End && --settling.Writes == 0)
-        (settled, settling) = (settling, null);
+      for (var i = settling.Count - 1; i >= 0; --i)
+        if (offset < settling[i].End && --settling[i].Writes == 0)
+        {
+          settling[i].Done.SetResult();
+          settling.RemoveAt(i);
+        }
     }
-    settled?.Done.SetResult();
     Release();
   }
 
-  // One backup at a time waits. A later one takes the place of one that gave up, and waits for its writes too.
   internal Task SettleAsync()
   {
     lock (Gate)
     {
       if (writing == 0)
         return Task.CompletedTask;
-      settling = new Settling(end, writing);
-      return settling.Done.Task;
+      settling.Add(new Settling(end, writing));
+      return settling[^1].Done.Task;
     }
   }
 

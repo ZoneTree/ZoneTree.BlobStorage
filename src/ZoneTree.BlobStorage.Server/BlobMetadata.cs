@@ -20,6 +20,8 @@ internal sealed class BlobMetadata : IDisposable
   static readonly byte[] Totals = CompositeKey.Create(0L, "totals");
   static readonly byte[] Store = CompositeKey.Create(0L, "store");
   static readonly byte[] Backup = CompositeKey.Create(0L, "backup");
+  static readonly byte[] Pulled = CompositeKey.Create(0L, "pulled");
+  static byte[] PullKey(string location) => CompositeKey.Create(0L, "pull", location);
   internal static byte[] TotalsKey(long id) => CompositeKey.Create(0L, "totals", id);
   internal static byte[] ContainerKey(long id) => CompositeKey.Create(0L, "container", id);
   static byte[] UserKey(string name) => CompositeKey.Create(0L, "user", name);
@@ -179,16 +181,28 @@ internal sealed class BlobMetadata : IDisposable
   }
 
   /// <summary>Where the last backup went, and when it completed; null and zero for none.</summary>
-  internal (string Location, long Ticks) ReadLastBackup()
+  internal (string Location, long Ticks) ReadLastBackup() => ReadLast(Backup);
+
+  /// <summary>When a client last completed a backup it pulled from here; zero for never.</summary>
+  internal long ReadLastPulled() => ReadLast(Pulled).Ticks;
+
+  /// <summary>When this server last completed a backup of another one to a location; zero for never.</summary>
+  internal long ReadLastPull(string location) => ReadLast(PullKey(location)).Ticks;
+
+  internal Task PutLastBackupAsync(string location, long ticks) => PutLastAsync(Backup, location, ticks);
+  internal Task PutLastPulledAsync(long ticks) => PutLastAsync(Pulled, null, ticks);
+  internal Task PutLastPullAsync(string location, long ticks) => PutLastAsync(PullKey(location), location, ticks);
+
+  (string Location, long Ticks) ReadLast(byte[] key)
   {
     var position = 0;
-    if (!Tree.TryGet(Backup, out var bytes) || !CheckedRecords.TryRead(bytes, ref position, out var payload))
+    if (!Tree.TryGet(key, out var bytes) || !CheckedRecords.TryRead(bytes, ref position, out var payload))
       return default;
     var reader = new FormatReader(payload);
     return (reader.ReadString(), reader.ReadLong());
   }
 
-  internal Task PutLastBackupAsync(string location, long ticks)
+  Task PutLastAsync(byte[] key, string location, long ticks)
   {
     var buffer = new ArrayBufferWriter<byte>();
     CheckedRecords.Write(buffer, (location, ticks), static (writer, last) =>
@@ -196,7 +210,7 @@ internal sealed class BlobMetadata : IDisposable
       writer.WriteString(last.location);
       writer.WriteLong(last.ticks);
     });
-    Tree.Upsert(Backup, buffer.WrittenSpan.ToArray());
+    Tree.Upsert(key, buffer.WrittenSpan.ToArray());
     return SyncAsync();
   }
 
@@ -295,6 +309,7 @@ internal sealed class BlobMetadata : IDisposable
       }
       writer.WriteBool(login.IsAdmin);
       writer.WriteBool(login.CanCreate);
+      writer.WriteBool(login.CanBackUp);
       writer.WriteBool(login.IsDisabled);
     });
     return buffer.WrittenSpan.ToArray();
@@ -334,9 +349,9 @@ internal sealed class BlobMetadata : IDisposable
     if (reader.ReadString() != name)
       throw new InvalidDataException("Login record does not match its key.");
     var user = kind == CertificateLogin
-        ? new ZoneTreeBlobUser(name, null, reader.ReadBool(), reader.ReadBool(), reader.ReadBool())
-        : ZoneTreeBlobUser.FromCredential(name, reader.ReadBytes().Span, reader.ReadInt(),
-            reader.ReadBytes().Span, reader.ReadBytes().Span, reader.ReadBool(), reader.ReadBool(), reader.ReadBool());
+        ? new ZoneTreeBlobUser(name, null, reader.ReadBool(), reader.ReadBool(), reader.ReadBool(), reader.ReadBool())
+        : ZoneTreeBlobUser.FromCredential(name, reader.ReadBytes().Span, reader.ReadInt(), reader.ReadBytes().Span, reader.ReadBytes().Span,
+            isAdmin: reader.ReadBool(), canCreate: reader.ReadBool(), canBackUp: reader.ReadBool(), isDisabled: reader.ReadBool());
     reader.EnsureEnd();
     return user;
   }

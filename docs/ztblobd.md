@@ -65,7 +65,7 @@ configuration points to its listener.
 ztblobd user list --data ./data
 ztblobd user create writer --data ./data --create-containers
 ztblobd user password writer --data ./data
-ztblobd user permissions writer --data ./data --administrator=false --create-containers=false
+ztblobd user permissions writer --data ./data --administrator=false --create-containers=false --back-up=false
 ztblobd user disconnect writer --data ./data
 ztblobd user disable writer --data ./data
 ztblobd user enable writer --data ./data
@@ -73,7 +73,9 @@ ztblobd user delete writer --data ./data
 ```
 
 `create` rejects duplicate names and defaults to no server grants.
-`permissions` replaces both grants, so specify both flags. Server grants take
+`--back-up` lets a login [pull backups](backup.md#pull-backups-to-your-own-machine)
+of the whole server and nothing else.
+`permissions` replaces all three grants, so specify all three flags. Server grants take
 effect on subsequent requests. Use [container permissions](client.md#permissions-and-quotas)
 to control access to specific containers. `disconnect` allows immediate
 reconnection. Password changes, disabling and deletion revoke existing
@@ -123,7 +125,7 @@ ztblobd user --data ./data --user writer --create-containers=false
 
 This form creates a regular account or resets an existing password. It
 preserves administrator and disabled status. Omitting `--create-containers`
-preserves that grant too. Initialize the first administrator before use.
+or `--back-up` preserves that grant too. Initialize the first administrator before use.
 
 Local commands accept `--admin-password-file`, then `ZTBLOBD_ADMIN_PASSWORD`,
 then one redirected input line or a hidden terminal prompt. The option also
@@ -382,6 +384,10 @@ the commands.
   "Backup": { "Directory": "/mnt/backup/media", "Interval": "01:00:00", "KeepLast": 24, "KeepDaily": 7 }
 }
 ```
+
+A `Pull` section backs up other servers to directories on this machine. To do
+that once, without a server here, use
+[`ztblobd backup pull`](backup.md#pull-backups-to-your-own-machine).
 
 ### Metrics
 

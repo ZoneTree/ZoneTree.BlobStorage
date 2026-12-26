@@ -91,6 +91,8 @@ internal sealed partial class BlobDatabase : IAsyncDisposable
         database.ScheduleCleanup(id);
       if (metadata.ReadLastBackup() is { Ticks: > 0 } last)
         database.Work.LastBackup = new DateTimeOffset(last.Ticks, TimeSpan.Zero).ToUnixTimeSeconds();
+      if (metadata.ReadLastPulled() is > 0 and var pulled)
+        database.Work.LastPulled = new DateTimeOffset(pulled, TimeSpan.Zero).ToUnixTimeSeconds();
       database.loaded = true;
       return database;
     }

@@ -26,7 +26,7 @@ internal sealed class BlobMetrics : IDisposable
   readonly Meter meter;
 
   internal BlobMetrics(object server, BlobDatabase database, BlobUsers users, ConnectionCounts connections,
-      IEnumerable<OperationCounts> operations, bool containers)
+      IEnumerable<OperationCounts> operations, bool containers, IReadOnlyList<BackupPull> pulls)
   {
     this.database = database;
     this.users = users;
@@ -34,6 +34,7 @@ internal sealed class BlobMetrics : IDisposable
     this.operations = [.. operations.OrderBy(operation => operation.Name, StringComparer.Ordinal)];
     flushes = [database.Metadata.Flushes, database.Volumes.Flushes];
     Define();
+    DefinePulls(pulls);
     if (containers)
       DefineContainers();
 
@@ -188,6 +189,19 @@ internal sealed class BlobMetrics : IDisposable
         _ => Interlocked.Read(ref work.LastBackupMilliseconds) is var last and not 0 ? [new((last + 999) / 1000)] : []);
     Gauge("ztblob.backup.last_success.timestamp", "s", "When the last backup completed, in seconds since 1970. Absent without one.",
         _ => Interlocked.Read(ref work.LastBackup) is var last and not 0 ? [new(last)] : []);
+    Gauge("ztblob.backup.last_pulled.timestamp", "s", "When a client last completed a backup it pulled from here, in seconds since 1970. Absent without one.",
+        _ => Interlocked.Read(ref work.LastPulled) is var last and not 0 ? [new(last)] : []);
+  }
+
+  void DefinePulls(IReadOnlyList<BackupPull> pulls)
+  {
+    Counter("ztblob.pulls", "{backup}", "Scheduled backups of other servers, by location and result.", _ => pulls.SelectMany(static pull => new Measurement<long>[]
+    {
+      new(pull.Completed, Tag("location", pull.Location), Tag("result", OperationCounts.Succeeds)),
+      new(pull.Failed, Tag("location", pull.Location), Tag("result", "failed"))
+    }));
+    Gauge("ztblob.pull.last_success.timestamp", "s", "When the last backup of another server completed, by location, in seconds since 1970. Absent without one.",
+        _ => pulls.Where(static pull => pull.Last != 0).Select(static pull => new Measurement<long>(pull.Last, Tag("location", pull.Location))));
   }
 
   void DefineContainers()

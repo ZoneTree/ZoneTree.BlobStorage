@@ -51,11 +51,11 @@ internal sealed class DaemonCheck(string executable)
       await CommandAsync(true, "user", "list", "--data", data);
       await CommandAsync(true, "user", "create", "worker", "--data", data, "--create-containers");
       await CommandAsync(false, "user", "create", "worker", "--data", data);
-      await CommandAsync(true, "user", "permissions", "worker", "--data", data, "--administrator=false", "--create-containers=false");
+      await CommandAsync(true, "user", "permissions", "worker", "--data", data, "--administrator=false", "--create-containers=false", "--back-up=true");
       await CommandAsync(true, "user", "password", "worker", "--data", data);
       await CommandAsync(true, "user", "disable", "worker", "--data", data);
       var worker = (await client.GetUsersAsync()).Single(u => u.Name == "worker");
-      if (worker.IsAdmin || worker.CanCreate || !worker.IsDisabled)
+      if (worker.IsAdmin || worker.CanCreate || !worker.CanBackUp || !worker.IsDisabled)
         throw new InvalidDataException("Unexpected account grants after online changes.");
       await CommandAsync(true, "user", "enable", "worker", "--data", data);
       await CommandAsync(true, "user", "disconnect", "worker", "--data", data);
@@ -143,6 +143,7 @@ internal sealed class DaemonCheck(string executable)
     await ServeAsync(shared, client => client.CreateContainerAsync("private"), checkAnonymous: true);
     await CheckTransportAsync(Path.Combine(directory, "auth"));
     await CheckRemoteBackupsAsync(directory);
+    await CheckPullsAsync(directory);
     Console.WriteLine("Online account management, shared embedded and daemon accounts, exclusive lock, TCP, Unix socket, metrics, online backup, SIGTERM, restore and crash recovery passed.");
   }
 
@@ -198,6 +199,51 @@ internal sealed class DaemonCheck(string executable)
         throw new InvalidDataException("A blob restored from another daemon differs.");
     });
     Console.WriteLine("Scheduled backups to another daemon, their retention and checks, and a restore from there passed.");
+  }
+
+  // A daemon at home backs up one that knows nothing of it, by command and on a schedule.
+  async Task CheckPullsAsync(string directory)
+  {
+    var media = Path.Combine(directory, "media");
+    var home = Path.Combine(directory, "home");
+    var pulled = Path.Combine(directory, "pulled");
+    var rebuilt = Path.Combine(directory, "rebuilt-pull");
+    var secret = Path.Combine(directory, "backup.password");
+    var content = new byte[9 * 1024 * 1024];
+    new Random(8).NextBytes(content);
+    await CommandAsync(true, "init", "--data", media, "--port", "0");
+    await CommandAsync(true, "init", "--data", home, "--port", "0");
+    var port = 0;
+    await ServeAsync(media, async client =>
+    {
+      await client.CreateUserAsync("keeper", Password, new() { CanBackUp = true });
+      await (await client.CreateContainerAsync("files")).UploadAsync("large", content);
+      string[] pull = ["backup", "pull", "--server", $"127.0.0.1:{port}", "--user", "keeper", "--password-file", secret, "--directory", pulled];
+      // No one is at the terminal to see that the directory is new.
+      await CommandAsync(false, pull);
+      await CommandAsync(true, [.. pull, "--take-over", "--name", "first"]);
+      await CommandAsync(true, [.. pull, "--name", "second"]);
+      await CommandAsync(true, "backup", "delete", "--from", pulled, "--name", "first");
+      await CommandAsync(true, "backup", "verify", "--from", pulled, "--remove-damaged");
+      File.WriteAllText(Path.Combine(home, "ztblobd.json"), $$"""
+        {"Port":0,"Pull":[{"Server":"127.0.0.1:{{port}}","User":"keeper","PasswordFile":"../backup.password","Directory":"{{pulled}}","Interval":"00:00:01","KeepLast":2}]}
+        """);
+      await ServeAsync(home, async _ =>
+      {
+        for (var i = 0; Directory.GetFiles(Path.Combine(pulled, "points")).Length < 3; ++i)
+          await Task.Delay(i < 300 ? 100 : throw new TimeoutException("The schedule pulled no backups."));
+      });
+      await CommandAsync(true, "restore", "--data", rebuilt, "--port", "0", "--from", pulled);
+    }, started: found => port = found);
+    await ServeAsync(rebuilt, async client =>
+    {
+      await using var download = await (await client.GetContainerAsync("files")).DownloadAsync("large");
+      using var restored = new MemoryStream();
+      await download.Content.CopyToAsync(restored);
+      if (!content.AsSpan().SequenceEqual(restored.ToArray()))
+        throw new InvalidDataException("A blob restored from a pulled backup differs.");
+    });
+    Console.WriteLine("Backups pulled from another daemon by command and on a schedule, and a restore from there passed.");
   }
 
   Process Start(params string[] args)

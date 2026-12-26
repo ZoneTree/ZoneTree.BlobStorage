@@ -117,7 +117,7 @@ sealed partial class CliTerminal
         Item("sync-wal", "Flush completed writes to disk.");
         Item("maintenance", "Inspect and manage ZoneTree merges.");
         Item("drain", "Stop accepting work and shut down after active transfers finish.");
-        Item("backup", "Create, list, verify and delete backups in a directory or on another server.");
+        Item("backup", "Create, list, verify and delete backups, or pull those of another server.");
         Item("restore", "Restore a backup into a new data directory.");
         Section("Linux service");
         Item("instances", "List installed instances, their status, listeners and paths.");
@@ -171,12 +171,12 @@ sealed partial class CliTerminal
         Title("Manage accounts on a running server");
         Example($"{exe} user list --data ./data");
         Example($"{exe} user create alice --data ./data --create-containers");
-        Example($"{exe} user permissions alice --data ./data --administrator=false --create-containers=false");
+        Example($"{exe} user permissions alice --data ./data --administrator=false --create-containers=false --back-up=false");
         Item("list", "Show names, server grants and disabled status.");
         Item("create <name>", "Create an enabled account.");
         Item("--certificate-only", "Create a VerifyFull login without a password.");
         Item("password <name>", "Change a password and revoke sessions.");
-        Item("permissions <name>", "Replace both server grants. Specify both flags.");
+        Item("permissions <name>", "Replace the server grants. Specify all three flags.");
         Item("disable <name>", "Block login and revoke sessions.");
         Item("enable <name>", "Allow login again.");
         Item("disconnect <name>", "End all sessions without changing the login.");
@@ -189,6 +189,7 @@ sealed partial class CliTerminal
         Item("--password-file <file>", "New password for create or password [ZTBLOBD_USER_PASSWORD]", 27);
         Item("--administrator", "Grant administration. Use =false to revoke.", 27);
         Item("--create-containers", "Grant container creation. Use =false to revoke.", 27);
+        Item("--back-up", "Allow pulling backups of the whole server, and nothing else. Use =false to revoke.", 27);
         Detail("With redirected input, supply the administrator password first, then the new password if needed.");
         Section("Offline recovery");
         Example($"{exe} user --data ./data --user alice --create-containers");
@@ -245,6 +246,7 @@ sealed partial class CliTerminal
         Example($"{exe} backup --data ./data");
         Example($"{exe} backup list --data ./data");
         Example($"{exe} backup verify --from /mnt/backup/ztblobd");
+        Example($"{exe} backup pull --server media.example.com --user backup --directory ~/backups/media");
         Detail("Connect with an administrator login. Backups go where the server's configuration says, by default to storage/backups. Each sends only what changed. See run --help for the location and the schedule.");
         Item("backup [--name <name>]", "Back up now. A backup with a name stays until you delete it. Others follow the retention rules.", 30);
         Item("backup --take-over", "Use a location that another storage has used, or start anew where the backups are gone.", 30);
@@ -258,8 +260,17 @@ sealed partial class CliTerminal
         Item("--admin <name>", "Administrator login [admin]", 27);
         OnlineLoginHelp();
         Section("Without the server");
-        Detail("List and verify also read a location directly, for example after the loss of its server.");
+        Detail("List and verify also read a location directly, for example after the loss of its server. In a directory, delete and --remove-damaged work too.");
         BackupSourceHelp();
+        Section("Pull from another server");
+        Detail("Backs up another server into a directory here, over a connection from here. Needs no server here, and a login there made with user create --back-up. Each pull copies only what changed. To pull on a schedule, add Pull to ztblobd.json or run this command from cron.");
+        Item("--server <host:port>", "Server to back up. The port defaults to 7800.", 34);
+        Item("--directory <dir>", "Directory for the backups of this server alone.", 34);
+        BackupLoginHelp("", "ZTBLOBD_PULL_PASSWORD or the hidden prompt");
+        Item("--name <name>", "Name the backup, which then stays until you delete it.", 34);
+        Item("--keep-last, --keep-daily, --keep-weekly <n>", "Keep the newest backups, or the newest of this many days or weeks. Without one, all stay.", 34);
+        Item("--maximum-bytes-per-second <size>", "Average speed limit, from 64KiB.", 34);
+        Item("--take-over", "Use the directory of another storage, or an empty one when no terminal is attached.", 34);
         break;
 
       case "run":
@@ -401,18 +412,18 @@ sealed partial class CliTerminal
   {
     Item("--from <dir>", "Directory with the backups.", 34);
     Item("--from-server <host:port>", "Server with the backups. The port defaults to 7800.", 34);
-    BackupLoginHelp("from", "ZTBLOBD_FROM_PASSWORD or the hidden prompt");
+    Item("--from-container <name>", "Container with the backups.", 34);
+    BackupLoginHelp("from-", "ZTBLOBD_FROM_PASSWORD or the hidden prompt");
   }
 
   void BackupLoginHelp(string prefix, string password)
   {
-    Item($"--{prefix}-container <name>", "Container with the backups.", 34);
-    Item($"--{prefix}-user <name>", "Login on that server.", 34);
-    Item($"--{prefix}-password-file <file>", $"One line, or use {password}.", 34);
-    Item($"--{prefix}-tls-root-certificate <pem>", "Trust this CA for that server.", 34);
-    Item($"--{prefix}-tls-client-certificate <pem>", "Present a client certificate.", 34);
-    Item($"--{prefix}-tls-client-key <pem>", "Client key if separate from the certificate.", 34);
-    Item($"--{prefix}-allow-unencrypted-tcp", "Connect without TLS, for example inside a VPN.", 34);
+    Item($"--{prefix}user <name>", "Login on that server.", 34);
+    Item($"--{prefix}password-file <file>", $"One line, or use {password}.", 34);
+    Item($"--{prefix}tls-root-certificate <pem>", "Trust this CA for that server.", 34);
+    Item($"--{prefix}tls-client-certificate <pem>", "Present a client certificate.", 34);
+    Item($"--{prefix}tls-client-key <pem>", "Client key if separate from the certificate.", 34);
+    Item($"--{prefix}allow-unencrypted-tcp", "Connect without TLS, for example inside a VPN.", 34);
   }
 
   void PasswordHelp() =>
@@ -451,7 +462,8 @@ sealed partial class CliTerminal
       Section("Backups");
       Item("--backup-directory <dir>", "Back up to this directory, on another disk than the data. Use this or a server.", 34);
       Item("--backup-server <host:port>", "Back up to another ztblobd. The port defaults to 7800.", 34);
-      BackupLoginHelp("backup", "ZTBLOBD_BACKUP_PASSWORD");
+      Item("--backup-container <name>", "Container with the backups.", 34);
+      BackupLoginHelp("backup-", "ZTBLOBD_BACKUP_PASSWORD");
       Item("--backup-interval <hh:mm:ss>", "Back up this often. Without it, only on request.", 34);
       Item("--backup-keep-last <n>", "Keep this many of the newest backups. Without a keep option, all stay.", 34);
       Item("--backup-keep-daily <n>", "Keep the newest backup of this many days.", 34);

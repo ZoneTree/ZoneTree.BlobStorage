@@ -28,6 +28,10 @@ internal interface IBackupTarget : IAsyncDisposable
 
   Task DeleteAsync(IReadOnlyCollection<string> names, CancellationToken token);
 
+  /// <summary>Keeps other processes of this machine from writing to the location until this is disposed, where a location can.</summary>
+  /// <exception cref="IOException">Another one is writing to it.</exception>
+  void Reserve();
+
   /// <summary>Clears up after a backup that was cut off. Only one that has the location to itself may.</summary>
   Task DeleteUnfinishedAsync();
 
