@@ -72,6 +72,7 @@ internal sealed class DaemonCheck(string executable)
     }, hasReader: true);
     var backup = Path.Combine(data, "storage", "backups", "live");
     await CommandAsync(true, "restore", "--from", backup, "--data", restored, "--port", "0");
+    var writes = Enumerable.Range(0, 16).Select(i => (Name: $"volume-{i}", Bytes: content.AsMemory(i, 200003))).ToArray();
     await ServeAsync(restored, async client =>
     {
       var container = await client.GetContainerAsync("docs");
@@ -81,6 +82,7 @@ internal sealed class DaemonCheck(string executable)
       if (!content.AsSpan().SequenceEqual(memory.ToArray()))
         throw new InvalidDataException("Restored data differs from the original backup.");
       await container.UploadAsync("small-volume", content.AsMemory(0, 65536));
+      await Task.WhenAll(writes.Select(write => container.UploadAsync(write.Name, write.Bytes))).WaitAsync(Timeout);
       await client.SyncWalAsync();
       // Leave the following Normal writes without an explicit sync.
       await container.UploadAsync("before-crash", content);
@@ -89,6 +91,14 @@ internal sealed class DaemonCheck(string executable)
     await ServeAsync(restored, async client =>
     {
       var container = await client.GetContainerAsync("docs");
+      foreach (var write in writes)
+      {
+        await using var download = await container.DownloadAsync(write.Name);
+        using var buffer = new MemoryStream();
+        await download.Content.CopyToAsync(buffer);
+        if (!write.Bytes.Span.SequenceEqual(buffer.ToArray()))
+          throw new InvalidDataException($"Synced {write.Name} changed after an abrupt shutdown.");
+      }
       await using var small = await container.DownloadAsync("small-volume");
       var synced = new byte[65536];
       await small.Content.ReadExactlyAsync(synced);

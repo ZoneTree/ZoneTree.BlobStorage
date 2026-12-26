@@ -21,7 +21,8 @@ internal sealed class FlushCoalescer(Action flush)
   bool direct;
   int waiting;
   long waitingBytes;
-  int targetWriters;
+  volatile int targetWriters;
+  internal bool Slow => targetWriters != 0;
   TaskCompletionSource next;
 
   internal Task FlushAsync(int length, bool deferred = false)
@@ -66,28 +67,27 @@ internal sealed class FlushCoalescer(Action flush)
       }
 
       var start = Stopwatch.GetTimestamp();
-      try
-      {
-        flush();
-        batch.SetResult();
-      }
-      catch (Exception error)
-      {
-        batch.SetException(error);
-      }
+      Exception failure = null;
+      try { flush(); }
+      catch (Exception error) { failure = error; }
+      var slow = Stopwatch.GetElapsedTime(start).TotalMilliseconds >= 2 * GatherMilliseconds;
 
+      bool idle;
       lock (Gate)
       {
         // Estimate concurrency from the batch just flushed and writers that
         // arrived during it. A fast flush or a lone writer needs no delay.
-        var slow = Stopwatch.GetElapsedTime(start).TotalMilliseconds >= 2 * GatherMilliseconds;
         targetWriters = slow ? count + waiting : 0;
-        if (waiting == 0)
-        {
+        idle = waiting == 0;
+        if (idle)
           running = false;
-          return;
-        }
       }
+      if (failure == null)
+        batch.SetResult();
+      else
+        batch.SetException(failure);
+      if (idle)
+        return;
     }
   }
 }

@@ -99,11 +99,14 @@ public sealed class DurabilityTests
     }
   }
 
-  [TestCase(false)]
-  [TestCase(true)]
-  public async Task RecoveryRestoresAnUnflushedExtentOrRejectsDamagedBytes(bool corrupt)
+  [TestCase(60001, false, false)]
+  [TestCase(60001, true, false)]
+  [TestCase(VolumeRecovery.MaxPayload, false, false)]
+  [TestCase(200003, true, false)]
+  [TestCase(200003, false, true)]
+  public async Task RecoveryRestoresAnUnflushedExtentOrRejectsDamagedBytes(int length, bool corrupt, bool partialCleanup)
   {
-    var payload = new byte[60001];
+    var payload = new byte[length];
     new Random(42).NextBytes(payload);
     byte[] key;
     string path;
@@ -124,18 +127,37 @@ public sealed class DurabilityTests
       var header = new byte[location.HeaderLength];
       using (var file = File.OpenHandle(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete))
         Assert.That(RandomAccess.Read(file, header, offset), Is.EqualTo(header.Length));
-      var failed = new FlushCoalescer(() => throw new IOException("Injected flush failure"));
+      var attempts = 0;
+      var failed = new FlushCoalescer(() =>
+      {
+        if (Interlocked.Increment(ref attempts) > 1)
+          throw new IOException("Injected flush failure");
+        Thread.Sleep(5);
+      });
+      if (length > BlobExtentFormat.BlockSize)
+        Assert.That(host.Database.Recovery.TryLog(volume, offset, header, payload, failed), Is.False);
+      await failed.FlushAsync(length);
+      Assert.That(failed.Slow, Is.True);
       var copy = payload.ToArray();
       if (corrupt)
         copy[^1] ^= 1;
       Assert.That(host.Database.Recovery.TryLog(volume, offset, header, copy, failed), Is.True);
+      if (partialCleanup)
+      {
+        // The volume was made durable before the first block was removed.
+        records.Delete(key);
+        key = BlobKeys.OfRecovery(location.Volume, offset, 1);
+      }
       await host.Storage.SyncWalAsync();
       Assert.That(records.TryGet(key, out _), Is.True);
     }
 
     // Model a lost volume tail with the metadata and recovery copy intact.
-    using (var file = File.OpenWrite(path))
+    if (!partialCleanup)
+    {
+      using var file = File.OpenWrite(path);
       file.SetLength(offset);
+    }
     if (corrupt)
     {
       await Assert.ThrowsAsync<InvalidDataException>(async () =>

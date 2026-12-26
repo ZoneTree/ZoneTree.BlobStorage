@@ -33,7 +33,7 @@ internal static class BlobKeys
   static readonly CompositeKeyLayout<Guid> Stages = new(CompositeKey.Create(Stage));
   static readonly CompositeKeyLayout<Guid> Uploads = new(CompositeKey.Create(Upload));
   static readonly CompositeKeyLayout<long> Volumes = new(CompositeKey.Create(Volume));
-  static readonly CompositeKeyLayout<long, long> RecoveryKeys = new(CompositeKey.Create(Recovery));
+  static readonly CompositeKeyLayout<long, long, int> RecoveryKeys = new(CompositeKey.Create(Recovery));
   static readonly CompositeKeyLayout<long> Intents = new(CompositeKey.Create(Intent));
 
   /// <summary>The kind of what a key holds, its first element.</summary>
@@ -100,8 +100,8 @@ internal static class BlobKeys
   /// <summary>The keys of every volume.</summary>
   internal static readonly CompositeKeyRange EveryVolume = Volumes.Range();
 
-  internal static byte[] OfRecovery(long volume, long offset) => RecoveryKeys.Create(volume, offset);
-  internal static (long Volume, long Offset) ParseRecovery(ReadOnlySpan<byte> key) => RecoveryKeys.Decode(key);
+  internal static byte[] OfRecovery(long volume, long offset, int block = 0) => RecoveryKeys.Create(volume, offset, block);
+  internal static (long Volume, long Offset, int Block) ParseRecovery(ReadOnlySpan<byte> key) => RecoveryKeys.Decode(key);
   internal static readonly CompositeKeyRange EveryRecovery = RecoveryKeys.Range();
 
   internal static byte[] OfIntent(long number) => Intents.Create(number);

@@ -25,6 +25,11 @@ internal sealed class BlobRecords
 
   internal void Upsert(byte[] key, byte[] value) => tree.Upsert(Key(key), value);
 
+  internal void UpsertMany(byte[][] keys, byte[][] values)
+      => tree.UpsertMany(Array.ConvertAll(keys, Key), values);
+
+  internal void DeleteMany(byte[][] keys) => tree.ForceDeleteMany(Array.ConvertAll(keys, Key));
+
   internal void Delete(byte[] key) => tree.ForceDelete(Key(key));
 
   // Compaction of an archived version must coordinate with writes to its live name.

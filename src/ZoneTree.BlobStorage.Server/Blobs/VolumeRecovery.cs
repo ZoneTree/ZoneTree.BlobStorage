@@ -9,6 +9,8 @@ namespace ZoneTree.BlobStorage.Server;
 /// </summary>
 internal sealed class VolumeRecovery(BlobDatabase database)
 {
+  const int BlockSize = BlobExtentFormat.BlockSize;
+  internal const int MaxPayload = 8 * BlockSize;
   const int MaxPendingBytes = 32 * 1024 * 1024;
   readonly TaskCompletionSource drained = new(TaskCreationOptions.RunContinuationsAsynchronously);
   long pending = 1; // One owner until shutdown, plus the bytes of outstanding copies.
@@ -16,9 +18,14 @@ internal sealed class VolumeRecovery(BlobDatabase database)
 
   internal bool TryLog(BlobVolume volume, long offset, ReadOnlyMemory<byte> header, ReadOnlyMemory<byte> payload, FlushCoalescer flusher)
   {
-    if (payload.Length is 0 or > BlobExtentFormat.BlockSize || database.Options.Synchronous == SynchronousMode.Full || failed)
+    if (payload.Length is 0 or > MaxPayload || database.Options.Synchronous == SynchronousMode.Full || failed)
       return false;
-    var length = header.Length + payload.Length;
+    // Keep medium writes on the direct path until this volume actually
+    // experiences slow flushes. Reconsider after each completed batch.
+    if (payload.Length > BlockSize && !flusher.Slow)
+      return false;
+    var blocks = BlobExtentFormat.Blocks(payload.Length);
+    var length = blocks * header.Length + payload.Length;
     if (Interlocked.Add(ref pending, length) > MaxPendingBytes + 1)
     {
       Release(length);
@@ -34,10 +41,22 @@ internal sealed class VolumeRecovery(BlobDatabase database)
       acquired = volume.TryAcquire();
       if (!acquired)
         throw new IOException("Cannot protect a retiring volume.");
-      var key = BlobKeys.OfRecovery(volume.Number, offset);
-      byte[] copy = [.. header.Span, .. payload.Span];
-      store.Core.Records.Upsert(key, copy);
-      _ = FlushAsync(flusher, volume, lease.Value, store.Core.Records, key, length);
+      // Each block carries its own copy of the extent header. A crash can
+      // leave any suffix of the deletes, and each remaining block replays alone.
+      var keys = new byte[blocks][];
+      var values = new byte[blocks][];
+      for (var i = 0; i < blocks; ++i)
+      {
+        var count = Math.Min(BlockSize, payload.Length - i * BlockSize);
+        keys[i] = BlobKeys.OfRecovery(volume.Number, offset, i);
+        values[i] = [.. header.Span, .. payload.Span.Slice(i * BlockSize, count)];
+      }
+      var records = store.Core.Records;
+      if (blocks == 1)
+        records.Upsert(keys[0], values[0]);
+      else
+        records.UpsertMany(keys, values);
+      _ = FlushAsync(flusher, volume, lease.Value, records, keys, length);
       return true;
     }
     catch
@@ -48,12 +67,15 @@ internal sealed class VolumeRecovery(BlobDatabase database)
   }
 
   async Task FlushAsync(FlushCoalescer flusher, BlobVolume volume, BlobContainerStore.Lease lease,
-      BlobRecords records, byte[] key, int length)
+      BlobRecords records, byte[][] keys, int length)
   {
     try
     {
       await flusher.FlushAsync(length, deferred: true).ConfigureAwait(false);
-      records.Delete(key);
+      if (keys.Length == 1)
+        records.Delete(keys[0]);
+      else
+        records.DeleteMany(keys);
     }
     catch (Exception error)
     {
@@ -105,17 +127,18 @@ internal sealed class VolumeRecovery(BlobDatabase database)
       while (cursor.Next() && BlobKeys.EveryRecovery.Contains(cursor.CurrentKey))
       {
         var key = cursor.CurrentKey;
-        var (number, offset) = BlobKeys.ParseRecovery(key);
+        var (number, offset, block) = BlobKeys.ParseRecovery(key);
         var bytes = cursor.CurrentValue;
         if (number <= 0 || offset < BlobVolume.HeaderSize || offset != BlobExtentFormat.Align(offset) ||
             !BlobExtentFormat.TryRead(bytes, out var extent) ||
-            extent.PayloadLength is <= 0 or > BlobExtentFormat.BlockSize ||
-            bytes.Length != extent.Length + extent.PayloadLength ||
-            !BlobExtentFormat.BlockMatches(bytes, extent, 0, bytes.AsSpan(extent.Length)))
+            extent.PayloadLength is <= 0 or > MaxPayload ||
+            block < 0 || block >= BlobExtentFormat.Blocks(extent.PayloadLength) ||
+            bytes.Length != extent.Length + Math.Min(BlockSize, extent.PayloadLength - block * BlockSize) ||
+            !BlobExtentFormat.BlockMatches(bytes, extent, block, bytes.AsSpan(extent.Length)))
           throw new InvalidDataException($"Invalid recovery copy for volume {number} in '{store.Name}'.");
 
         // A write can be abandoned before the blob record is published.
-        if (offset <= core.Volumes.ReachedOf(number) - bytes.Length)
+        if (offset <= core.Volumes.ReachedOf(number) - extent.StoredLength)
         {
           if (current != number)
           {
@@ -125,7 +148,10 @@ internal sealed class VolumeRecovery(BlobDatabase database)
             file = VolumeFile.Open(database.FileStreamProvider, path, create: false);
             current = number;
           }
-          file.WriteAt(offset, bytes);
+          if (block == 0)
+            file.WriteAt(offset, bytes);
+          else
+            file.WriteAt(offset + extent.Length + block * BlockSize, bytes.AsSpan(extent.Length));
         }
         completed.Add(key);
       }
