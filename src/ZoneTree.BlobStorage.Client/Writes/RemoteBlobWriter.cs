@@ -44,7 +44,7 @@ internal sealed class RemoteBlobWriter(RemoteBlobContainer container)
         var start = (number - 1) * partBytes;
         await upload.UploadPartAsync(number, content.Slice(start, Math.Min(partBytes, content.Length - start)), token).ConfigureAwait(false);
       }).ConfigureAwait(false);
-      return await upload.CompleteCoreAsync(null, cancellationToken).ConfigureAwait(false);
+      return await upload.CompleteCoreAsync(null, null, cancellationToken).ConfigureAwait(false);
     }
     catch
     {
@@ -69,7 +69,7 @@ internal sealed class RemoteBlobWriter(RemoteBlobContainer container)
     try
     {
       await UploadPartsAsync(upload, content, first, length, cancellationToken).ConfigureAwait(false);
-      return await upload.CompleteCoreAsync(null, cancellationToken).ConfigureAwait(false);
+      return await upload.CompleteCoreAsync(null, null, cancellationToken).ConfigureAwait(false);
     }
     catch
     {

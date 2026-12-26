@@ -70,8 +70,41 @@ internal static class EndToEnd
       if (!result.AsSpan().SequenceEqual(new byte[] { bytes[^1], 1, 2, 3 }))
         throw new InvalidDataException("Multipart range changed after restart.");
       CheckMetrics(server);
+      await CheckEncryptionAsync(await client.CreateContainerAsync("private"), bytes);
     }
-    Console.WriteLine("Authenticated uploads, downloads, batches, overwrite, restart, resume, copy, range and metrics passed.");
+    Console.WriteLine("Authenticated uploads, downloads, batches, overwrite, restart, resume, copy, range, metrics and client encryption passed.");
+  }
+
+  static async Task CheckEncryptionAsync(IBlobContainer container, byte[] bytes)
+  {
+    var (key, newKey) = (BlobEncryptionKey.Create("first"), BlobEncryptionKey.Create("second"));
+    var files = container.WithEncryption(new BlobEncryptionOptions { Key = key, NameKey = key });
+    await files.UploadAsync("folder/blob", new MemoryStream(bytes), new() { ContentType = "a/b" });
+    var upload = await files.BeginUploadAsync("folder/parts");
+    await upload.UploadPartAsync(1, bytes);
+    await upload.UploadPartAsync(2, bytes);
+    await upload.CompleteAsync();
+    await files.RenameAsync("folder/parts", "folder/renamed");
+    files = container.WithEncryption(new BlobEncryptionOptions { Key = newKey, OlderKeys = [BlobEncryptionKey.Parse(key.Export())], NameKey = key });
+    if (await files.ChangeKeyAsync() != 2)
+      throw new InvalidDataException("The key of the encrypted blobs did not change.");
+    foreach (var (name, offset) in new[] { ("folder/blob", 70_000), ("folder/renamed", bytes.Length + 70_000) })
+    {
+      await using var download = await files.DownloadAsync(name, new() { Offset = offset });
+      using var memory = new MemoryStream();
+      await download.Content.CopyToAsync(memory);
+      if (!bytes.AsSpan(70_000).SequenceEqual(memory.ToArray()))
+        throw new InvalidDataException($"The encrypted blob {name} changed.");
+    }
+    if ((await files.GetPropertiesAsync("folder/blob")).ContentType != "a/b" || (await files.ListAsync(new() { Prefix = "folder/" })).Blobs.Count != 2)
+      throw new InvalidDataException("The encrypted properties or names changed.");
+    await container.UploadAsync("folder", bytes.AsMemory(0, 100));
+    try
+    {
+      await files.ListAsync();
+      throw new InvalidDataException("A name that is not encrypted was listed.");
+    }
+    catch (BlobDecryptionException) { }
   }
 
   static void CheckMetrics(ZoneTreeBlobServer server)

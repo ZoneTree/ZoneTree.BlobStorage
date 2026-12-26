@@ -12,6 +12,9 @@ internal sealed class RemoteBlobUpload(RemoteBlobContainer container, BlobUpload
 
   public string Name { get; } = info.Name;
 
+  /// <summary>The metadata the upload began with.</summary>
+  internal IReadOnlyDictionary<string, string> Metadata { get; } = info.Metadata;
+
   static void Validate(int number)
   {
     ArgumentOutOfRangeException.ThrowIfLessThan(number, 1, nameof(number));
@@ -51,22 +54,31 @@ internal sealed class RemoteBlobUpload(RemoteBlobContainer container, BlobUpload
       => container.CallAsync(WireBlobCalls.UploadParts, Id, cancellationToken);
 
   public async Task<BlobProperties> CompleteAsync(IReadOnlyList<int> parts = null, CancellationToken cancellationToken = default)
-      => (await CompleteCoreAsync(parts, cancellationToken).ConfigureAwait(false)).Properties;
+      => (await CompleteCoreAsync(parts, metadata: null, cancellationToken).ConfigureAwait(false)).Properties;
 
-  /// <summary>Completes the upload, and returns its blob's properties with when a staged blob expires, or zero.</summary>
-  internal async Task<(BlobProperties Properties, long ExpiresTicks)> CompleteCoreAsync(IReadOnlyList<int> parts, CancellationToken cancellationToken)
+  /// <summary>Checks the numbers of the parts that a blob is made of; null stands for every part.</summary>
+  internal static void Validate(IReadOnlyList<int> parts)
   {
-    if (parts != null)
+    if (parts == null)
+      return;
+    if (parts.Count == 0 || parts.Count > BlobLimits.MaximumParts)
+      throw new ArgumentException($"A blob is made of 1 to {BlobLimits.MaximumParts} parts.", nameof(parts));
+    for (var index = 1; index < parts.Count; ++index)
     {
-      if (parts.Count == 0 || parts.Count > BlobLimits.MaximumParts)
-        throw new ArgumentException($"A blob is made of 1 to {BlobLimits.MaximumParts} parts.", nameof(parts));
-      for (var index = 1; index < parts.Count; ++index)
-      {
-        if (parts[index] <= parts[index - 1])
-          throw new ArgumentException("The parts of a blob are named in ascending order, each once.", nameof(parts));
-      }
+      if (parts[index] <= parts[index - 1])
+        throw new ArgumentException("The parts of a blob are named in ascending order, each once.", nameof(parts));
     }
-    return await container.CallAsync(WireBlobCalls.CompleteUpload, (Id, parts), cancellationToken).ConfigureAwait(false);
+  }
+
+  /// <summary>
+  /// Completes the upload, and returns its blob's properties with when a staged blob expires, or zero. Metadata that are
+  /// not null replace those the upload began with.
+  /// </summary>
+  internal async Task<(BlobProperties Properties, long ExpiresTicks)> CompleteCoreAsync(IReadOnlyList<int> parts,
+      IReadOnlyDictionary<string, string> metadata, CancellationToken cancellationToken)
+  {
+    Validate(parts);
+    return await container.CallAsync(WireBlobCalls.CompleteUpload, (Id, parts, metadata), cancellationToken).ConfigureAwait(false);
   }
 
   public async Task AbortAsync(CancellationToken cancellationToken = default)

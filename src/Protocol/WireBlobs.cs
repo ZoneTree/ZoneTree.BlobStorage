@@ -75,6 +75,7 @@ internal static class WireBlobs
   internal const string ListVersions = "blob.versions.list";
   internal const string RestoreVersion = "blob.version.restore";
   internal const string DeleteVersion = "blob.version.delete";
+  internal const string SetMetadata = "blob.metadata.set";
   internal const string Copy = "blob.copy";
   internal const string Rename = "blob.rename";
   internal const string Append = "blob.append";
@@ -451,12 +452,14 @@ internal static class WireBlobs
     writer.WriteString(upload.Name);
     writer.WriteBytes(upload.Target);
     writer.WriteLong(upload.StartedTicks);
+    writer.WriteStringMap(upload.Metadata);
   }
 
   internal static BlobUploadInfo ReadUpload(ReadOnlyMemory<byte> payload)
   {
     var reader = new FormatReader(payload);
-    var upload = new BlobUploadInfo(reader.ReadString(), reader.ReadString(), reader.ReadBytes().ToArray(), reader.ReadLong());
+    var upload = new BlobUploadInfo(reader.ReadString(), reader.ReadString(), reader.ReadBytes().ToArray(), reader.ReadLong(),
+        reader.ReadStringMap());
     reader.EnsureEnd();
     return upload;
   }
@@ -502,4 +505,4 @@ internal static class WireBlobs
   }
 }
 
-internal sealed record BlobUploadInfo(string Id, string Name, byte[] Target, long StartedTicks);
+internal sealed record BlobUploadInfo(string Id, string Name, byte[] Target, long StartedTicks, IReadOnlyDictionary<string, string> Metadata);

@@ -10,16 +10,17 @@ internal sealed class BlobMoves(BlobStoreCore core, BlobVersions versions) : Blo
   /// Renames a blob, if the conditions hold for it and the destination's for the blob the new name has, which the
   /// rename replaces, kept as an earlier version while the container keeps them. Returns the blob's properties under its
   /// new name. The earlier versions of the old name stay under it, and while the container
-  /// keeps them, a delete marker follows them there, as a delete's does.
+  /// keeps them, a delete marker follows them there, as a delete's does. Metadata that are not null replace the blob's.
   /// </summary>
   /// <exception cref="BlobNotFoundException">No blob has the name.</exception>
   /// <exception cref="ArgumentException">A name breaks the rules of blob names, or the names are the same.</exception>
   /// <exception cref="BlobConditionFailedException">The conditions do not hold.</exception>
   internal async Task<BlobProperties> RenameAsync(string name, string newName, BlobConditions conditions, BlobConditions destinationConditions,
-      CancellationToken cancellationToken)
+      IReadOnlyDictionary<string, string> metadata, CancellationToken cancellationToken)
   {
     Core.ThrowUnlessWritable(name);
     BlobNames.ValidateBlob(newName);
+    BlobNames.ValidateUpload(new BlobUploadOptions { Metadata = metadata });
     if (name == newName)
       throw new ArgumentException($"Blob '{name}' renames to the name it has.", nameof(newName));
     var from = BlobKeys.OfBlob(name);
@@ -34,6 +35,8 @@ internal sealed class BlobMoves(BlobStoreCore core, BlobVersions versions) : Blo
       BlobStoreCore.Check(destinationConditions, replaced, to);
       var now = DateTime.UtcNow.Ticks;
       moved = record.MovedTo(from, to);
+      if (metadata != null)
+        moved = moved with { Metadata = metadata };
       var changes = versions.Replace(new BlobChanges(), to, replaced, moved, now).Delete(from);
       if (versions.Versioning)
         BlobVersions.MarkDeleted(changes, name, now);

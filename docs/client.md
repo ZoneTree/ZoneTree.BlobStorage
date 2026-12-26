@@ -1,6 +1,6 @@
 # Client guide
 
-[Overview](../README.md) · [Feature matrix](feature-matrix.md) · [Daemon](ztblobd.md) · [Storage](storage.md) · [Backup](backup.md) · [Metrics](metrics.md)
+[Overview](../README.md) · [Feature matrix](feature-matrix.md) · [Daemon](ztblobd.md) · [Storage](storage.md) · [Backup](backup.md) · [Encryption](encryption.md) · [Metrics](metrics.md)
 
 The [public interfaces](../src/ZoneTree.BlobStorage/IBlobStorage.cs) define
 the storage operations. These examples use a new container on a local server.
@@ -472,6 +472,9 @@ through `server.Maintenance`. Cancelling a wait leaves active merges running.
 | Append blob | 50,000 appends, up to 5 GiB each |
 
 For error handling, see the [exception types](../src/ZoneTree.BlobStorage/BlobExceptions.cs).
+To encrypt blobs before they leave your application, see
+[Client encryption](encryption.md).
+
 A missing blob, a failed condition, a quota failure and detected corruption
 have distinct exceptions. After an interrupted completion, check the destination
 and the pending upload before resending data.

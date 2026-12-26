@@ -121,7 +121,7 @@ internal sealed class BlobService
         copy.SourceContainer, copy.SourceName, copy.SourceVersionTag, copy.SourceConditions, copy.Name,
         new BlobUploadOptions { ContentType = copy.ContentType, Metadata = copy.Metadata, Conditions = copy.Conditions }, token));
     Serve(Rename, BlobTarget.Store, BlobPermissions.Write, (request, rename, token) =>
-        request.Store.Moves.RenameAsync(rename.Name, rename.NewName, rename.Conditions, rename.DestinationConditions, token));
+        request.Store.Moves.RenameAsync(rename.Name, rename.NewName, rename.Conditions, rename.DestinationConditions, rename.Metadata, token));
     Serve(Append, BlobTarget.Store, BlobPermissions.Write, (request, append, token) =>
         request.Store.Appends.AppendAsync(append.Name, append.Options, append.ExpectedSize, append.Checksum, append.Content, token));
     Serve(BeginAppend, BlobTarget.Store, BlobPermissions.Write, async (request, append, token) => request.Session.Add(
@@ -156,6 +156,8 @@ internal sealed class BlobService
         request.Store.Versions.RestoreAsync(restore.Name, restore.VersionTag, restore.Conditions, token));
     Serve(DeleteVersion, BlobTarget.Store, BlobPermissions.Write,
         (request, version, token) => request.Store.Versions.DeleteAsync(version.Name, version.VersionTag, token));
+    Serve(SetMetadata, BlobTarget.Store, BlobPermissions.Write,
+        (request, set, token) => request.Store.Versions.SetMetadataAsync(set.Name, set.VersionTag, set.Metadata, token));
 
     Serve(BeginUpload, BlobTarget.Store, BlobPermissions.Write, BeginUploadAsync);
     ServeNow(GetUpload, BlobTarget.Store, BlobPermissions.Write, (request, id) =>
@@ -346,7 +348,7 @@ internal sealed class BlobService
       });
 
   BlobUploadInfo UploadInfo(Guid writeId, BlobUploadRecord upload)
-      => new(BlobKeys.UploadId(writeId), upload.Name, upload.TargetOf(writeId), upload.StartedTicks);
+      => new(BlobKeys.UploadId(writeId), upload.Name, upload.TargetOf(writeId), upload.StartedTicks, upload.Options?.Metadata);
 
   /// <summary>Begins an upload in parts of a blob, or for a null name of a staged blob.</summary>
   async Task<BlobUploadInfo> BeginUploadAsync(BlobRequest request, (string Name, BlobUploadOptions Options, bool Ephemeral) begin,
@@ -367,12 +369,12 @@ internal sealed class BlobService
     return UploadInfo(writeId, new BlobUploadRecord(begin.Name, begin.Options, started, begin.Ephemeral, started));
   }
 
-  async Task<(BlobProperties Properties, long ExpiresTicks)> CompleteUploadAsync(BlobRequest request, (string Upload, IReadOnlyList<int> Parts) complete,
-      CancellationToken cancellationToken)
+  async Task<(BlobProperties Properties, long ExpiresTicks)> CompleteUploadAsync(BlobRequest request,
+      (string Upload, IReadOnlyList<int> Parts, IReadOnlyDictionary<string, string> Metadata) complete, CancellationToken cancellationToken)
   {
     var store = request.Store;
     var writeId = UploadIdOf(complete.Upload);
-    var (record, key) = await store.Uploads.CompleteAsync(writeId, complete.Parts, cancellationToken).ConfigureAwait(false);
+    var (record, key) = await store.Uploads.CompleteAsync(writeId, complete.Parts, complete.Metadata, cancellationToken).ConfigureAwait(false);
     request.Session.EndEphemeral(writeId);
     return (record.Properties(store.Name, key), record.Link?.ExpiresTicks ?? 0);
   }

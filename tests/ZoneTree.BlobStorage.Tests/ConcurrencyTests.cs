@@ -28,7 +28,7 @@ public sealed class ConcurrencyTests
       deletion = store.Writes.DeleteAsync("item", null, default);
       Assert.That(deletion.IsCompleted, Is.False);
       using var cancel = new CancellationTokenSource(Timeout);
-      var rename = store.Moves.RenameAsync("item", "other", null, null, cancel.Token);
+      var rename = store.Moves.RenameAsync("item", "other", null, null, null, cancel.Token);
       Assert.That(rename.IsCompleted, Is.False);
       await cancel.CancelAsync();
       await Assert.CatchAsync<OperationCanceledException>(() => rename.WaitAsync(Timeout));
@@ -61,8 +61,8 @@ public sealed class ConcurrencyTests
     Task<BlobProperties> second;
     using (await store.Core.Records.LockAsync(BlobKeys.OfBlob("a")))
     {
-      first = store.Moves.RenameAsync("a", "b", null, null, default);
-      second = store.Moves.RenameAsync("b", "a", null, null, default);
+      first = store.Moves.RenameAsync("a", "b", null, null, null, default);
+      second = store.Moves.RenameAsync("b", "a", null, null, null, default);
       Assert.That(first.IsCompleted || second.IsCompleted, Is.False);
     }
     var moved = await Task.WhenAll(first, second).WaitAsync(Timeout);

@@ -54,8 +54,12 @@ internal sealed class RemoteBlobContainer : IBlobContainer
   public Task<IReadOnlyList<BlobProperties>> UploadManyAsync(IEnumerable<BlobUploadContent> blobs, CancellationToken cancellationToken = default)
   {
     ArgumentNullException.ThrowIfNull(blobs);
-    return new BlobBatchWriter(this, Writer).WriteAsync(blobs, cancellationToken);
+    return new BlobBatchWriter(this, null).WriteAsync(blobs, cancellationToken);
   }
+
+  /// <summary>Uploads many blobs, each changed on its way.</summary>
+  internal Task<IReadOnlyList<BlobProperties>> UploadManyAsync(IEnumerable<BlobUploadContent> blobs, BlobBatchConversion conversion, CancellationToken cancellationToken)
+      => new BlobBatchWriter(this, conversion).WriteAsync(blobs, cancellationToken);
 
   public async Task<BlobProperties> CopyAsync(string sourceName, string destinationName, BlobCopyOptions options = null,
       CancellationToken cancellationToken = default)
@@ -73,13 +77,22 @@ internal sealed class RemoteBlobContainer : IBlobContainer
         destinationName, options?.Conditions, options?.ContentType, options?.Metadata), cancellationToken).ConfigureAwait(false);
   }
 
-  public async Task<BlobProperties> RenameAsync(string name, string newName, BlobConditions conditions = null,
+  public Task<BlobProperties> RenameAsync(string name, string newName, BlobConditions conditions = null,
       BlobConditions destinationConditions = null, CancellationToken cancellationToken = default)
+      => RenameAsync(name, newName, conditions, destinationConditions, metadata: null, cancellationToken);
+
+  /// <summary>Renames a blob, and replaces its metadata in the same change unless they are null.</summary>
+  internal async Task<BlobProperties> RenameAsync(string name, string newName, BlobConditions conditions, BlobConditions destinationConditions,
+      IReadOnlyDictionary<string, string> metadata, CancellationToken cancellationToken)
   {
     BlobNames.ValidateBlob(name);
     BlobNames.ValidateBlob(newName);
-    return await CallAsync(WireBlobCalls.Rename, (name, newName, conditions, destinationConditions), cancellationToken).ConfigureAwait(false);
+    return await CallAsync(WireBlobCalls.Rename, (name, newName, conditions, destinationConditions, metadata), cancellationToken).ConfigureAwait(false);
   }
+
+  /// <summary>Replaces the metadata of a version of a blob, whose bytes and tag stay; false if the blob has no such version.</summary>
+  internal Task<bool> SetMetadataAsync(string name, string versionTag, IReadOnlyDictionary<string, string> metadata, CancellationToken cancellationToken)
+      => CallAsync(WireBlobCalls.SetMetadata, (name, versionTag, metadata), cancellationToken);
 
   static void ValidateAppend(string name, BlobAppendOptions options)
   {

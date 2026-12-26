@@ -39,7 +39,7 @@ public sealed partial class ZoneTreeBlobClient : IBlobStorage, IAsyncDisposable
     return new RemoteBlobContainer(this, id, name);
   }
 
-  async Task<RemoteBlobContainer> ContainerAsync(string name, CancellationToken cancellationToken)
+  internal async Task<RemoteBlobContainer> ContainerAsync(string name, CancellationToken cancellationToken)
       => (RemoteBlobContainer)await GetContainerAsync(name, cancellationToken).ConfigureAwait(false);
 
   /// <inheritdoc/>

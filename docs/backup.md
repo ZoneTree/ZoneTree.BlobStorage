@@ -98,7 +98,8 @@ Inside a VPN such as WireGuard you can set `AllowUnencryptedTcp` to `true`
 here and on the backup server.
 
 The container is left out of the backup server's own backups. The backups are
-not encrypted at either location, so protect it like the data.
+not encrypted at either location, so protect them like the data. Blobs that your
+application [encrypts itself](encryption.md) stay encrypted in them.
 
 ## Pull backups to your own machine
 

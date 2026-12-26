@@ -1,6 +1,6 @@
 # Feature matrix
 
-[Overview](../README.md) · [Client guide](client.md) · [Daemon guide](ztblobd.md) · [Storage and recovery](storage.md) · [Backup and restore](backup.md) · [Metrics](metrics.md) · [Build and release](releasing.md)
+[Overview](../README.md) · [Client guide](client.md) · [Daemon guide](ztblobd.md) · [Storage and recovery](storage.md) · [Backup and restore](backup.md) · [Client encryption](encryption.md) · [Metrics](metrics.md) · [Build and release](releasing.md)
 
 ZoneTree.BlobStorage runs on **one Linux server**. Both `ztblobd` and an embedded .NET 11 host run the same engine. One process owns the storage directory at a time. Multiple clients can connect concurrently.
 
@@ -18,6 +18,7 @@ Each column shows the **direct entry point**. A dash means that interface has no
 | [Read, write, browse, copy and rename](#blob-operations) | `IBlobContainer` | Via client | — |
 | [Multipart uploads, append and staging](#multipart-uploads-append-and-staging) | `IBlobContainer`, `IBlobUpload` | Via client | — |
 | [Version history and recovery](#version-history) | `IBlobContainer` | Via client | — |
+| [Encrypt blobs in the application](#client-encryption) | `WithEncryption` | Via client | — |
 | [Manage live accounts](#accounts-and-sessions) | `IBlobUserManagement` | `IBlobUserManagement` | `user` subcommands |
 | [Recover a password offline](#accounts-and-sessions) | — | — | `user --user <name>` |
 | [Inspect usage and activity](#statistics-and-limits) | Container and server statistics | `ConnectionCount` | `status`, `logs` |
@@ -116,6 +117,19 @@ Each column shows the **direct entry point**. A dash means that interface has no
 | Append restrictions | `BlobProperties.IsAppendBlob` | Blobs created by ordinary uploads cannot be appended to. An upload can replace an append blob. Later appends keep the original content type and metadata. |
 | Stage unnamed content | `StageAsync` | Write. Accepts a stream or memory. Returns a reference, properties and expiry time. Staging takes no write conditions. |
 | Share and read a stage | `BlobReference.ToString`, `Parse`, `TryParse`, `GetPropertiesAsync`, `DownloadAsync` | Read on the referenced container. A reference identifies the stage and conveys no access rights. Range reads are supported. |
+
+## Client encryption
+
+[Guide](encryption.md) · [Encryption tests](../tests/ZoneTree.BlobStorage.Tests/EncryptionTests.cs)
+
+| Feature | Method or option | Access and behavior |
+| --- | --- | --- |
+| Encrypt a container | `WithEncryption`, `BlobEncryptionKey` | Encrypts contents, content types and metadata with AES-256-GCM in the application. The server never gets the key. |
+| Hide names | `BlobEncryptionOptions.NameKey` | Off by default. Encrypts each folder and name on its own. Prefixes are whole folders, and listings are not in name order. |
+| Partial downloads | `DownloadAsync`, `Offset`, `Length` | Gets and checks only the pieces of 64 KiB that the range needs. |
+| Change the key | `OlderKeys`, `ChangeKeyAsync` | Read and Write. Older keys still read. The change covers earlier versions and moves no contents. |
+| Detect tampering | `BlobDecryptionException`, `BlobCorruptionException` | Contents that were changed, cut off or swapped fail. The server can still delete a blob or give an earlier version. |
+| Limits | — | No appends. Copy and rename need Read too. A lost key loses the blobs. |
 
 ## Version history
 
@@ -217,7 +231,7 @@ Both `ZoneTreeBlobClient` and `ZoneTreeBlobServer` implement [`IBlobUserManageme
 | Restore | `BlobBackupLocation.RestoreAsync`, `ztblobd restore` | Needs only the location. Requires a new target, which appears once it is complete and checked. |
 | Exclusions | `ExcludedFromBackups` | Such containers restore empty, with their settings and grants. Logins and `ztblobd.json` are never in a backup. |
 | Reestablish access | `InitializeAsync` or `ztblobd restore --admin <name>` | The CLI initializes an administrator. Review restored grants before reusing case-sensitive names. |
-| Limits | — | No replication or encryption at rest. A loss costs the writes since the last backup. Compacted volumes are sent again. |
+| Limits | — | No replication. The server encrypts nothing at rest. Use [client encryption](encryption.md) or an encrypted disk. A loss costs the writes since the last backup. Compacted volumes are sent again. |
 
 ## Linux services and CLI
 

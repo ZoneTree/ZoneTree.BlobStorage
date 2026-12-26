@@ -64,6 +64,9 @@ internal sealed class BlobContentStream : Stream
     return new BlobContentStream(container, name, layout, lease, checks);
   }
 
+  /// <summary>The parts of the whole blob, in order, for one that was uploaded in parts; null otherwise.</summary>
+  internal IReadOnlyList<BlobPartSummary> Parts => Layout.Appended ? null : Layout.Parts;
+
   public override bool CanRead => true;
   public override bool CanSeek => false;
   public override bool CanWrite => false;

@@ -148,16 +148,40 @@ internal static class WireBlobCalls
           reader.ReadString(), WireBlobs.ReadConditions(ref reader), reader.ReadString(), reader.ReadBool() ? reader.ReadStringMap() : null)),
       Properties, isLong: true);
 
-  internal static readonly WireCall<(string Name, string NewName, BlobConditions Conditions, BlobConditions DestinationConditions), BlobProperties>
+  /// <summary>Renames a blob, and replaces its metadata unless they are null.</summary>
+  internal static readonly WireCall<(string Name, string NewName, BlobConditions Conditions, BlobConditions DestinationConditions,
+      IReadOnlyDictionary<string, string> Metadata), BlobProperties>
       Rename = new(Service, WireBlobs.Rename,
-          new WireFields<(string Name, string NewName, BlobConditions Conditions, BlobConditions DestinationConditions)>(static (writer, rename) =>
+          new WireFields<(string Name, string NewName, BlobConditions Conditions, BlobConditions DestinationConditions,
+              IReadOnlyDictionary<string, string> Metadata)>(static (writer, rename) =>
           {
             writer.WriteString(rename.Name);
             writer.WriteString(rename.NewName);
             WireBlobs.WriteConditions(writer, rename.Conditions);
             WireBlobs.WriteConditions(writer, rename.DestinationConditions);
+            WriteReplacement(writer, rename.Metadata);
           }, static (ref FormatReader reader) => (reader.ReadString(), reader.ReadString(), WireBlobs.ReadConditions(ref reader),
-              WireBlobs.ReadConditions(ref reader))), Properties);
+              WireBlobs.ReadConditions(ref reader), ReadReplacement(ref reader))), Properties);
+
+  /// <summary>Replaces the metadata of a version of a blob, whose bytes and tag stay; false if the blob has no such version.</summary>
+  internal static readonly WireCall<(string Name, string VersionTag, IReadOnlyDictionary<string, string> Metadata), bool> SetMetadata = new(Service,
+      WireBlobs.SetMetadata,
+      new WireFields<(string Name, string VersionTag, IReadOnlyDictionary<string, string> Metadata)>(static (writer, set) =>
+      {
+        writer.WriteString(set.Name);
+        writer.WriteString(set.VersionTag);
+        writer.WriteStringMap(set.Metadata);
+      }, static (ref FormatReader reader) => (reader.ReadString(), reader.ReadString(), reader.ReadStringMap())), Fields.Flag);
+
+  /// <summary>Writes metadata that replace those there are, or null to leave them.</summary>
+  static void WriteReplacement(FormatWriter writer, IReadOnlyDictionary<string, string> metadata)
+  {
+    writer.WriteBool(metadata != null);
+    if (metadata != null)
+      writer.WriteStringMap(metadata);
+  }
+
+  static IReadOnlyDictionary<string, string> ReadReplacement(ref FormatReader reader) => reader.ReadBool() ? reader.ReadStringMap() : null;
 
   internal static readonly WireCall<(string Name, BlobUploadOptions Options, long ExpectedSize, string Checksum, ReadOnlyMemory<byte> Content),
       BlobProperties> Append = new(Service, WireBlobs.Append,
@@ -298,12 +322,13 @@ internal static class WireBlobCalls
   internal static readonly WireCall<string, IReadOnlyList<BlobPart>> UploadParts = new(Service, WireBlobs.UploadParts, UploadId,
       new WireFields<IReadOnlyList<BlobPart>>(WireBlobs.WriteParts, WireBlobs.ReadParts));
 
-  /// <summary>Completes an upload with its parts, or with every part for none named.</summary>
-  internal static readonly WireCall<(string Upload, IReadOnlyList<int> Parts), (BlobProperties Properties, long ExpiresTicks)> CompleteUpload = new(
+  /// <summary>Completes an upload with its parts, or with every part for none named, and with other metadata than it began with unless they are null.</summary>
+  internal static readonly WireCall<(string Upload, IReadOnlyList<int> Parts, IReadOnlyDictionary<string, string> Metadata), (BlobProperties Properties, long ExpiresTicks)> CompleteUpload = new(
       Service, WireBlobs.CompleteUpload,
-      new WireFields<(string Upload, IReadOnlyList<int> Parts)>(static (writer, complete) =>
+      new WireFields<(string Upload, IReadOnlyList<int> Parts, IReadOnlyDictionary<string, string> Metadata)>(static (writer, complete) =>
       {
         writer.WriteString(complete.Upload);
+        WriteReplacement(writer, complete.Metadata);
         writer.WriteBool(complete.Parts == null);
         if (complete.Parts == null)
           return;
@@ -313,6 +338,7 @@ internal static class WireBlobCalls
       }, static (ref FormatReader reader) =>
       {
         var upload = reader.ReadString();
+        var metadata = ReadReplacement(ref reader);
         int[] numbers = null;
         if (!reader.ReadBool())
         {
@@ -320,7 +346,7 @@ internal static class WireBlobCalls
           for (var index = 0; index < numbers.Length; ++index)
             numbers[index] = reader.ReadInt();
         }
-        return (upload, numbers);
+        return (upload, numbers, metadata);
       }),
       new WireFields<(BlobProperties Properties, long ExpiresTicks)>(WireBlobs.WriteCompleted,
           static (ref FormatReader reader) => WireBlobs.ReadCompleted(reader.ReadRest())));

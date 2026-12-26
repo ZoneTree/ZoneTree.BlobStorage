@@ -108,12 +108,14 @@ internal sealed class BlobUploads(BlobStoreCore core, BlobVersions versions) : B
   /// <summary>
   /// Completes an upload: its blob is replaced at once by a version made of the parts named, in order, if the upload's
   /// conditions hold for the blob as it is, or a blob is staged under the upload's id; the parts not named go. Returns
-  /// the blob's record and its key.
+  /// the blob's record and its key. Metadata that are not null replace those the upload began with.
   /// </summary>
   /// <exception cref="BlobUploadNotFoundException">No upload has the id.</exception>
   /// <exception cref="ArgumentException">The numbers are not ascending, or name a part the upload does not hold.</exception>
-  internal async Task<(BlobRecord Record, byte[] Key)> CompleteAsync(Guid writeId, IReadOnlyList<int> numbers, CancellationToken cancellationToken)
+  internal async Task<(BlobRecord Record, byte[] Key)> CompleteAsync(Guid writeId, IReadOnlyList<int> numbers,
+      IReadOnlyDictionary<string, string> metadata, CancellationToken cancellationToken)
   {
+    BlobNames.ValidateUpload(new BlobUploadOptions { Metadata = metadata });
     var upload = Find(writeId);
     var target = upload.TargetOf(writeId);
     BlobRecord stored;
@@ -135,7 +137,9 @@ internal sealed class BlobUploads(BlobStoreCore core, BlobVersions versions) : B
       }
       var summaries = chosen.Select(number => new BlobPartSummary(number, parts[number].Size, parts[number].Checksum)).ToArray();
       var now = DateTime.UtcNow.Ticks;
-      stored = new BlobRecordValues(upload.Options, writeId, summaries.Sum(part => part.Size),
+      var options = metadata == null ? upload.Options
+          : new BlobUploadOptions { ContentType = upload.Options.ContentType, Metadata = metadata, Conditions = upload.Options.Conditions };
+      stored = new BlobRecordValues(options, writeId, summaries.Sum(part => part.Size),
           WireBlobs.PartsChecksum(summaries.Select(part => part.Checksum)), now)
       {
         Parts = summaries,

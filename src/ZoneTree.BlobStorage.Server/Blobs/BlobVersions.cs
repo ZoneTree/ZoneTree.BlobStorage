@@ -151,6 +151,32 @@ internal sealed class BlobVersions(BlobStoreCore core) : BlobStorePart(core)
     return true;
   }
 
+  /// <summary>
+  /// Replaces the metadata of a version of a blob, its current one or an earlier one. Its bytes, tag and times stay.
+  /// False if the blob has no such version, or it is a delete marker.
+  /// </summary>
+  internal async Task<bool> SetMetadataAsync(string name, string versionTag, IReadOnlyDictionary<string, string> metadata, CancellationToken cancellationToken)
+  {
+    Core.ThrowUnlessWritable(name);
+    ArgumentNullException.ThrowIfNull(versionTag);
+    BlobNames.ValidateUpload(new BlobUploadOptions { Metadata = metadata });
+    var key = BlobKeys.OfBlob(name);
+    using (await Records.LockAsync(key, cancellationToken).ConfigureAwait(false))
+    {
+      Core.ThrowIfDeleted();
+      var record = Core.FindReplaced(key, out _);
+      if (record?.VersionTag != versionTag)
+      {
+        if (Find(name, versionTag) is not { Record.IsDeleteMarker: false } found)
+          return false;
+        (key, record) = found;
+      }
+      Core.Apply(new BlobChanges().Put(key, record with { Metadata = metadata ?? BlobRecord.NoMetadata }));
+    }
+    await SyncIfFullAsync().ConfigureAwait(false);
+    return true;
+  }
+
   // The names a scan finds before it lets go of its iterator, and the versions of a name that go under one lock.
   const int ExpiryBatch = 256;
 

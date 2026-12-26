@@ -58,3 +58,9 @@ public sealed class BlobDeleteManyException : ZoneTreeException
         : $"{failed.Length} of {results.Count} blobs were not deleted. The first is '{failed[0].Name}': {failed[0].Error.Message}";
   }
 }
+
+/// <summary>
+/// An encrypted container cannot open a blob or read a name: it is not encrypted, needs a key that was not given, or was
+/// not written for this place.
+/// </summary>
+public sealed class BlobDecryptionException(string message = null) : ZoneTreeException(message);

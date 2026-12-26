@@ -9,6 +9,7 @@ data directory. Clients connect over TCP or a Unix socket.
 [Daemon and systemd](https://github.com/ZoneTree/ZoneTree.BlobStorage/blob/main/docs/ztblobd.md) ·
 [Storage and recovery](https://github.com/ZoneTree/ZoneTree.BlobStorage/blob/main/docs/storage.md) ·
 [Backup and restore](https://github.com/ZoneTree/ZoneTree.BlobStorage/blob/main/docs/backup.md) ·
+[Client encryption](https://github.com/ZoneTree/ZoneTree.BlobStorage/blob/main/docs/encryption.md) ·
 [Metrics](https://github.com/ZoneTree/ZoneTree.BlobStorage/blob/main/docs/metrics.md) ·
 [Benchmarks](https://github.com/ZoneTree/ZoneTree.BlobStorage/blob/main/docs/benchmarks.md) ·
 [Build and release](https://github.com/ZoneTree/ZoneTree.BlobStorage/blob/main/docs/releasing.md)
@@ -25,6 +26,7 @@ data directory. Clients connect over TCP or a Unix socket.
 | Recover previous content | Enable versioning per container. List history, read or restore older versions, and set rules that delete old ones. |
 | Handle temporary data | Stage unnamed blobs, share references with authorized clients, and expire them automatically. |
 | Control access and usage | SCRAM-SHA-256 logins, [mutual TLS](https://github.com/ZoneTree/ZoneTree.BlobStorage/blob/main/docs/ztblobd.md#mutual-tls), Linux peer logins, [optional anonymous access](https://github.com/ZoneTree/ZoneTree.BlobStorage/blob/main/docs/ztblobd.md#anonymous-access-and-unencrypted-tcp), per-container grants, byte and object quotas, and usage statistics. |
+| [Encrypt in your application](https://github.com/ZoneTree/ZoneTree.BlobStorage/blob/main/docs/encryption.md) | Encrypt contents, content types, metadata and optionally names before they leave your application. The server and its backups never have the key. Ranges, resumable uploads and copies still work. |
 | [Drain the server](https://github.com/ZoneTree/ZoneTree.BlobStorage/blob/main/docs/ztblobd.md#graceful-drain) | Stop accepting work and allow active transfers to finish within a configurable grace period. |
 | Manage accounts online | Create, list, disable and delete logins, rotate passwords, change server grants and disconnect sessions from the CLI, client or embedded host. |
 | Control durability | Sync the shared write-ahead log after a batch, or enable automatic sync on every blob write. |
