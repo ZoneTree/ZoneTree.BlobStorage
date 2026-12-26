@@ -43,15 +43,16 @@ public sealed class TransportTests
     Assert.That(core.Leases.Count, Is.Zero);
   }
 
-  [Test]
-  public async Task CancellingASmallPutReleasesTheHandlerAndLeavesTheConnectionUsable()
+  [TestCase(6)]
+  [TestCase(1048579)]
+  public async Task CancellingAPutReleasesTheHandlerAndLeavesTheConnectionUsable(int size)
   {
     await using var host = await TestServer.StartAsync(root.FullName, new() { InlineSize = 0 }, maxHandlers: 1);
     var files = await host.Storage.CreateContainerAsync("files");
     using var cancelled = new CancellationTokenSource();
     using (await host.Store("files").Core.Records.LockAsync(BlobKeys.OfBlob("blocked")))
     {
-      var pending = files.UploadAsync("blocked", "cancel"u8.ToArray(), cancellationToken: cancelled.Token);
+      var pending = files.UploadAsync("blocked", new byte[size], cancellationToken: cancelled.Token);
       await TestServer.WaitUntilAsync(() => host.Database.Volumes.BytesWritten > 0).WaitAsync(Timeout);
       await cancelled.CancelAsync();
       await Assert.CatchAsync<OperationCanceledException>(() => pending.WaitAsync(Timeout));
@@ -80,6 +81,25 @@ public sealed class TransportTests
       var bytes = new byte[payloads[i].Length];
       await download.Content.ReadExactlyAsync(bytes);
       Assert.That(bytes.AsSpan().SequenceEqual(payloads[i]), Is.True);
+    })).WaitAsync(Timeout);
+  }
+
+  [Test]
+  public async Task ConcurrentUploadBodiesAndDownloadsKeepTheirOwnSlicesAcrossTheStreamingThreshold()
+  {
+    await using var host = await TestServer.StartAsync(root.FullName);
+    var files = await host.Storage.CreateContainerAsync("files");
+    var content = new byte[256 * 1024];
+    new Random(123).NextBytes(content);
+    await Task.WhenAll(Enumerable.Range(0, 96).Select(async i =>
+    {
+      var slice = content.AsMemory(i * 23, 80 * 1024 + i - 1);
+      await files.UploadAsync($"body{i}", slice);
+      await using var download = await files.DownloadAsync($"body{i}");
+      var result = new byte[slice.Length];
+      await download.Content.ReadExactlyAsync(result);
+      Assert.That(result.AsSpan().SequenceEqual(slice.Span), Is.True);
+      Assert.That(download.Content.ReadByte(), Is.EqualTo(-1));
     })).WaitAsync(Timeout);
   }
 

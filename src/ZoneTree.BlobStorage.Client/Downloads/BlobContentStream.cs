@@ -16,10 +16,11 @@ internal sealed class BlobContentStream : Stream
   readonly BlobReadAhead ReadAhead;
   readonly BlobDownloadLease Lease;
   BlobSegment current;
-  byte[] bytes;
+  RentedBuffer bytes;
+  const int Reading = 1, Disposed = 2;
   int at;
   long position;
-  int disposed;
+  int state;
 
   BlobContentStream(RemoteBlobContainer container, string name, BlobLayout layout, Guid lease, BlobDownloadChecks checks)
   {
@@ -68,12 +69,16 @@ internal sealed class BlobContentStream : Stream
 
   public override int Read(Span<byte> buffer)
   {
-    ObjectDisposedException.ThrowIf(Volatile.Read(ref disposed) != 0, this);
-    if (buffer.IsEmpty || position >= Layout.Length)
-      return 0;
-    while (NeedsSegment)
-      StartSegment(ReadAhead.Next());
-    return CopyBytes(buffer);
+    BeginRead();
+    try
+    {
+      if (buffer.IsEmpty || position >= Layout.Length)
+        return 0;
+      if (ReadAhead != null && bytes == null)
+        StartSegment(ReadAhead.Next());
+      return CopyBytes(buffer);
+    }
+    finally { EndRead(); }
   }
 
   public override Task<int> ReadAsync(byte[] buffer, int offset, int count, CancellationToken cancellationToken)
@@ -81,17 +86,34 @@ internal sealed class BlobContentStream : Stream
 
   public override async ValueTask<int> ReadAsync(Memory<byte> buffer, CancellationToken cancellationToken = default)
   {
-    ObjectDisposedException.ThrowIf(Volatile.Read(ref disposed) != 0, this);
-    if (buffer.IsEmpty || position >= Layout.Length)
-      return 0;
-    while (NeedsSegment)
-      StartSegment(await ReadAhead.NextAsync(cancellationToken).ConfigureAwait(false));
-    return CopyBytes(buffer.Span);
+    BeginRead();
+    try
+    {
+      if (buffer.IsEmpty || position >= Layout.Length)
+        return 0;
+      if (ReadAhead != null && bytes == null)
+        StartSegment(await ReadAhead.NextAsync(cancellationToken).ConfigureAwait(false));
+      return CopyBytes(buffer.Span);
+    }
+    finally { EndRead(); }
   }
 
-  bool NeedsSegment => ReadAhead != null && (bytes == null || at == bytes.Length);
+  // A concurrent Dispose can cancel I/O but must not return a buffer still in use.
+  void BeginRead()
+  {
+    var previous = Interlocked.CompareExchange(ref state, Reading, 0);
+    ObjectDisposedException.ThrowIf((previous & Disposed) != 0, this);
+    if (previous != 0)
+      throw new InvalidOperationException("A read is already in progress on this download.");
+  }
 
-  void StartSegment((BlobSegment Segment, byte[] Bytes)? next)
+  void EndRead()
+  {
+    if ((Interlocked.And(ref state, ~Reading) & Disposed) != 0)
+      bytes?.Dispose();
+  }
+
+  void StartSegment((BlobSegment Segment, RentedBuffer Bytes)? next)
   {
     (current, bytes) = next ?? throw new BlobCorruptionException(
         $"The download of blob '{Name}' ended after {position} of its {Layout.Length} bytes.");
@@ -101,15 +123,19 @@ internal sealed class BlobContentStream : Stream
 
   int CopyBytes(Span<byte> buffer)
   {
-    var available = ReadAhead == null ? Layout.Bytes.Span[(int)position..] : bytes.AsSpan(at);
+    var available = ReadAhead == null ? Layout.Bytes.Span[(int)position..] : bytes.Array.AsSpan(at, current.Count - at);
     var count = Math.Min(available.Length, buffer.Length);
     available[..count].CopyTo(buffer);
     Checks.Read(buffer[..count]);
     if (ReadAhead != null)
     {
       at += count;
-      if (at == bytes.Length)
+      if (at == current.Count)
+      {
+        bytes.Dispose();
+        bytes = null;
         Checks.Ended(current);
+      }
     }
     position += count;
     if (position == Layout.Length)
@@ -119,8 +145,11 @@ internal sealed class BlobContentStream : Stream
 
   protected override void Dispose(bool disposing)
   {
-    if (disposing && Interlocked.Exchange(ref disposed, 1) == 0 && ReadAhead != null)
+    var previous = disposing ? Interlocked.Or(ref state, Disposed) : Disposed;
+    if ((previous & Disposed) == 0 && ReadAhead != null)
     {
+      if ((previous & Reading) == 0)
+        bytes?.Dispose();
       ReadAhead.Cancel();
       Lease.Cancel();
       var readAhead = ReadAhead;

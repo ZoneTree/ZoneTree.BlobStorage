@@ -272,12 +272,18 @@ can run at once. Set it from 1 to 1,024 with `--max-concurrent-handlers`
 or `ZTBLOBD_MAX_CONCURRENT_HANDLERS`. The default is 256. The embedded host
 uses the same setting on `ZoneTreeBlobServerOptions`.
 
-Each connection has four additional handler pools with up to 16 concurrent
-requests each. Three handle writing a piece, committing an append and
-aborting a piece writer. The fourth handles download lease renewal, lease
-release and metadata status. This lets a client keep a download alive or
+Each connection has five additional handler pools with up to 16 concurrent
+requests each. Two handle ordinary and streamed piece writes. The others
+handle append commits, piece aborts and control operations such as download
+lease renewal, release and metadata status. This lets a client keep a download alive or
 finish an append while general requests are waiting. WAL sync, backups and
 compaction use general handlers.
+
+For upload bodies from 80 KiB through 4 MiB, the server checks access and
+pulls the bytes over the authenticated connection into pooled buffers.
+Up to 64 general requests per connection can hold such a buffer. Streamed
+piece writers have their own 16 slots so waiting appends cannot consume
+all the buffers needed to finish an existing write.
 
 `MaxUploadsPerConnection` separately limits active piece writers and temporary
 uploads to 128 each by default. These limits do not allocate a thread per

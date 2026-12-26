@@ -38,7 +38,7 @@ internal sealed class DaemonCheck(string executable)
       await server.SyncWalAsync();
     }
 
-    var content = new byte[65537];
+    var content = new byte[1048579];
     new Random(42).NextBytes(content);
     await ServeAsync(data, async client =>
     {
@@ -80,13 +80,20 @@ internal sealed class DaemonCheck(string executable)
       await opened.Content.CopyToAsync(memory);
       if (!content.AsSpan().SequenceEqual(memory.ToArray()))
         throw new InvalidDataException("Restored data differs from the original backup.");
-      // The restored instance uses Normal. Kill it without an explicit sync.
+      await container.UploadAsync("small-volume", content.AsMemory(0, 65536));
+      await client.SyncWalAsync();
+      // Leave the following Normal writes without an explicit sync.
       await container.UploadAsync("before-crash", content);
       await container.UploadAsync("inline", "last"u8.ToArray());
     }, crash: true);
     await ServeAsync(restored, async client =>
     {
       var container = await client.GetContainerAsync("docs");
+      await using var small = await container.DownloadAsync("small-volume");
+      var synced = new byte[65536];
+      await small.Content.ReadExactlyAsync(synced);
+      if (!content.AsSpan(0, synced.Length).SequenceEqual(synced))
+        throw new InvalidDataException("A synced small volume write changed after an abrupt shutdown.");
       await using var inline = await container.DownloadAsync("inline");
       var bytes = new byte[4];
       await inline.Content.ReadExactlyAsync(bytes);

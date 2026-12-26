@@ -32,13 +32,15 @@ public sealed class ZoneTreeBlobClientOptions
 public sealed partial class ZoneTreeBlobClient
 {
   readonly SocketClient socket;
+  readonly UploadStreams uploads;
   internal SocketPeer Peer { get; }
   internal BackgroundWork Work { get; } = new("blob client", new ConsoleLogger(), TimeSpan.FromSeconds(10));
   int disposed;
 
-  ZoneTreeBlobClient(SocketClient socket, SocketPeer peer)
+  ZoneTreeBlobClient(SocketClient socket, SocketPeer peer, UploadStreams uploads)
   {
     this.socket = socket;
+    this.uploads = uploads;
     Peer = peer;
     Maintenance = new(token => CallAsync(WireMaintenance.Status, WireTarget.None, default, token),
         (request, token) => CallAsync(WireMaintenance.Execute, WireTarget.None, request, token));
@@ -68,11 +70,12 @@ public sealed partial class ZoneTreeBlobClient
       StreamFilter = tls ? new TlsSocketStreamFilter(_ => new SslClientAuthenticationOptions { TargetHost = options.Host },
           _ => throw new NotSupportedException()) : NoSocketStreamFilter.Shared
     };
-    var socket = new SocketClient(endpoint, null, fabric);
+    var uploads = new UploadStreams();
+    var socket = new SocketClient(endpoint, uploads, fabric);
     try
     {
       var peer = await socket.GetPeerAsync(cancellationToken).ConfigureAwait(false);
-      return new ZoneTreeBlobClient(socket, peer);
+      return new ZoneTreeBlobClient(socket, peer, uploads);
     }
     catch (SocketProtocolException error) when (error.ErrorCode == SocketProtocolError.Unauthorized)
     {
@@ -89,7 +92,10 @@ public sealed partial class ZoneTreeBlobClient
   internal async Task<TReply> CallAsync<TTarget, TRequest, TReply>(WireCall<TRequest, TReply> call, TTarget target,
       TRequest fields, CancellationToken cancellationToken) where TTarget : IWireMessage
   {
-    var reply = await Peer.RequestAsync(call.Service, call.Name, call.Message(target, fields), cancellationToken).ConfigureAwait(false);
+    var content = call.Content?.Invoke(fields) ?? default;
+    var reply = content.Length is >= 80 * 1024 and <= WireBlobs.MaximumPieceBytes
+        ? await uploads.SendAsync(Peer, call.Name, call.Message(target, call.WithContent(fields, default)), content, cancellationToken).ConfigureAwait(false)
+        : await Peer.RequestAsync(call.Service, call.Name, call.Message(target, fields), cancellationToken).ConfigureAwait(false);
     if (!reply.Succeeded)
       throw WireErrors.From(reply.ErrorCode, reply.ErrorMessage);
     return call.ReadReply(reply.Payload);

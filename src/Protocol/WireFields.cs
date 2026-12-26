@@ -88,9 +88,15 @@ internal readonly struct RawFields
 /// <param name="reply">Reply codec.</param>
 /// <param name="isLong">Whether every request of the call waits as long as its work takes with its data.</param>
 /// <param name="longFor">Which requests of the call wait as long as their work takes, for a call whose fields decide it, as an action does.</param>
+/// <param name="content">The payload eligible for streaming.</param>
+/// <param name="withContent">Replaces just the payload, leaving the other request fields intact.</param>
 internal sealed class WireCall<TRequest, TReply>(string service, string name, WireFields<TRequest> request, WireFields<TReply> reply,
-    bool isLong = false, Func<TRequest, bool> longFor = null)
+    bool isLong = false, Func<TRequest, bool> longFor = null,
+    Func<TRequest, ReadOnlyMemory<byte>> content = null, Func<TRequest, ReadOnlyMemory<byte>, TRequest> withContent = null)
 {
+  internal Func<TRequest, ReadOnlyMemory<byte>> Content { get; } = content;
+  internal Func<TRequest, ReadOnlyMemory<byte>, TRequest> WithContent { get; } = withContent;
+
   internal string Service { get; } = service;
 
   internal string Name { get; } = name;

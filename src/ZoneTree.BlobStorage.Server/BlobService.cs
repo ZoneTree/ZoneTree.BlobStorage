@@ -1,3 +1,4 @@
+using System.Buffers;
 using PureGate.Socket.Protocol;
 using static ZoneTree.BlobStorage.Protocol.WireBlobCalls;
 
@@ -188,6 +189,9 @@ internal sealed class BlobService
     operations.Add((call.Service, call.Name), async (session, request, token) =>
     {
       var reader = new FormatReader(request.Payload);
+      var streamed = request.Service == WireBlobs.UploadService;
+      var upload = streamed ? reader.ReadGuid() : default;
+      var length = streamed ? reader.ReadInt() : 0;
       var name = target == BlobTarget.Named ? reader.ReadString() : null;
       var id = target is BlobTarget.Store or BlobTarget.Write ? reader.ReadLong() : 0;
       var writer = target == BlobTarget.Write ? session.Writer(id) : null;
@@ -201,9 +205,30 @@ internal sealed class BlobService
       using var lease = store?.Acquire();
       var fields = call.Request.Read(ref reader);
       reader.EnsureEnd();
-      var reply = await handler(new BlobRequest(session, name, store, (id, writer)), fields, token).ConfigureAwait(false);
-      return WireOutput.Reply(request, call.Reply, reply);
+      var context = new BlobRequest(session, name, store, (id, writer));
+      if (!streamed)
+        return WireOutput.Reply(request, call.Reply, await handler(context, fields, token).ConfigureAwait(false));
+
+      if (length is <= 0 or > WireBlobs.MaximumPieceBytes || !call.Content(fields).IsEmpty ||
+          request.Payload.Length > WireBlobs.MaxPayloadBytes - length)
+        throw new InvalidDataException("Invalid streamed upload.");
+      var slots = call.Name == WireBlobs.AppendPiece ? null : session.BodySlots;
+      if (slots != null)
+        await slots.WaitAsync(token).ConfigureAwait(false);
+      try
+      {
+        using var buffer = MemoryPool<byte>.Shared.Rent(length);
+        var body = buffer.Memory[..length];
+        await using (var stream = await session.Peer.OpenStreamAsync(WireBlobs.UploadService, WireBlobs.ReadUploadBody,
+            new WireMessage<Guid>(upload, static (w, id) => w.WriteGuid(id)), token).ConfigureAwait(false))
+          await stream.ReadExactlyAsync(body, token).ConfigureAwait(false);
+        var reply = await handler(context, call.WithContent(fields, body), token).ConfigureAwait(false);
+        return WireOutput.Reply(request, call.Reply, reply);
+      }
+      finally { slots?.Release(); }
     });
+    if (call.Content != null)
+      operations.Add((WireBlobs.UploadService, call.Name), operations[(call.Service, call.Name)]);
   }
 
   void ServeNow<T, R>(WireCall<T, R> call, BlobTarget target, BlobPermissions? required, Func<BlobRequest, T, R> handler)

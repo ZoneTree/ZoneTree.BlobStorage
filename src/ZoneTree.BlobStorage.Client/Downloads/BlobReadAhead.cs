@@ -12,20 +12,21 @@ internal sealed class BlobReadAhead : IAsyncDisposable
 {
   const int Depth = 4;
   readonly Func<CancellationToken, IAsyncEnumerable<BlobSegment>> Segments;
-  readonly Func<BlobSegment, CancellationToken, Task<byte[]>> Read;
+  readonly Func<BlobSegment, CancellationToken, Task<RentedBuffer>> Read;
   readonly CancellationTokenSource Ending = new();
-  readonly BufferBlock<(BlobSegment Segment, byte[] Bytes)> Ready;
+  readonly BufferBlock<(BlobSegment Segment, RentedBuffer Bytes)> Ready;
   readonly Lock Gate = new();
   Task producer;
   ExceptionDispatchInfo failure;
   bool ending;
   int disposed;
 
-  internal BlobReadAhead(Func<CancellationToken, IAsyncEnumerable<BlobSegment>> segments, Func<BlobSegment, CancellationToken, Task<byte[]>> read)
+  internal BlobReadAhead(Func<CancellationToken, IAsyncEnumerable<BlobSegment>> segments, Func<BlobSegment, CancellationToken, Task<RentedBuffer>> read)
   {
     Segments = segments;
     Read = read;
-    Ready = new(new DataflowBlockOptions { BoundedCapacity = 1, CancellationToken = Ending.Token });
+    // Cancelling a BufferBlock would discard owned buffers before we can return them.
+    Ready = new(new DataflowBlockOptions { BoundedCapacity = 1 });
   }
 
   void Start()
@@ -37,14 +38,14 @@ internal sealed class BlobReadAhead : IAsyncDisposable
     }
   }
 
-  internal (BlobSegment Segment, byte[] Bytes)? Next()
+  internal (BlobSegment Segment, RentedBuffer Bytes)? Next()
   {
     Start();
     try { return Ready.Receive(); }
     catch (InvalidOperationException) { return EndOfStream(); }
   }
 
-  internal async ValueTask<(BlobSegment Segment, byte[] Bytes)?> NextAsync(CancellationToken cancellationToken)
+  internal async ValueTask<(BlobSegment Segment, RentedBuffer Bytes)?> NextAsync(CancellationToken cancellationToken)
   {
     cancellationToken.ThrowIfCancellationRequested();
     Start();
@@ -53,7 +54,7 @@ internal sealed class BlobReadAhead : IAsyncDisposable
   }
 
   // A completed buffer signals exhaustion after all earlier segments have been consumed.
-  (BlobSegment, byte[])? EndOfStream()
+  (BlobSegment, RentedBuffer)? EndOfStream()
   {
     failure?.Throw();
     ObjectDisposedException.ThrowIf(Volatile.Read(ref disposed) != 0, this);
@@ -62,7 +63,7 @@ internal sealed class BlobReadAhead : IAsyncDisposable
 
   async Task ProduceAsync(CancellationToken token)
   {
-    Queue<(BlobSegment Segment, Task<byte[]> Bytes)> pending = new(Depth);
+    Queue<(BlobSegment Segment, Task<RentedBuffer> Bytes)> pending = new(Depth);
     try
     {
       await using var segments = Segments(token).GetAsyncEnumerator(token);
@@ -83,8 +84,12 @@ internal sealed class BlobReadAhead : IAsyncDisposable
         if (!pending.TryDequeue(out var next))
           break;
         var bytes = await next.Bytes.ConfigureAwait(false);
-        if (!await Ready.SendAsync((next.Segment, bytes), token).ConfigureAwait(false))
+        // Complete releases a blocked sender without losing ownership on cancellation.
+        if (!await Ready.SendAsync((next.Segment, bytes)).ConfigureAwait(false))
+        {
+          bytes.Dispose();
           break;
+        }
       }
     }
     catch (Exception error) when (error is not OutOfMemoryException)
@@ -95,7 +100,11 @@ internal sealed class BlobReadAhead : IAsyncDisposable
     {
       Ready.Complete();
       foreach (var (_, read) in pending)
+      {
         await ((Task)read).ConfigureAwait(ConfigureAwaitOptions.SuppressThrowing);
+        if (read.IsCompletedSuccessfully)
+          (await read.ConfigureAwait(false)).Dispose();
+      }
     }
   }
 
@@ -107,6 +116,7 @@ internal sealed class BlobReadAhead : IAsyncDisposable
         return;
       ending = true;
     }
+    Ready.Complete();
     Ending.Cancel();
   }
 
@@ -120,6 +130,11 @@ internal sealed class BlobReadAhead : IAsyncDisposable
       if (producer != null)
         await producer.ConfigureAwait(false);
     }
-    finally { Ending.Dispose(); }
+    finally
+    {
+      while (Ready.TryReceive(out var unread))
+        unread.Bytes.Dispose();
+      Ending.Dispose();
+    }
   }
 }

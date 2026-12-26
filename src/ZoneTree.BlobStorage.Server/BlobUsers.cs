@@ -26,7 +26,7 @@ internal sealed class BlobUsers(BlobDatabase database, IEnumerable<ZoneTreeBlobU
     if (stopped || identity.Length <= 32 || !logins.TryGetValue(identity[32..], out var user) ||
         user.IsDisabled || !identity.AsSpan(0, 32).SequenceEqual(user.Identity))
       throw new UnauthorizedAccessException("Login changed during authentication.");
-    Connections[peer] = new BlobSession(user, maxUploads);
+    Connections[peer] = new BlobSession(user, maxUploads, peer);
   }
 
   internal async Task StopAsync()

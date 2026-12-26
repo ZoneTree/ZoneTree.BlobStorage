@@ -1,7 +1,14 @@
+using PureGate.Socket.Transport;
+
 namespace ZoneTree.BlobStorage.Server;
 
-internal sealed class BlobSession(ZoneTreeBlobUser user, int maxUploads) : IAsyncDisposable
+internal sealed class BlobSession(ZoneTreeBlobUser user, int maxUploads, SocketPeer peer = null) : IAsyncDisposable
 {
+  internal SocketPeer Peer { get; } = peer;
+  // Bound in-flight pooled bodies to 64 pieces. AppendPiece has a separate
+  // 16-handler lane so queued appends cannot stall the current writer.
+  internal SemaphoreSlim BodySlots { get; } = new(64, 64);
+
   ZoneTreeBlobUser current = user;
   internal string Principal { get; } = user.Name;
   internal ZoneTreeBlobUser User => Volatile.Read(ref current) ?? throw new UnauthorizedAccessException("The session was revoked.");

@@ -8,6 +8,8 @@ namespace ZoneTree.BlobStorage.Protocol;
 internal static class WireBlobs
 {
   internal const string Service = "zonetree.blob.v1";
+  internal const string UploadService = "zonetree.blob.upload.v1";
+  internal const string ReadUploadBody = "blob.upload.read";
   internal const string ControlService = "zonetree.blob.control.v1";
 
   // Match ZoneTree.Sql's message envelope. Large blobs travel in pieces or extent streams.
@@ -19,6 +21,7 @@ internal static class WireBlobs
   internal static readonly IReadOnlyList<SocketHandlerLane> HandlerLanes =
   [
     new(Service, AppendPiece, 16),
+    new(UploadService, AppendPiece, 16),
     new(Service, CommitAppend, 16),
     new(Service, AbortPieces, 16),
     new(ControlService, null, 16)

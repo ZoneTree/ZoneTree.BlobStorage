@@ -86,7 +86,8 @@ internal static class WireBlobCalls
         writer.WriteString(put.Checksum);
         writer.WriteBytes(put.Content.Span);
       }, static (ref FormatReader reader) => (reader.ReadString(), WireBlobs.ReadUploadOptions(ref reader), reader.ReadString(), reader.ReadBytes())),
-      Properties);
+      Properties,
+      content: static x => x.Content, withContent: static (x, bytes) => x with { Content = bytes });
 
   /// <exception cref="ArgumentNullException">The request names no blob.</exception>
   internal static readonly WireCall<string, BlobProperties> Head = new(Service, WireBlobs.Head,
@@ -151,7 +152,8 @@ internal static class WireBlobCalls
                 writer.WriteString(append.Checksum);
                 writer.WriteBytes(append.Content.Span);
               }, static (ref FormatReader reader) => (reader.ReadString(), WireBlobs.ReadUploadOptions(ref reader), reader.ReadLong(), reader.ReadString(),
-                  reader.ReadBytes())), Properties);
+                  reader.ReadBytes())), Properties,
+      content: static x => x.Content, withContent: static (x, bytes) => x with { Content = bytes });
 
   /// <summary>Begins an append in pieces, and replies with the id of the write the connection holds.</summary>
   internal static readonly WireCall<(string Name, BlobUploadOptions Options, long ExpectedSize), long> BeginAppend = new(Service, WireBlobs.BeginAppend,
@@ -217,7 +219,8 @@ internal static class WireBlobCalls
         writer.WriteString(stage.Checksum);
         writer.WriteBytes(stage.Content.Span);
       }, static (ref FormatReader reader) => (WireBlobs.ReadUploadOptions(ref reader), reader.ReadString(), reader.ReadBytes())),
-      new WireFields<BlobStage>(WireBlobs.WriteStage, static (ref FormatReader reader) => WireBlobs.ReadStage(reader.ReadRest())));
+      new WireFields<BlobStage>(WireBlobs.WriteStage, static (ref FormatReader reader) => WireBlobs.ReadStage(reader.ReadRest())),
+      content: static x => x.Content, withContent: static (x, bytes) => x with { Content = bytes });
 
   internal static readonly WireCall<Guid, BlobProperties> HeadStage = new(Service, WireBlobs.HeadStage, Fields.Guid, Properties);
 
@@ -327,7 +330,8 @@ internal static class WireBlobCalls
         writer.WriteVarUInt((ulong)put.Number);
         writer.WriteString(put.Checksum);
         writer.WriteBytes(put.Content.Span);
-      }, static (ref FormatReader reader) => (reader.ReadString(), reader.ReadBytes().ToArray(), reader.ReadInt(), reader.ReadString(), reader.ReadBytes())), Part);
+      }, static (ref FormatReader reader) => (reader.ReadString(), reader.ReadBytes().ToArray(), reader.ReadInt(), reader.ReadString(), reader.ReadBytes())), Part,
+      content: static x => x.Content, withContent: static (x, bytes) => x with { Content = bytes });
 
   /// <summary>Begins a part in pieces, and replies with the id of the write the connection holds.</summary>
   internal static readonly WireCall<(string Upload, byte[] Target, int Number), long> BeginPart = new(Service, WireBlobs.BeginPart, PartOf, Fields.Id);
@@ -339,7 +343,8 @@ internal static class WireBlobCalls
       {
         writer.WriteLong(piece.Offset);
         writer.WriteBytes(piece.Content.Span);
-      }, static (ref FormatReader reader) => (reader.ReadLong(), reader.ReadBytes())), Fields.None);
+      }, static (ref FormatReader reader) => (reader.ReadLong(), reader.ReadBytes())), Fields.None,
+      content: static x => x.Content, withContent: static (x, bytes) => x with { Content = bytes });
 
   static readonly WireFields<(long Length, string Checksum)> Commit = new(static (writer, commit) =>
   {

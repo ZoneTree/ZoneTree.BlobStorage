@@ -47,7 +47,7 @@ Each column shows the **direct entry point**. A dash means that interface has no
 | Capacity | `MaxConnections`, `MaxUploadsPerConnection` | Defaults to 1,024 connections per listener and a limit of 128 per connection for active piece writers and temporary uploads. |
 | [Request concurrency](ztblobd.md#connection-limits) | `MaxConcurrentHandlers` | 256 general handlers per connection by default, configurable from 1 to 1,024. Dedicated handlers keep lease, status and upload operations moving. |
 | Small requests | PureGate.Socket scoped requests | Selected operations can reuse a request and up to 4 KiB of input per connection. Concurrent requests proceed independently. |
-| Message limits | Client and server | 128 MiB per message including 4 KiB of reserved header space. Large blob contents use pieces and extent streams. |
+| Message limits | Client and server | 128 MiB per message including 4 KiB of reserved header space. Large uploads and downloads stream through pooled buffers on the authenticated connection. |
 | Shutdown | Ctrl+C, SIGTERM, `DisposeAsync` | Stop listeners, drain sessions and release storage. |
 
 ## Containers and access
@@ -170,7 +170,7 @@ Both `ZoneTreeBlobClient` and `ZoneTreeBlobServer` implement [`IBlobUserManageme
 | Metadata checkpoints | Rotate the mutable segment and merge frozen records to limit replay. | Hourly by default. `checkpoint --wait` waits for completion. |
 | Metadata merges | Start a merge, combine bottom segments, wait for completion or request cancellation. | [Maintenance operations](storage.md#metadata-maintenance) |
 | Engine tuning | Set segment limits, disk layout, compression, caches and maintainer timers across all containers. | [Metadata settings](storage.md#metadata-engine-settings) apply at open. |
-| Blob write durability | `normal` appends to the WAL before replying. Power loss can undo recent writes. `full` waits for disk sync on every write. | `Storage.Synchronous` defaults to `normal`. Both modes flush new volume data before publishing references. |
+| Blob write durability | `normal` appends to the WAL before replying. Power loss can undo recent writes. `full` waits for disk sync on every write. | `Storage.Synchronous` defaults to `normal`. In `normal`, volume extents up to 64 KiB can use temporary WAL copies until the volume flush finishes. See [write durability](storage.md#write-durability). |
 | Explicit WAL sync | Make all previously completed writes durable across containers without starting a checkpoint. | Any authenticated client or the embedded host. |
 | Catalog and account durability | Container settings, permissions and stored logins always wait for WAL sync. | Independent of the blob write policy. |
 | Crash recovery | Replay unfinished multi-key changes, recover volumes and rebuild usage counts. | Automatic on opening the store. |
