@@ -18,6 +18,8 @@ internal sealed class BlobMetadata : IDisposable
   static readonly byte[] Containers = CompositeKey.Create(0L, "container");
   static readonly byte[] Users = CompositeKey.Create(0L, "user");
   static readonly byte[] Totals = CompositeKey.Create(0L, "totals");
+  static readonly byte[] Store = CompositeKey.Create(0L, "store");
+  static readonly byte[] Backup = CompositeKey.Create(0L, "backup");
   internal static byte[] TotalsKey(long id) => CompositeKey.Create(0L, "totals", id);
   internal static byte[] ContainerKey(long id) => CompositeKey.Create(0L, "container", id);
   static byte[] UserKey(string name) => CompositeKey.Create(0L, "user", name);
@@ -26,6 +28,9 @@ internal sealed class BlobMetadata : IDisposable
   internal IMaintainer Maintainer { get; private set; }
   internal IZoneTree<byte[], byte[]> Tree { get; private set; }
   internal long Last { get; private set; }
+
+  /// <summary>Tells this storage from every other, such as one restored from its backup. The place of its backups knows it by this.</summary>
+  internal Guid StoreId { get; private set; }
 
   /// <summary>The disk syncs of the journal, which the writers of all containers share.</summary>
   internal FlushCoalescer Syncs { get; set; }
@@ -90,6 +95,7 @@ internal sealed class BlobMetadata : IDisposable
         metadata.Last = last;
       else
         metadata.RebuildSequence(logger);
+      metadata.ReadStoreId(logger);
       return metadata;
     }
     catch
@@ -110,6 +116,7 @@ internal sealed class BlobMetadata : IDisposable
       using (var tree = Factory(pending, storage, logger).Create())
       {
         tree.Upsert(Sequence, BlobDatabase.EncodeCatalog(0, []));
+        tree.Upsert(Store, EncodeStoreId(Guid.NewGuid()));
         await tree.SyncWalAsync().ConfigureAwait(false);
       }
       var files = new LocalFileStreamProvider();
@@ -149,6 +156,48 @@ internal sealed class BlobMetadata : IDisposable
     }
     Tree.Upsert(Sequence, BlobDatabase.EncodeCatalog(Last, []));
     logger?.LogError($"The container sequence was damaged. It continues after container {Last}.");
+  }
+
+  static byte[] EncodeStoreId(Guid id)
+  {
+    var buffer = new ArrayBufferWriter<byte>();
+    CheckedRecords.Write(buffer, id, static (writer, value) => writer.WriteGuid(value));
+    return buffer.WrittenSpan.ToArray();
+  }
+
+  void ReadStoreId(IZoneTreeLogger logger)
+  {
+    var position = 0;
+    if (Tree.TryGet(Store, out var bytes) && CheckedRecords.TryRead(bytes, ref position, out var payload) && payload.Length == 16)
+    {
+      StoreId = new FormatReader(payload).ReadGuid();
+      return;
+    }
+    StoreId = Guid.NewGuid();
+    Tree.Upsert(Store, EncodeStoreId(StoreId));
+    logger?.LogError("The storage ID was damaged. The storage has a new one, so its next backup has to take over the place of the earlier ones.");
+  }
+
+  /// <summary>Where the last backup went, and when it completed; null and zero for none.</summary>
+  internal (string Location, long Ticks) ReadLastBackup()
+  {
+    var position = 0;
+    if (!Tree.TryGet(Backup, out var bytes) || !CheckedRecords.TryRead(bytes, ref position, out var payload))
+      return default;
+    var reader = new FormatReader(payload);
+    return (reader.ReadString(), reader.ReadLong());
+  }
+
+  internal Task PutLastBackupAsync(string location, long ticks)
+  {
+    var buffer = new ArrayBufferWriter<byte>();
+    CheckedRecords.Write(buffer, (location, ticks), static (writer, last) =>
+    {
+      writer.WriteString(last.location);
+      writer.WriteLong(last.ticks);
+    });
+    Tree.Upsert(Backup, buffer.WrittenSpan.ToArray());
+    return SyncAsync();
   }
 
   /// <summary>Reads the catalog: the containers, the IDs of those dropped but not reclaimed yet, and those of damaged entries.</summary>

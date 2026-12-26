@@ -130,7 +130,7 @@ internal sealed class BlobMetrics : IDisposable
     Gauge("ztblob.containers.halted", "{container}",
         "Containers that take no writes until a restart, because a change to them may be half stored.",
         static read => read.Stores.Count(static store => store.Store.HasUnfinishedChange));
-    Gauge("ztblob.containers.unavailable", "{container}", "Containers that could not be opened at startup.", _ => database.UnavailableCount);
+    Gauge("ztblob.containers.unavailable", "{container}", "Containers that could not be opened at startup.", _ => database.Unavailable.Count);
     Gauge("ztblob.records.damaged", "{record}", "Damaged records found since startup that were not deleted or overwritten.",
         static read => read.Stores.Sum(static store => (long)store.Store.Core.Damage.Count));
     Gauge("ztblob.blobs", "{blob}", "Current and staged blobs.", static read => read.Stores.Sum(static store => store.Statistics.Blobs));
@@ -183,6 +183,9 @@ internal sealed class BlobMetrics : IDisposable
       new(Interlocked.Read(ref work.Backups), Tag("result", OperationCounts.Succeeds)),
       new(Interlocked.Read(ref work.FailedBackups), Tag("result", "failed"))
     ]);
+    Counter("ztblob.backup.sent", "By", "Bytes that backups sent to their location.", _ => Interlocked.Read(ref work.BackupBytes));
+    Gauge("ztblob.backup.last_duration", "s", "Time the last backup took, in whole seconds. Absent until one completed since startup.",
+        _ => Interlocked.Read(ref work.LastBackupMilliseconds) is var last and not 0 ? [new((last + 999) / 1000)] : []);
     Gauge("ztblob.backup.last_success.timestamp", "s", "When the last backup completed, in seconds since 1970. Absent without one.",
         _ => Interlocked.Read(ref work.LastBackup) is var last and not 0 ? [new(last)] : []);
   }

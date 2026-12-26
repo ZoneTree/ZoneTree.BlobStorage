@@ -85,8 +85,10 @@ internal sealed class DaemonCheck(string executable)
       await CommandAsync(true, "backup", "--data", data, "--name", "live");
       await container.UploadAsync("sample", new byte[] { 1 });
     }, CheckMetricsAsync, hasReader: true);
-    var backup = Path.Combine(data, "storage", "backups", "live");
-    await CommandAsync(true, "restore", "--from", backup, "--data", restored, "--port", "0");
+    var backups = Path.Combine(data, "storage", "backups");
+    await CommandAsync(true, "backup", "verify", "--from", backups, "--name", "live");
+    await CommandAsync(false, "restore", "--from", backups, "--name", "none", "--data", restored, "--port", "0");
+    await CommandAsync(true, "restore", "--from", backups, "--name", "live", "--data", restored, "--port", "0");
     var writes = Enumerable.Range(0, 16).Select(i => (Name: $"volume-{i}", Bytes: content.AsMemory(i, 200003))).ToArray();
     await ServeAsync(restored, async client =>
     {
@@ -140,7 +142,62 @@ internal sealed class DaemonCheck(string executable)
         "--allow-anonymous-access", "--allow-anonymous-container-creation");
     await ServeAsync(shared, client => client.CreateContainerAsync("private"), checkAnonymous: true);
     await CheckTransportAsync(Path.Combine(directory, "auth"));
+    await CheckRemoteBackupsAsync(directory);
     Console.WriteLine("Online account management, shared embedded and daemon accounts, exclusive lock, TCP, Unix socket, metrics, online backup, SIGTERM, restore and crash recovery passed.");
+  }
+
+  // One daemon backs up to another on a schedule. The other then restores on its own, as after the loss of the first.
+  async Task CheckRemoteBackupsAsync(string directory)
+  {
+    var vault = Path.Combine(directory, "vault");
+    var source = Path.Combine(directory, "source");
+    var rebuilt = Path.Combine(directory, "rebuilt");
+    var secret = Path.Combine(directory, "backup.password");
+    File.WriteAllText(secret, Password + "\n");
+    var content = new byte[9 * 1024 * 1024];
+    new Random(7).NextBytes(content);
+    await CommandAsync(true, "init", "--data", vault, "--port", "0");
+    var vaultPort = 0;
+    await ServeAsync(vault, async client =>
+    {
+      await client.CreateUserAsync("source", Password);
+      // The login needs no more than its container.
+      await client.CreateContainerAsync("source-backup", new()
+      {
+        ExcludedFromBackups = true,
+        Permissions = new() { Principals = new Dictionary<string, BlobPermissions> { ["source"] = BlobPermissions.Read | BlobPermissions.Write } }
+      });
+      var server = $"127.0.0.1:{vaultPort}";
+      string[] from = ["--from-server", server, "--from-container", "source-backup", "--from-user", "source", "--from-password-file", secret];
+      await CommandAsync(false, "init", "--data", source, "--backup-server", server);
+      await CommandAsync(true, "init", "--data", source, "--port", "0", "--unix", "s", "--backup-server", server, "--backup-container", "source-backup",
+          "--backup-user", "source", "--backup-password-file", secret, "--backup-interval", "00:00:01", "--backup-keep-last", "2",
+          "--backup-maximum-bytes-per-second", "200MiB");
+      await ServeAsync(source, async owner =>
+      {
+        var files = await owner.CreateContainerAsync("files");
+        await files.UploadAsync("large", content);
+        await CommandAsync(true, "backup", "--data", source, "--name", "asked");
+        for (var i = 0; (await owner.Backups.ListAsync()).Count < 3; ++i)
+          await Task.Delay(i < 300 ? 100 : throw new TimeoutException("The schedule created no backups."));
+        await CommandAsync(true, "backup", "list", "--data", source);
+        await CommandAsync(true, "backup", "verify", "--data", source, "--name", "asked");
+        await CommandAsync(false, "backup", "--data", source, "--name", "asked");
+      });
+      await CommandAsync(true, ["backup", "list", .. from]);
+      await CommandAsync(true, ["backup", "verify", .. from]);
+      await CommandAsync(false, ["backup", "delete", "--name", "asked", .. from]);
+      await CommandAsync(true, ["restore", "--data", rebuilt, "--port", "0", "--name", "asked", .. from]);
+    }, started: port => vaultPort = port);
+    await ServeAsync(rebuilt, async client =>
+    {
+      await using var download = await (await client.GetContainerAsync("files")).DownloadAsync("large");
+      using var restored = new MemoryStream();
+      await download.Content.CopyToAsync(restored);
+      if (!content.AsSpan().SequenceEqual(restored.ToArray()))
+        throw new InvalidDataException("A blob restored from another daemon differs.");
+    });
+    Console.WriteLine("Scheduled backups to another daemon, their retention and checks, and a restore from there passed.");
   }
 
   Process Start(params string[] args)
@@ -240,7 +297,7 @@ internal sealed class DaemonCheck(string executable)
   }
 
   async Task ServeAsync(string directory, Func<ZoneTreeBlobClient, Task> test, Func<string, Task> scrape = null, bool crash = false,
-      bool hasReader = false, bool checkAnonymous = false)
+      bool hasReader = false, bool checkAnonymous = false, Action<int> started = null)
   {
     using var process = Start("run", "--data", directory);
     try
@@ -259,6 +316,7 @@ internal sealed class DaemonCheck(string executable)
       while (!line.StartsWith(prefix, StringComparison.Ordinal));
       var drain = process.StandardOutput.ReadToEndAsync();
       var endpoint = IPEndPoint.Parse(line[prefix.Length..].Split(',')[0]);
+      started?.Invoke(endpoint.Port);
       try
       {
         await using var reader = await ZoneTreeBlobClient.ConnectAsync(new() { UserName = "reader", Password = Password, Port = endpoint.Port });

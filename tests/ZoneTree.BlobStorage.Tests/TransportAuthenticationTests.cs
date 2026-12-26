@@ -199,7 +199,7 @@ public sealed class TransportAuthenticationTests
     await Assert.ThrowsAsync<UnauthorizedAccessException>(() => guest.GetOrCreateContainerAsync("new"));
     await Assert.ThrowsAsync<UnauthorizedAccessException>(() => guest.GetUsersAsync());
     await Assert.ThrowsAsync<UnauthorizedAccessException>(() => guest.Maintenance.CompactAsync());
-    await Assert.ThrowsAsync<UnauthorizedAccessException>(() => guest.BackupAsync("backup"));
+    await Assert.ThrowsAsync<UnauthorizedAccessException>(() => guest.Backups.CreateAsync("backup"));
     await Assert.ThrowsAsync<UnauthorizedAccessException>(() => guest.DrainAsync());
     await Assert.ThrowsAsync<UnauthorizedAccessException>(() => guest.SyncWalAsync());
     var files = await guest.GetContainerAsync("shared");

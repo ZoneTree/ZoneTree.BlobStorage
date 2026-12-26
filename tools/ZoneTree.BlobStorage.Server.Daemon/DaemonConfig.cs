@@ -64,6 +64,7 @@ internal sealed record DaemonConfig
   public string MetricsTokenFile { get; init; }
   public bool MetricsContainers { get; init; }
   public BlobStorageOptions Storage { get; init; } = new();
+  public BackupConfig Backup { get; init; }
 
   /// <summary>Where the daemon serves metrics; null for nowhere, which an empty setting asks for too.</summary>
   /// <exception cref="ArgumentException">The endpoint is invalid, or open to a network without TLS and a token.</exception>

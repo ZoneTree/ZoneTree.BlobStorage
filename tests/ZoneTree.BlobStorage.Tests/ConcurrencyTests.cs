@@ -171,7 +171,7 @@ public sealed class ConcurrencyTests
     var store = host.Store("files");
     var path = host.ContainerDirectory("files");
     Task stopping;
-    using (var backup = new BlobBackups(store))
+    using (var backup = new BackupSource(store))
     {
       backup.Capture();
       Assert.That(await host.Storage.DeleteContainerAsync("files"), Is.True);

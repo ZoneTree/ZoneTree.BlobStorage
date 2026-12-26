@@ -1,6 +1,6 @@
 # Storage, hosting and recovery
 
-[Overview](../README.md) · [Feature matrix](feature-matrix.md) · [Client guide](client.md) · [Daemon guide](ztblobd.md) · [Metrics](metrics.md)
+[Overview](../README.md) · [Feature matrix](feature-matrix.md) · [Client guide](client.md) · [Daemon guide](ztblobd.md) · [Backup and restore](backup.md) · [Metrics](metrics.md)
 
 ## Data layout
 
@@ -13,7 +13,7 @@ write-ahead log (WAL). The file names below are relative to the daemon root.
 | `ztblobd.json` | Listener, connection and storage settings |
 | `storage/metadata/` | Private ZoneTree directory (0700) containing the container catalog, persisted logins, blob metadata, history, uploads and small inline payloads |
 | `storage/blobs/<id>/` | Volume files containing larger payloads in checksummed extents |
-| `storage/backups/<name>/` | Completed backup manifest, record snapshots and volume data |
+| `storage/backups/` | [Backups](backup.md), unless they have another location |
 
 Keep the entire root on persistent local storage. Do not copy individual
 live files as a backup. Startup takes an exclusive lock, reads the catalog,
@@ -23,7 +23,7 @@ A clean shutdown saves the usage counts. After a crash, startup rebuilds
 them by reading every record, so it takes longer the more blobs there are.
 Explicit multipart uploads can resume by ID. Checksums detect corruption
 while reading data.
-Recovery from lost or damaged data requires a separate backup.
+Recovery from lost or damaged data requires a [backup](backup.md) on another disk or machine.
 A [damaged record](#damaged-records) does not stop the server from starting.
 
 ### Key layout and recovery
@@ -201,7 +201,7 @@ All containers and persisted accounts share these settings. The server applies
 them when it opens the tree. Segment limits count metadata records, including
 inline objects, versions and upload parts. They are independent of volume size.
 An embedded host can use the same `BlobStorageOptions` for `InitializeAsync`,
-`RestoreAsync` and `ZoneTreeBlobServerOptions.Storage`. Use a nested initializer
+`BlobBackupLocation.RestoreAsync` and `ZoneTreeBlobServerOptions.Storage`. Use a nested initializer
 to retain the defaults for fields you omit.
 
 ```csharp
@@ -285,45 +285,10 @@ excludes it. The server's `StoredBytes` still includes its file until a later
 pass can delete it. Deletion waits for the `DownloadLease` grace period
 (default one minute) and for readers and backups to release the file.
 
-## Online backup
+## Backup and restore
 
-Run the following against a running server. For a system service, run the
-command as an account that can read the configuration and access its socket.
-The administrator password is requested separately.
-
-```sh
-ztblobd backup --data "$HOME/ztblob" --admin admin --name daily
-```
-
-Use a new name starting with a letter or digit. The command prints the
-completed directory. You can also call `await client.BackupAsync("daily")`.
-A backup freezes one ZoneTree snapshot for the catalog and all included
-containers while clients continue working. The export writes checksummed
-records from the selected container prefixes and pins their volumes during
-the copy. Accounts and SCRAM credentials stay out of the backup. Containers
-created with `ExcludedFromBackups = true` retain their configuration and grants
-and restore empty. Keep a separate account recovery plan.
-Copy the **whole completed backup directory** to independent storage.
-Local backups share the failure domain of the original data.
-
-## Restore
-
-Choose a fresh root and an unused listener. Restore rejects existing server
-data. It replays pending record changes and checks referenced volume lengths
-before moving the restored storage into place.
-
-```sh
-ztblobd restore --from "$HOME/ztblob/storage/backups/daily" \
-  --data "$HOME/ztblob-restored" --admin admin --port 7801
-ztblobd run --data "$HOME/ztblob-restored"
-```
-
-Restore initializes a new administrator. Reconfigure TLS, recreate required
-logins and verify container grants before exposing the new endpoint.
-Permissions refer to principal names, so reusing a name can grant access
-to its previous containers. Verify representative downloads, versions and
-counts before switching clients. Keep the original root until verification
-finishes.
+A server backs up to a directory or to another `ztblobd`, on request or on
+a schedule. See [Backup and restore](backup.md).
 
 ## Embed the server
 
@@ -383,10 +348,9 @@ await ZoneTreeBlobServer.InitializeAsync("./data/storage",
     ZoneTreeBlobUser.Create("admin", password, isAdmin: true));
 ```
 
-`ZoneTreeBlobServer.RestoreAsync(backup, newDataDirectory)` restores blobs
-and grants into an unused directory. Backups exclude logins. To use persisted
-accounts after a programmatic restore, initialize the first administrator in
-`newDataDirectory`. The `ztblobd restore` command already does this.
+[Backups](backup.md#from-an-application) exclude logins, so a storage restored
+with `BlobBackupLocation.RestoreAsync` needs this step too. The `ztblobd restore`
+command already does it.
 
 ### Start the server
 

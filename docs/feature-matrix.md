@@ -1,6 +1,6 @@
 # Feature matrix
 
-[Overview](../README.md) · [Client guide](client.md) · [Daemon guide](ztblobd.md) · [Storage and recovery](storage.md) · [Metrics](metrics.md) · [Build and release](releasing.md)
+[Overview](../README.md) · [Client guide](client.md) · [Daemon guide](ztblobd.md) · [Storage and recovery](storage.md) · [Backup and restore](backup.md) · [Metrics](metrics.md) · [Build and release](releasing.md)
 
 ZoneTree.BlobStorage runs on **one Linux server**. Both `ztblobd` and an embedded .NET 11 host run the same engine. One process owns the storage directory at a time. Multiple clients can connect concurrently.
 
@@ -22,8 +22,8 @@ Each column shows the **direct entry point**. A dash means that interface has no
 | [Recover a password offline](#accounts-and-sessions) | — | — | `user --user <name>` |
 | [Inspect usage and activity](#statistics-and-limits) | Container and server statistics | `ConnectionCount` | `status`, `logs` |
 | [Collect metrics](metrics.md) | — | `WriteMetrics`, meter `ZoneTree.BlobStorage.Server`, `ContainerMetrics` | `--metrics-listen`, `--metrics-token-file`, `--metrics-containers` |
-| [Create an online backup](#backup-and-restore) | `BackupAsync` | Via client | `backup` |
-| [Restore into a new directory](#backup-and-restore) | — | `RestoreAsync` | `restore` |
+| [Create and manage backups](#backup-and-restore) | `client.Backups` | `server.Backups`, `Backup` options | `backup`, `Backup`, `--backup-*` |
+| [Restore into a new directory](#backup-and-restore) | — | `BlobBackupLocation.RestoreAsync` | `restore` |
 | [Configure storage](storage.md#metadata-engine-settings) | — | `BlobStorageOptions` | `Storage`, `--storage-*`, `ZTBLOBD_STORAGE_*` |
 | [Sync completed writes](storage.md#write-durability) | `client.SyncWalAsync()` | `server.SyncWalAsync()` | `sync-wal` |
 | [Storage maintenance](storage.md#storage-maintenance) | `client.Maintenance` | `server.Maintenance` | `checkpoint`, `compact`, `maintenance` |
@@ -202,15 +202,19 @@ Both `ZoneTreeBlobClient` and `ZoneTreeBlobServer` implement [`IBlobUserManageme
 
 ## Backup and restore
 
-[Online backup procedure](storage.md#online-backup) · [Restore procedure](storage.md#restore) · [Backup tests](../tests/ZoneTree.BlobStorage.Tests/BlobBackupTests.cs)
+[Setup, schedule and restore](backup.md) · [Backup tests](../tests/ZoneTree.BlobStorage.Tests/BackupLocationTests.cs)
 
 | Feature | Entry point | Behavior and boundaries |
 | --- | --- | --- |
-| Online backup | `ZoneTreeBlobClient.BackupAsync`, `ztblobd backup --name <name>` | Server administrator. Capture a shared snapshot, protect referenced volumes during the copy and publish a named local backup. |
-| Filtered export | `ExcludedFromBackups` | Checksummed record exports omit logins and excluded container data. Container definitions and grants are retained. |
-| Offline restore | `ZoneTreeBlobServer.RestoreAsync`, `ztblobd restore --from <path>` | Requires a new target. Validates record snapshots, replays pending changes and checks referenced volume lengths before publishing the restored store. |
-| Reestablish access | `InitializeAsync` or `ztblobd restore --admin <name>` | The CLI initializes an administrator. Programmatic restores need an account source. Review restored grants before reusing case-sensitive names. |
-| Independent recovery copy | Copy the entire completed backup directory | Local backups share the original server's failure risk. Preserve configuration, TLS material and account recovery information separately. |
+| Location | `Directory` or `Server` under `Backup`, `BlobBackupLocation` | A directory, or a container on another `ztblobd` over TLS, plain TCP or a Unix socket. Both have the same contents. One storage per location. |
+| Incremental backups | `Backups.CreateAsync`, `ztblobd backup` | Server administrator. All containers at one moment while clients continue. Sends only what the location lacks, and continues after an interruption. |
+| Schedule and retention | `Interval`, `KeepLast`, `KeepDaily`, `KeepWeekly` | Off by default. Catches up after downtime and retries after failures. Named backups stay until deleted. |
+| Speed limit | `MaximumBytesPerSecond` | Average rate, from 64 KiB per second. Unlimited by default. |
+| Verify and repair | `Backups.VerifyAsync`, `backup verify --remove-damaged` | Reads and checks a whole backup. The next backup replaces what was damaged, if the server still has it. |
+| Restore | `BlobBackupLocation.RestoreAsync`, `ztblobd restore` | Needs only the location. Requires a new target, which appears once it is complete and checked. |
+| Exclusions | `ExcludedFromBackups` | Such containers restore empty, with their settings and grants. Logins and `ztblobd.json` are never in a backup. |
+| Reestablish access | `InitializeAsync` or `ztblobd restore --admin <name>` | The CLI initializes an administrator. Review restored grants before reusing case-sensitive names. |
+| Limits | — | No replication or encryption at rest. A loss costs the writes since the last backup. Compacted volumes are sent again. |
 
 ## Linux services and CLI
 

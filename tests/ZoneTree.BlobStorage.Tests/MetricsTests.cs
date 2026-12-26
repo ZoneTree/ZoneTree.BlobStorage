@@ -275,7 +275,7 @@ public sealed class MetricsTests
 
     // The time of the last backup is on the disk, so a restart does not raise an alarm.
     var before = DateTimeOffset.UtcNow.ToUnixTimeSeconds();
-    await host.Storage.BackupAsync("daily");
+    await host.Storage.Backups.CreateAsync("daily");
     Assert.That(Collect(host.Server)["""ztblob_backups_total{result="ok"}"""], Is.EqualTo(1));
     await host.RestartAsync();
     samples = Collect(host.Server);

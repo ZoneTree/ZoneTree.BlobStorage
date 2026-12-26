@@ -1,6 +1,6 @@
 # Metrics
 
-[Overview](../README.md) · [Feature matrix](feature-matrix.md) · [Client guide](client.md) · [Daemon guide](ztblobd.md) · [Storage and recovery](storage.md)
+[Overview](../README.md) · [Feature matrix](feature-matrix.md) · [Client guide](client.md) · [Daemon guide](ztblobd.md) · [Storage and recovery](storage.md) · [Backup and restore](backup.md)
 
 The server reports requests, latency, connections, storage, disk flushes,
 maintenance and backups in two forms.
@@ -200,8 +200,10 @@ and then reads its data with `blob.extent.read`.
 | `ztblob_maintenance_failures_total` | | Containers whose maintenance failed in a round. |
 | `ztblob_compaction_volumes_total`, `ztblob_compaction_moved_bytes_total` | | Volumes emptied for deletion, and the bytes copied to do so. |
 | `ztblob_expired_total` | `kind` | Deleted because of age or number: `stage`, `version` or `upload`. |
-| `ztblob_backups_total` | `result` | Online backups: `ok` or `failed`. |
-| `ztblob_backup_last_success_timestamp_seconds` | | Time of the newest completed backup in `storage/backups`, also after a restart. Absent without one. |
+| `ztblob_backups_total` | `result` | [Backups](backup.md): `ok` or `failed`. |
+| `ztblob_backup_sent_bytes_total` | | Bytes that backups sent to their location. |
+| `ztblob_backup_last_duration_seconds` | | How long the last completed backup took, in whole seconds. Absent until one completes. |
+| `ztblob_backup_last_success_timestamp_seconds` | | Time of the last completed backup, also after a restart. Absent without one. |
 
 ### Containers
 
@@ -234,7 +236,8 @@ Only `ztblobd` reports these.
 
 ## Suggested alerts
 
-Adjust the limits and times to your own load and backup schedule.
+Adjust the limits and times to your own load and backup schedule. With hourly
+backups, `BlobBackupOld` can fire after a few hours.
 
 ```yaml
 groups:

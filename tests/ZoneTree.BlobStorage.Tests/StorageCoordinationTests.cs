@@ -39,7 +39,7 @@ public sealed class StorageCoordinationTests
     var store = host.Store("files");
     var leases = store.Core.Leases;
     store.Downloads.Download(BlobKeys.OfBlob("data"), 0, -1, null, Guid.NewGuid());
-    using (var backup = new BlobBackups(store))
+    using (var backup = new BackupSource(store))
     {
       backup.Capture();
       Assert.That(leases.Count, Is.EqualTo(2));

@@ -99,9 +99,9 @@ public sealed class BlobRetentionTests
       Assert.That(await host.Storage.GetContainerPropertiesAsync("made"), Is.EqualTo(new BlobContainerProperties("made", false, true, quota, rules)));
       await host.Storage.SetContainerRetentionAsync("later", null);
       Assert.That((await host.Storage.GetContainerPropertiesAsync("later")).Retention, Is.Null);
-      await host.Storage.BackupAsync("full");
+      await host.Storage.Backups.CreateAsync("full");
     }
-    await ZoneTreeBlobServer.RestoreAsync(Path.Combine(root.FullName, "source", "backups", "full"), target);
+    await BlobBackupLocation.InDirectory(Path.Combine(root.FullName, "source", "backups")).RestoreAsync("full", target);
     await using var restored = await TestServer.StartAsync(target);
     Assert.That((await restored.Storage.GetContainerPropertiesAsync("made")).Retention, Is.EqualTo(rules));
   }

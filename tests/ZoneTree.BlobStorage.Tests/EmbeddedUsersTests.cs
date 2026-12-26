@@ -61,7 +61,7 @@ public sealed class EmbeddedUsersTests
     {
       await Assert.ThrowsAsync<UnauthorizedAccessException>(() => ConnectAsync(server, "owner", "owner-password").AsTask());
       await using var guest = await ConnectAsync(server, "temporary", "temporary-password");
-      await Assert.ThrowsAsync<UnauthorizedAccessException>(() => guest.BackupAsync("denied"));
+      await Assert.ThrowsAsync<UnauthorizedAccessException>(() => guest.Backups.CreateAsync("denied"));
     }
 
     await using var reopened = await ZoneTreeBlobServer.StartAsync(new()
@@ -85,11 +85,11 @@ public sealed class EmbeddedUsersTests
       await using var owner = await ConnectAsync(server, "owner", "owner-password");
       var docs = await owner.CreateContainerAsync("docs");
       await docs.UploadAsync("sample", "hello"u8.ToArray());
-      await owner.BackupAsync("safe");
+      await owner.Backups.CreateAsync("safe");
     }
 
     var copy = Path.Combine(root.FullName, "copy");
-    await ZoneTreeBlobServer.RestoreAsync(Path.Combine(Storage, "backups", "safe"), copy, default);
+    await BlobBackupLocation.InDirectory(Path.Combine(Storage, "backups")).RestoreAsync("safe", copy);
     var options = new ZoneTreeBlobServerOptions { DataDirectory = copy, EndPoints = [new IPEndPoint(IPAddress.Loopback, 0)] };
     await Assert.ThrowsAsync<InvalidDataException>(() => ZoneTreeBlobServer.StartAsync(options).AsTask());
     await ZoneTreeBlobServer.InitializeAsync(copy, ZoneTreeBlobUser.Create("new-owner", "new-password", isAdmin: true));

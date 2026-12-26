@@ -117,7 +117,7 @@ sealed partial class CliTerminal
         Item("sync-wal", "Flush completed writes to disk.");
         Item("maintenance", "Inspect and manage ZoneTree merges.");
         Item("drain", "Stop accepting work and shut down after active transfers finish.");
-        Item("backup", "Back up a running server.");
+        Item("backup", "Create, list, verify and delete backups in a directory or on another server.");
         Item("restore", "Restore a backup into a new data directory.");
         Section("Linux service");
         Item("instances", "List installed instances, their status, listeners and paths.");
@@ -151,12 +151,15 @@ sealed partial class CliTerminal
         var restore = topic == "restore";
         Title(restore ? "Restore a backup" : "Initialize a data directory");
         Section("Usage");
-        Example($"{exe} {topic} --data ./data --admin admin" + (restore ? " --from /backups/daily" : ""));
+        Example($"{exe} {topic} --data ./data --admin admin" + (restore ? " --from /mnt/backup/ztblobd" : ""));
+        if (restore)
+          Example($"{exe} restore --data ./data --from-server backup.example.com --from-container media-backup --from-user media-backup");
         Detail("Creates ztblobd.json and the shared metadata tree offline. Refuses an existing server.");
         if (restore)
         {
-          Detail("Use a completed backup directory. Permissions retain principal names. Recreate other logins after restore.");
-          Item("--from <dir>", "Directory containing the completed backup.", 27);
+          Detail("Needs only the backups, not the server that made them. Permissions retain principal names. Recreate other logins after restore.");
+          Item("--name <name>", "Backup to restore. Defaults to the newest one.", 27);
+          BackupSourceHelp();
         }
         Item("--data <dir>", "Data root [ZTBLOBD_DATA_ROOT]", 27);
         Item("--admin <name>", "First administrator [admin]", 27);
@@ -239,13 +242,24 @@ sealed partial class CliTerminal
 
       case "backup":
         Title("Back up a running instance");
-        Example($"{exe} backup --data ./data --name daily --admin admin");
-        Detail("Connect with an administrator login. The completed directory is under storage/backups. Use a new name each time.");
+        Example($"{exe} backup --data ./data");
+        Example($"{exe} backup list --data ./data");
+        Example($"{exe} backup verify --from /mnt/backup/ztblobd");
+        Detail("Connect with an administrator login. Backups go where the server's configuration says, by default to storage/backups. Each sends only what changed. See run --help for the location and the schedule.");
+        Item("backup [--name <name>]", "Back up now. A backup with a name stays until you delete it. Others follow the retention rules.", 30);
+        Item("backup --take-over", "Use a location that another storage has used, or start anew where the backups are gone.", 30);
+        Item("backup list", "List the backups, newest first.", 30);
+        Item("backup verify", "Read a whole backup and check it. Defaults to the newest one.", 30);
+        Item("  --remove-damaged", "Delete what is damaged, so the next backup sends it again.", 30);
+        Item("backup delete --name <name>", "Delete a backup and reclaim its space.", 30);
         Item("--data <dir>", "Data root [ZTBLOBD_DATA_ROOT]", 27);
         Item("--config <file>", "Configuration file [ZTBLOBD_CONFIG]", 27);
-        Item("--name <name>", "Name of the new backup.", 27);
+        Item("--name <name>", "Name of the backup.", 27);
         Item("--admin <name>", "Administrator login [admin]", 27);
         OnlineLoginHelp();
+        Section("Without the server");
+        Detail("List and verify also read a location directly, for example after the loss of its server.");
+        BackupSourceHelp();
         break;
 
       case "run":
@@ -383,6 +397,24 @@ sealed partial class CliTerminal
     Detail("On a peer-authenticated socket the login defaults to your Linux user name and needs no password.");
   }
 
+  void BackupSourceHelp()
+  {
+    Item("--from <dir>", "Directory with the backups.", 34);
+    Item("--from-server <host:port>", "Server with the backups. The port defaults to 7800.", 34);
+    BackupLoginHelp("from", "ZTBLOBD_FROM_PASSWORD or the hidden prompt");
+  }
+
+  void BackupLoginHelp(string prefix, string password)
+  {
+    Item($"--{prefix}-container <name>", "Container with the backups.", 34);
+    Item($"--{prefix}-user <name>", "Login on that server.", 34);
+    Item($"--{prefix}-password-file <file>", $"One line, or use {password}.", 34);
+    Item($"--{prefix}-tls-root-certificate <pem>", "Trust this CA for that server.", 34);
+    Item($"--{prefix}-tls-client-certificate <pem>", "Present a client certificate.", 34);
+    Item($"--{prefix}-tls-client-key <pem>", "Client key if separate from the certificate.", 34);
+    Item($"--{prefix}-allow-unencrypted-tcp", "Connect without TLS, for example inside a VPN.", 34);
+  }
+
   void PasswordHelp() =>
       Item("--admin-password-file <file>", "One line, or use ZTBLOBD_ADMIN_PASSWORD, redirected stdin or the hidden prompt.", 27);
 
@@ -416,6 +448,15 @@ sealed partial class CliTerminal
       Item("--metrics-listen <endpoint>", "Serve Prometheus metrics at /metrics on this address, such as 127.0.0.1:9780. Off by default.", 32);
       Item("--metrics-token-file <file>", "Bearer token that requests need, on one line. Required with TLS outside loopback.", 32);
       Item("--metrics-containers", "Report each container too, under its name.", 32);
+      Section("Backups");
+      Item("--backup-directory <dir>", "Back up to this directory, on another disk than the data. Use this or a server.", 34);
+      Item("--backup-server <host:port>", "Back up to another ztblobd. The port defaults to 7800.", 34);
+      BackupLoginHelp("backup", "ZTBLOBD_BACKUP_PASSWORD");
+      Item("--backup-interval <hh:mm:ss>", "Back up this often. Without it, only on request.", 34);
+      Item("--backup-keep-last <n>", "Keep this many of the newest backups. Without a keep option, all stay.", 34);
+      Item("--backup-keep-daily <n>", "Keep the newest backup of this many days.", 34);
+      Item("--backup-keep-weekly <n>", "Keep the newest backup of this many weeks.", 34);
+      Item("--backup-maximum-bytes-per-second <size>", "Average speed limit, from 64KiB.", 34);
       Section("Storage");
       Item("--storage-volume-size", "Volume target [1GiB, minimum 8MiB]", 33);
       Item("--storage-synchronous", "WAL sync policy [normal] or full for every blob write", 33);

@@ -47,10 +47,11 @@ internal sealed partial class BlobDatabase : IAsyncDisposable
   internal BlobStorageOptions Options { get; }
   internal LocalVolumes Volumes { get; }
   internal VolumeRecovery Recovery { get; }
+  internal DatabaseBackups Backups { get; }
   internal WorkCounts Work { get; } = new();
-  internal int UnavailableCount => unavailable.Count;
+  internal IReadOnlyList<long> Unavailable => unavailable;
 
-  BlobDatabase(string directory, BlobStorageOptions options, IZoneTreeLogger logger, BlobMetadata metadata)
+  BlobDatabase(string directory, BlobStorageOptions options, IZoneTreeLogger logger, BlobMetadata metadata, BlobBackupOptions backups)
   {
     DataDirectory = directory;
     Options = options;
@@ -59,16 +60,18 @@ internal sealed partial class BlobDatabase : IAsyncDisposable
     Maintenance = new(this);
     Volumes = new LocalVolumes(this);
     Recovery = new VolumeRecovery(this);
+    Backups = new DatabaseBackups(this, backups);
   }
 
   internal static async Task<BlobDatabase> OpenAsync(string directory, BlobStorageOptions options, IZoneTreeLogger logger,
-      bool requireExisting = false)
+      bool requireExisting = false, BlobBackupOptions backups = null)
   {
     ArgumentNullException.ThrowIfNull(options);
+    backups?.Validate();
     directory = Path.GetFullPath(directory);
     logger = new GuardedLogger(logger ?? new ConsoleLogger());
     var metadata = await BlobMetadata.OpenAsync(directory, requireExisting, options, logger).ConfigureAwait(false);
-    var database = new BlobDatabase(directory, options, logger, metadata);
+    var database = new BlobDatabase(directory, options, logger, metadata, backups);
     try
     {
       List<long> dropped = [];
@@ -86,7 +89,8 @@ internal sealed partial class BlobDatabase : IAsyncDisposable
       }
       foreach (var id in dropped)
         database.ScheduleCleanup(id);
-      database.Work.LastBackup = LastBackup(directory);
+      if (metadata.ReadLastBackup() is { Ticks: > 0 } last)
+        database.Work.LastBackup = new DateTimeOffset(last.Ticks, TimeSpan.Zero).ToUnixTimeSeconds();
       database.loaded = true;
       return database;
     }
@@ -311,7 +315,19 @@ internal sealed partial class BlobDatabase : IAsyncDisposable
         departed += store.Core.Counts.Traffic;
   }
 
-  BlobContainerStore[] Snapshot() => catalog.Entries.Values.Select(entry => entry.Store).ToArray();
+  /// <summary>Runs a short action while no container comes or goes and no volume is deleted. Returns the containers of that moment.</summary>
+  internal async Task<(long Last, ContainerRecord[] Items)> FreezeAsync(Action<ContainerRecord[]> action, CancellationToken token)
+  {
+    using var held = await catalogWrites.EnterAsync(token).ConfigureAwait(false);
+    lock (retention)
+    {
+      ContainerRecord[] items = [.. catalog.Entries.Values.Select(entry => entry.Item).OrderBy(item => item.Id)];
+      action(items);
+      return (Metadata.Last, items);
+    }
+  }
+
+  internal BlobContainerStore[] Snapshot() => catalog.Entries.Values.Select(entry => entry.Store).ToArray();
 
   // A session can release a multipart writer after the container was dropped.
   // Never let its final seal recreate records in a reclaimed prefix.
@@ -445,7 +461,9 @@ internal sealed partial class BlobDatabase : IAsyncDisposable
   {
     try
     {
+      Backups.Stop();
       await Maintenance.StopAsync().ConfigureAwait(false);
+      Backups.Dispose();
       await Task.WhenAll(cleanups).ConfigureAwait(false);
       await Recovery.DrainAsync().ConfigureAwait(false);
       Volumes.Dispose();

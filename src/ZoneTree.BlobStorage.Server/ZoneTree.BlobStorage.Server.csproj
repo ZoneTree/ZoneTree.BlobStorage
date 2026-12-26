@@ -7,6 +7,7 @@
   <ItemGroup>
     <Using Include="ZoneTree.BlobStorage.Protocol" />
     <ProjectReference Include="../ZoneTree.BlobStorage/ZoneTree.BlobStorage.csproj" />
+    <ProjectReference Include="../ZoneTree.BlobStorage.Client/ZoneTree.BlobStorage.Client.csproj" />
     <PackageReference Include="ZoneTree" />
     <PackageReference Include="PureGate.Socket" />
     <PackageReference Include="System.IO.Hashing" />

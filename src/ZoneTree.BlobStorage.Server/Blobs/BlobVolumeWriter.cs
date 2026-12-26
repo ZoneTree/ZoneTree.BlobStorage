@@ -1,3 +1,4 @@
+using System.Collections.Concurrent;
 using ZoneTree.BlobStorage.Protocol;
 using ZoneTree.Logging;
 
@@ -13,6 +14,8 @@ internal sealed class BlobVolumeWriter(BlobDatabase blobs, long container, BlobV
   const int Attempts = 3;
 
   readonly Lock Gate = new();
+  // The volumes that are not sealed yet, by their numbers: the current one, and those that writes or commits still use.
+  readonly ConcurrentDictionary<long, BlobWriterVolume> unsealed = new(concurrencyLevel: 1, capacity: 3);
   BlobWriterVolume current;
 
   internal long Container => container;
@@ -52,10 +55,18 @@ internal sealed class BlobVolumeWriter(BlobDatabase blobs, long container, BlobV
       }
       finally
       {
-        volume.EndWrite();
+        volume.EndWrite(offset);
       }
     }
   }
+
+  /// <summary>
+  /// Waits for the writes that a volume has under way at the call. No byte before the end it had then changes any more:
+  /// each was written, or belongs to a write that failed and that no record will point at.
+  /// </summary>
+  internal Task SettleAsync(long number) => unsealed.TryGetValue(number, out var volume) ? volume.SettleAsync() : Task.CompletedTask;
+
+  internal void Forget(long number) => unsealed.TryRemove(number, out _);
 
   internal void SealIfFragmented() => Volatile.Read(ref current)?.Close(onlyIfFragmented: true);
 
@@ -69,7 +80,8 @@ internal sealed class BlobVolumeWriter(BlobDatabase blobs, long container, BlobV
         return openedByPeer;
       blobs.Volumes.EnsureDirectory(container);
       var record = registry.Open(blobs.Options.VolumeSize);
-      var opened = new BlobWriterVolume(blobs, container, record.Number, record.Size, registry);
+      var opened = new BlobWriterVolume(blobs, container, record.Number, record.Size, registry, this);
+      unsealed[record.Number] = opened;
       Volatile.Write(ref current, opened);
       return opened;
     }
@@ -78,13 +90,24 @@ internal sealed class BlobVolumeWriter(BlobDatabase blobs, long container, BlobV
   void Replace(BlobWriterVolume volume) => Interlocked.CompareExchange(ref current, null, volume);
 }
 
-internal sealed class BlobWriterVolume(BlobDatabase blobs, long container, long number, long size, BlobVolumeRegistry registry)
+internal sealed class BlobWriterVolume(BlobDatabase blobs, long container, long number, long size, BlobVolumeRegistry registry,
+    BlobVolumeWriter writer)
 {
   readonly Lock Gate = new();
   long end = BlobVolume.HeaderSize;
   bool closed;
   // One reference while filling, one per reservation and one per outstanding metadata commit.
   int references = 1;
+  int writing;
+  Settling settling;
+
+  /// <summary>The writes a caller waits for: those that reserved their bytes before an end.</summary>
+  sealed class Settling(long end, int writes)
+  {
+    internal readonly long End = end;
+    internal int Writes = writes;
+    internal readonly TaskCompletionSource Done = new(TaskCreationOptions.RunContinuationsAsynchronously);
+  }
 
   internal long Number => number;
 
@@ -99,6 +122,7 @@ internal sealed class BlobWriterVolume(BlobDatabase blobs, long container, long 
       if (end == BlobVolume.HeaderSize || stored <= size - end)
       {
         end += stored;
+        ++writing;
         Interlocked.Increment(ref references);
         return true;
       }
@@ -114,7 +138,31 @@ internal sealed class BlobWriterVolume(BlobDatabase blobs, long container, long 
   // The writer adds a hold while it still owns the reservation.
   internal void Hold() => Interlocked.Increment(ref references);
   internal void Unhold() => Release();
-  internal void EndWrite() => Release();
+
+  internal void EndWrite(long offset)
+  {
+    Settling settled = null;
+    lock (Gate)
+    {
+      --writing;
+      if (settling != null && offset < settling.End && --settling.Writes == 0)
+        (settled, settling) = (settling, null);
+    }
+    settled?.Done.SetResult();
+    Release();
+  }
+
+  // One backup at a time waits. A later one takes the place of one that gave up, and waits for its writes too.
+  internal Task SettleAsync()
+  {
+    lock (Gate)
+    {
+      if (writing == 0)
+        return Task.CompletedTask;
+      settling = new Settling(end, writing);
+      return settling.Done.Task;
+    }
+  }
 
   internal void Close(bool onlyIfFragmented = false)
   {
@@ -140,5 +188,6 @@ internal sealed class BlobWriterVolume(BlobDatabase blobs, long container, long 
       return;
     blobs.Volumes.Find(container, number)?.Seal(end);
     registry.Seal(number, end);
+    writer.Forget(number);
   }
 }

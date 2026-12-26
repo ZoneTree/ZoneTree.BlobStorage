@@ -1,6 +1,6 @@
 # Operating ztblobd on Linux
 
-[Overview](../README.md) · [Feature matrix](feature-matrix.md) · [Client guide](client.md) · [Storage and backups](storage.md) · [Metrics](metrics.md) · [Publishing](releasing.md)
+[Overview](../README.md) · [Feature matrix](feature-matrix.md) · [Client guide](client.md) · [Storage](storage.md) · [Backup and restore](backup.md) · [Metrics](metrics.md) · [Publishing](releasing.md)
 
 ## Install the command
 
@@ -211,8 +211,7 @@ The installer refuses mounted data and checks deletion permissions before stoppi
 
 ### Upgrade
 
-First [back up](storage.md#online-backup) each instance and copy the backup
-off the server. Update the command or unpack the new archive to a separate path.
+First [back up](backup.md) each instance, preferably to another disk or machine. Update the command or unpack the new archive to a separate path.
 Each system service keeps its own executable until you upgrade that instance.
 
 ```sh
@@ -371,6 +370,18 @@ readers or backups finish.
 Omit `--wait` to return as soon as the checkpoint starts. Use
 `ztblobd maintenance --help` for merge, wait and cancellation commands.
 See the [full command and API comparison](storage.md#storage-maintenance).
+
+### Backups
+
+Add a `Backup` section to back up to a directory or to another `ztblobd` at an
+interval. [Backup and restore](backup.md) covers the setup, the settings and
+the commands.
+
+```json
+{
+  "Backup": { "Directory": "/mnt/backup/media", "Interval": "01:00:00", "KeepLast": 24, "KeepDaily": 7 }
+}
+```
 
 ### Metrics
 

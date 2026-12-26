@@ -26,7 +26,7 @@ internal partial class ConfigJson
         if (info.Type == typeof(DiskSegmentOptions))
           info.CreateObject = Server.BlobStorageOptions.DefaultDiskOptions;
         if (info.Type == typeof(BlobStorageOptions) || info.Type == typeof(DiskSegmentOptions) ||
-            info.Type == typeof(BlobWriteAheadLogOptions))
+            info.Type == typeof(BlobWriteAheadLogOptions) || info.Type == typeof(BackupConfig))
           foreach (var property in info.Properties)
             if (IsSize(property.Name))
               property.CustomConverter = property.PropertyType == typeof(int) ? new ByteSize<int>() : new ByteSize<long>();
@@ -39,7 +39,7 @@ internal partial class ConfigJson
     return (JsonTypeInfo<DaemonConfig>)options.GetTypeInfo(typeof(DaemonConfig));
   }
 
-  internal static bool IsSize(string property) => property is "VolumeSize" or "InlineSize" or "CompressionBlockSize" or "MaximumChunkSize";
+  internal static bool IsSize(string property) => property is "VolumeSize" or "InlineSize" or "CompressionBlockSize" or "MaximumChunkSize" or "MaximumBytesPerSecond";
 
   sealed class ByteSize<T> : JsonConverter<T> where T : System.Numerics.IBinaryInteger<T>
   {
@@ -131,7 +131,7 @@ internal static partial class Cli
   }
 
   /// <summary>A time as ztblobd.json writes one, "hh:mm:ss" with optional days and fractions: 00:00:10.</summary>
-  static TimeSpan Time(string value) =>
+  internal static TimeSpan Time(string value) =>
       TimeSpan.TryParseExact(value.Trim(), "c", CultureInfo.InvariantCulture, out var time)
           ? time
           : throw new FormatException($"'{value}' is not a time such as 00:00:10.");

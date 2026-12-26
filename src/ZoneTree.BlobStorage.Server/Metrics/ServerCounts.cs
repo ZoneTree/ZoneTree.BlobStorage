@@ -25,6 +25,8 @@ internal sealed class WorkCounts
   internal long ExpiredUploads;
   internal long Backups;
   internal long FailedBackups;
+  internal long BackupBytes;
+  internal long LastBackupMilliseconds;
 
   /// <summary>When the last backup completed, in seconds since 1970; zero for none.</summary>
   internal long LastBackup;

@@ -108,8 +108,9 @@ public sealed class SharedMetadataTests
     await a.UploadAsync("a", "one"u8.ToArray());
     await b.UploadAsync("a", excluded);
     await c.UploadAsync("a", "twice"u8.ToArray());
-    await host.Storage.BackupAsync("safe");
-    var backup = Path.Combine(source, "backups", "safe");
+    await host.Storage.Backups.CreateAsync("safe");
+    var backup = Path.Combine(source, "backups");
+    var location = BlobBackupLocation.InDirectory(backup);
     foreach (var file in Directory.EnumerateFiles(backup, "*", SearchOption.AllDirectories))
     {
       var contents = File.ReadAllBytes(file);
@@ -118,7 +119,7 @@ public sealed class SharedMetadataTests
       Assert.That(contents.AsSpan().IndexOf(excluded), Is.EqualTo(-1));
     }
     var target = Path.Combine(root.FullName, "copy");
-    await ZoneTreeBlobServer.RestoreAsync(backup, target);
+    await location.RestoreAsync("safe", target);
     await using (var copy = await TestServer.StartAsync(target))
     {
       Assert.That(copy.Database.Metadata.ReadUsers(), Is.Empty);
@@ -126,12 +127,12 @@ public sealed class SharedMetadataTests
       Assert.That(copy.Store("b").Statistics().Bytes, Is.Zero);
       Assert.That(copy.Store("c").Statistics().Bytes, Is.EqualTo(5));
     }
-    var snapshot = Path.Combine(backup, "records", "1");
+    var snapshot = Directory.EnumerateFiles(Path.Combine(backup, "records"), "*", SearchOption.AllDirectories).First();
     var bytes = File.ReadAllBytes(snapshot);
     bytes[^1] ^= 1;
     File.WriteAllBytes(snapshot, bytes);
     var damaged = Path.Combine(root.FullName, "damaged");
-    await Assert.ThrowsAsync<InvalidDataException>(() => ZoneTreeBlobServer.RestoreAsync(backup, damaged));
+    await Assert.ThrowsAsync<InvalidDataException>(() => location.RestoreAsync("safe", damaged));
     Assert.That(Directory.Exists(damaged), Is.False);
   }
 

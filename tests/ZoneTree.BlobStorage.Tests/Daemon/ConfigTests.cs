@@ -200,6 +200,7 @@ public sealed class ConfigTests
     var definitions = root.GetProperty("definitions");
     Check(root, typeof(DaemonConfig));
     Check(definitions.GetProperty("storage"), typeof(BlobStorageOptions));
+    Check(definitions.GetProperty("backup"), typeof(BackupConfig));
     Check(definitions.GetProperty("diskSegmentOptions"), typeof(Options.DiskSegmentOptions));
     Check(definitions.GetProperty("maintainerOptions"), typeof(BlobMaintainerOptions));
     Check(definitions.GetProperty("writeAheadLogOptions"), typeof(BlobWriteAheadLogOptions));

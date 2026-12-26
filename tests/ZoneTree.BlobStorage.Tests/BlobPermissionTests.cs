@@ -33,7 +33,7 @@ public sealed class BlobPermissionTests
     await Assert.ThrowsAsync<UnauthorizedAccessException>(() => host.ConnectAsAsync("alice", "wrong").AsTask());
     await Assert.ThrowsAsync<UnauthorizedAccessException>(() => host.ConnectAsAsync("unknown", AliceSecret).AsTask());
     await using var bob = await host.ConnectAsAsync("bob", BobSecret);
-    await Assert.ThrowsAsync<UnauthorizedAccessException>(() => bob.BackupAsync("denied"));
+    await Assert.ThrowsAsync<UnauthorizedAccessException>(() => bob.Backups.CreateAsync("denied"));
   }
 
   static byte[] Bytes(int length, int seed)

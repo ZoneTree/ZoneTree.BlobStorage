@@ -53,8 +53,10 @@ internal sealed class BlobService
     });
     ServeStep(SyncWal, BlobTarget.None, null, (request, _, token) => request.Session.Principal != null
         ? database.Maintenance.SyncWalAsync(token) : throw new UnauthorizedAccessException("Sync requires a login."));
-    ServeStep(WireBlobCalls.Backup, BlobTarget.None, null, (request, name, token) => request.Session.Admin
-        ? database.BackupAsync(name, token) : throw new UnauthorizedAccessException("Backup requires administrator access."));
+    Serve(WireBackups.List, BlobTarget.None, null, (request, _, token) => request.Session.Admin
+        ? database.Backups.ListAsync(token) : throw new UnauthorizedAccessException("Backups require administrator access."));
+    Serve(WireBackups.Execute, BlobTarget.None, null, (request, operation, token) => request.Session.Admin
+        ? database.Backups.ExecuteAsync(operation, token) : throw new UnauthorizedAccessException("Backups require administrator access."));
     ServeNow(GetContainer, BlobTarget.Named, BlobPermissions.None, (request, _) => (request.Store.Id, request.Store.Name));
     ServeNow(ContainerProperties, BlobTarget.Named, BlobPermissions.None, (request, _) => database.Get(request.Store.Id).Properties);
     ServeNow(ListContainers, BlobTarget.None, null, (request, _) => database.List(request.Session));

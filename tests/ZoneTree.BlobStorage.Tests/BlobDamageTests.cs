@@ -373,7 +373,7 @@ public sealed class BlobDamageTests
     Assert.That(await host.Storage.GetContainerNamesAsync(), Is.EqualTo(new[] { "a" }));
     Assert.That(log.Count($"Container {id} is unavailable"), Is.EqualTo(1));
     Assert.That(await ReadAsync(await host.Storage.GetContainerAsync("a"), "sample"), Is.EqualTo(content));
-    await host.Storage.BackupAsync("partial");
+    await host.Storage.Backups.CreateAsync("partial");
     Assert.That(log.Count($"leaves out the unavailable containers {id}"), Is.EqualTo(1));
     // A new container of the name gets an ID and files of its own.
     await (await host.Storage.CreateContainerAsync("b")).UploadAsync("other", content);
@@ -461,9 +461,9 @@ public sealed class BlobDamageTests
       await host.StopAsync();
       await WriteAsync(KeyIn(id, BlobKeys.OfBlob("bad")), Garbage);
       await host.StartAgainAsync();
-      await host.Storage.BackupAsync("safe");
+      await host.Storage.Backups.CreateAsync("safe");
       var target = Path.Combine(source.FullName, "restored");
-      await ZoneTreeBlobServer.RestoreAsync(Path.Combine(root.FullName, "backups", "safe"), target);
+      await BlobBackupLocation.InDirectory(Path.Combine(root.FullName, "backups")).RestoreAsync("safe", target);
       await using var restored = await TestServer.StartAsync(target, SmallVolumes(), logger: new Log());
       files = await restored.Storage.GetContainerAsync("files");
       Assert.That(await ReadAsync(files, "good"), Is.EqualTo(Bytes(100 * KiB, 1)));

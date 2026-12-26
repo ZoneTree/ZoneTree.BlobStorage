@@ -3,6 +3,7 @@ using System.Net.Sockets;
 using System.Security.Cryptography.X509Certificates;
 using System.Text.Json;
 using ZoneTree.BlobStorage.Client;
+using ZoneTree.Logging;
 
 namespace ZoneTree.BlobStorage.Server.Daemon;
 
@@ -38,6 +39,11 @@ internal static partial class Cli
         yield return ("storage-" + flag, false, false);
       foreach (var option in EngineSettings(new()))
         yield return ("storage-" + option.Flag, false, false);
+      yield return ("backup-directory", false, false);
+      foreach (var (flag, isSwitch) in BackupConfig.LocationFlags)
+        yield return ("backup-" + flag, isSwitch, false);
+      foreach (var flag in BackupConfig.ScheduleFlags)
+        yield return ("backup-" + flag, false, false);
       yield return ("tls-pfx", false, false);
       yield return ("tls-client-certificates", false, false);
       yield return ("tls-client-ca", false, false);
@@ -76,10 +82,16 @@ internal static partial class Cli
       yield return ("from", false, false);
       yield return ("to", false, false);
     }
-    if (command == "restore")
-      yield return ("from", false, false);
-    if (command == "backup")
+    if (command is "restore" or "backup")
+    {
       yield return ("name", false, false);
+      foreach (var flag in SourceFlags())
+        yield return flag;
+    }
+    if (command == "backup" && action == null)
+      yield return ("take-over", true, false);
+    if (command == "backup" && action == "verify")
+      yield return ("remove-damaged", true, false);
   }
 
   static async Task<int> UserServiceAsync(string command, string[] args, CliTerminal ui)
@@ -120,6 +132,16 @@ internal static partial class Cli
 
     try
     {
+      if (command == "backup")
+      {
+        ValidateBackupAction(action, flags);
+        if (NamesSource(flags))
+        {
+          using var source = OpenSource(flags, env);
+          await ReadBackupsAsync(source.Options.Location, action, Get, ui, token);
+          return 0;
+        }
+      }
       var file = command is "run" or "user" || Online(command, action) ? Get("config") ?? env("ZTBLOBD_CONFIG") : null;
       var directory = Get("data") ?? env("ZTBLOBD_DATA_ROOT") ?? (file == null ? null : Path.GetDirectoryName(Path.GetFullPath(file)));
       if (directory == null && command == "run" && File.Exists("ztblobd.json"))
@@ -130,7 +152,7 @@ internal static partial class Cli
       var admin = Get("admin") ?? "admin";
       if (Online(command, action))
       {
-        var name = command == "backup" ? Required("name") : target ?? Get("user");
+        var name = target ?? Get("user");
         if (command == "maintenance" && action is not ("status" or "merge" or "merge-bottom" or "merge-all" or "wait" or "cancel"))
           throw new ArgumentException("Expected maintenance status, merge, merge-bottom, merge-all, wait or cancel.");
         if (command == "user")
@@ -211,8 +233,7 @@ internal static partial class Cli
             ui.Done($"User {action} completed for {name}");
           return 0;
         }
-        await client.BackupAsync(name, token);
-        Console.WriteLine(Path.Combine(root.Data, "backups", name));
+        await ManageBackupsAsync(client.Backups, action, Get, ui, token);
         return 0;
       }
 
@@ -226,7 +247,11 @@ internal static partial class Cli
         using var roots = new ClientAuthorities(root, config);
         var administrator = ZoneTreeBlobUser.Create(admin, Password(admin), isAdmin: true);
         if (command == "restore")
-          await ZoneTreeBlobServer.RestoreAsync(Required("from"), root.Data, config.Storage, token);
+        {
+          using var source = OpenSource(flags, env);
+          var backup = await source.Options.Location.RestoreAsync(Get("name"), root.Data, config.Storage, token);
+          ui.Done($"Restored backup {backup.Name} with {FormatSize(backup.Size)}");
+        }
         await root.InitializeAsync(config, administrator, token);
         ui.Done($"Initialized {root.Root} for {admin}");
         ui.Command("Run", $"{Executable} run --data {Quote(root.Root)}");
@@ -301,6 +326,7 @@ internal static partial class Cli
       MetricsListen = Setting("metrics-listen") ?? config.MetricsListen,
       MetricsTokenFile = Setting("metrics-token-file") ?? config.MetricsTokenFile,
       MetricsContainers = Switch("metrics-containers", config.MetricsContainers),
+      Backup = Backup(config.Backup, Setting),
       MaxConnections = Integer("max-connections", config.MaxConnections),
       MaxConcurrentHandlers = Integer("max-concurrent-handlers", config.MaxConcurrentHandlers),
       MaxUploadsPerConnection = Integer("max-uploads-per-connection", config.MaxUploadsPerConnection)
@@ -311,6 +337,14 @@ internal static partial class Cli
     ZoneTreeBlobServer.ValidateHandlerCount(config.MaxConcurrentHandlers);
     ArgumentOutOfRangeException.ThrowIfNegativeOrZero(config.MaxUploadsPerConnection);
     return config;
+  }
+
+  static BackupConfig Backup(BackupConfig current, Func<string, string> setting)
+  {
+    var backup = (current ?? new()).WithLocation(setting("backup-directory"), name => setting("backup-" + name)).WithSchedule(name => setting("backup-" + name));
+    backup.Validate();
+    // The configuration file has no section for backups that all have their defaults.
+    return backup == new BackupConfig() ? null : backup;
   }
 
   static X509Certificate2 Certificate(DataRoot root, DaemonConfig config, Func<string, string> env)
@@ -345,6 +379,7 @@ internal static partial class Cli
   {
     using var certificate = Certificate(root, config, env);
     using var roots = new ClientAuthorities(root, config);
+    using var backup = (config.Backup ?? new()).Open(root.Root, () => env("ZTBLOBD_BACKUP_PASSWORD"));
     if (ui.Interactive)
       Log.Terminal = ui;
     var sockets = Systemd.ListenSockets(env);
@@ -371,7 +406,10 @@ internal static partial class Cli
         MaxConcurrentHandlers = config.MaxConcurrentHandlers,
         MaxUploadsPerConnection = config.MaxUploadsPerConnection,
         ContainerMetrics = config.MetricsContainers,
-        Storage = config.Storage
+        Backup = backup.Options,
+        Storage = config.Storage,
+        // Completed backups are at this level, and little else.
+        Logger = new ConsoleLogger(ZoneTreeLogLevel.Info)
       }, token);
       metrics?.Serve(output =>
       {
@@ -386,6 +424,9 @@ internal static partial class Cli
           ui.Row("Listening", $"{DaemonConfig.Describe(endpoint)} ({config.AccessMode(endpoint)})");
         if (metrics != null)
           ui.Row("Metrics", metrics.Address);
+        if (config.Backup != null)
+          ui.Row("Backups", $"{backup.Options.Location?.ToString() ?? "in the data directory"}, " +
+              (config.Backup.Interval is { } interval ? $"every {interval}" : "on request"));
         ui.Note("Press Ctrl+C to stop.");
       }
       else

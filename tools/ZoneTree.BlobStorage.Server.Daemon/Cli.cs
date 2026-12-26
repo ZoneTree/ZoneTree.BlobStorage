@@ -112,7 +112,7 @@ internal static partial class Cli
     {
       string action = null;
       string target = null;
-      if (command is "user" or "maintenance" && rest.Length > 0 && !rest[0].StartsWith('-'))
+      if (command is "user" or "maintenance" or "backup" && rest.Length > 0 && !rest[0].StartsWith('-'))
       {
         action = rest[0];
         rest = rest[1..];

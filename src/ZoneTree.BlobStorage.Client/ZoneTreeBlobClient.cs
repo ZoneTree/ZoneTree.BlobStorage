@@ -56,6 +56,8 @@ public sealed partial class ZoneTreeBlobClient
     Peer = peer;
     Maintenance = new(token => CallAsync(WireMaintenance.Status, WireTarget.None, default, token),
         (request, token) => CallAsync(WireMaintenance.Execute, WireTarget.None, request, token));
+    Backups = new(token => CallAsync(WireBackups.List, WireTarget.None, default, token),
+        (request, token) => CallAsync(WireBackups.Execute, WireTarget.None, request, token));
   }
 
   /// <summary>Opens a connection. The caller owns the returned client.</summary>
@@ -181,9 +183,8 @@ public sealed partial class ZoneTreeBlobClient
   /// <summary>Controls metadata and volume maintenance on the connected server. Requires administrator access.</summary>
   public BlobMaintenance Maintenance { get; }
 
-  /// <summary>Creates a named backup on the server. Requires administrator access.</summary>
-  public Task BackupAsync(string name, CancellationToken cancellationToken = default)
-      => CallAsync(WireBlobCalls.Backup, WireTarget.None, name, cancellationToken);
+  /// <summary>Creates, lists, checks and deletes the server's backups. Requires administrator access.</summary>
+  public BlobBackups Backups { get; }
 
   /// <summary>Stops the server after a grace period. Returns the number of busy connections at timeout.</summary>
   /// <remarks>Requires administrator access. Cancellation stops waiting, leaving the server draining.</remarks>

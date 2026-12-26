@@ -1,6 +1,6 @@
 # Build, test and publish
 
-[Overview](../README.md) · [Feature matrix](feature-matrix.md) · [Daemon guide](ztblobd.md) · [Storage and backups](storage.md)
+[Overview](../README.md) · [Feature matrix](feature-matrix.md) · [Daemon guide](ztblobd.md) · [Storage](storage.md) · [Backup and restore](backup.md)
 
 ## Verify a release locally
 

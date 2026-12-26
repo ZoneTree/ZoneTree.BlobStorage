@@ -17,6 +17,7 @@ internal sealed class BlobRecords
   readonly IZoneTree<byte[], byte[]> tree;
   readonly byte[] prefix;
   readonly Func<Task> sync;
+  long changes;
 
   internal BlobRecords(IZoneTree<byte[], byte[]> tree, long container, Func<Task> sync)
   {
@@ -25,6 +26,11 @@ internal sealed class BlobRecords
     this.sync = sync;
     prefix = CompositeKey.Create(container);
   }
+
+  /// <summary>
+  /// Rises after every write. Records read after the count hold every write it counts, so while it stays the same they do too.
+  /// </summary>
+  internal long Changes => Interlocked.Read(ref changes);
 
   byte[] Key(byte[] local) => [.. prefix, .. local];
 
@@ -42,24 +48,28 @@ internal sealed class BlobRecords
   {
     try { tree.Upsert(Key(key), value); }
     catch (Exception error) when (WireErrors.IsRefusal(error)) { throw Failed(error); }
+    finally { Interlocked.Increment(ref changes); }
   }
 
   internal void UpsertMany(byte[][] keys, byte[][] values)
   {
     try { tree.UpsertMany(Keys(keys), values); }
     catch (Exception error) when (WireErrors.IsRefusal(error)) { throw Failed(error); }
+    finally { Interlocked.Increment(ref changes); }
   }
 
   internal void DeleteMany(byte[][] keys)
   {
     try { tree.ForceDeleteMany(Keys(keys)); }
     catch (Exception error) when (WireErrors.IsRefusal(error)) { throw Failed(error); }
+    finally { Interlocked.Increment(ref changes); }
   }
 
   internal void Delete(byte[] key)
   {
     try { tree.ForceDelete(Key(key)); }
     catch (Exception error) when (WireErrors.IsRefusal(error)) { throw Failed(error); }
+    finally { Interlocked.Increment(ref changes); }
   }
 
   static IOException Failed(Exception error) => new("A write of the metadata failed.", error);

@@ -19,18 +19,18 @@ public sealed class BlobBackupTests
       var skip = await host.Storage.CreateContainerAsync("skip", new() { ExcludedFromBackups = true });
       await keep.UploadAsync("image", bytes);
       await skip.UploadAsync("temp", bytes);
-      await host.Storage.BackupAsync("first");
-      await Assert.ThrowsAsync<InvalidOperationException>(() => host.Storage.BackupAsync("first"));
-      await Assert.ThrowsAsync<ArgumentException>(() => host.Storage.BackupAsync("../bad"));
+      await host.Storage.Backups.CreateAsync("first");
+      await Assert.ThrowsAsync<InvalidOperationException>(() => host.Storage.Backups.CreateAsync("first"));
+      await Assert.ThrowsAsync<ArgumentException>(() => host.Storage.Backups.CreateAsync("../bad"));
       await keep.DeleteAsync("image");
-      var backup = Path.Combine(source, "backups", "first");
-      await ZoneTreeBlobServer.RestoreAsync(backup, target);
-      await Assert.ThrowsAsync<IOException>(() => ZoneTreeBlobServer.RestoreAsync(backup, target));
+      var backup = BlobBackupLocation.InDirectory(Path.Combine(source, "backups"));
+      await backup.RestoreAsync("first", target);
+      await Assert.ThrowsAsync<IOException>(() => backup.RestoreAsync("first", target));
       var damaged = Path.Combine(root.FullName, "damaged");
-      var file = Directory.EnumerateFiles(backup, "*.volume", SearchOption.AllDirectories).First();
+      var file = Directory.EnumerateFiles(Path.Combine(source, "backups", "volumes"), "*", SearchOption.AllDirectories).First();
       using (var stream = File.OpenWrite(file))
         stream.SetLength(4096);
-      await Assert.ThrowsAsync<InvalidDataException>(() => ZoneTreeBlobServer.RestoreAsync(backup, damaged));
+      await Assert.ThrowsAsync<InvalidDataException>(() => backup.RestoreAsync("first", damaged));
       Assert.That(Directory.Exists(damaged), Is.False);
       await using var restored = await TestServer.StartAsync(target);
       var files = await restored.Storage.GetContainerAsync("keep");
