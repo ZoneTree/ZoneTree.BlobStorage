@@ -39,7 +39,7 @@ internal sealed class BlobMoves(BlobStoreCore core, BlobVersions versions) : Blo
         BlobVersions.MarkDeleted(changes, name, now);
       Core.Apply(changes);
     }
-    await SyncIfFullAsync(cancellationToken).ConfigureAwait(false);
+    await SyncIfFullAsync().ConfigureAwait(false);
     return moved.Properties(Name, to);
   }
 }

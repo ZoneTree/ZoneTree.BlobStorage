@@ -37,7 +37,7 @@ internal sealed class BlobMetadataMaintenance(BlobMetadata metadata)
   internal async Task SyncWalAsync(CancellationToken token)
   {
     Enter(token);
-    try { await metadata.Tree.SyncWalAsync(token).ConfigureAwait(false); }
+    try { await metadata.SyncAsync().ConfigureAwait(false); }
     finally { Leave(); }
   }
 

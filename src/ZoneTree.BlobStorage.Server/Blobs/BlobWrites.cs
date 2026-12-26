@@ -104,7 +104,7 @@ internal sealed class BlobWrites(BlobStoreCore core, BlobVersions versions) : Bl
       }
     }
     finally { BlobVolumeHolds.DisposeAll(holds); }
-    await SyncIfFullAsync(cancellationToken).ConfigureAwait(false);
+    await SyncIfFullAsync().ConfigureAwait(false);
     return outcomes;
   }
 
@@ -237,7 +237,7 @@ internal sealed class BlobWrites(BlobStoreCore core, BlobVersions versions) : Bl
       stored = values.Build(existing);
       Core.Apply(versions.Replace(new BlobChanges(), key, existing, stored, stored.ModifiedTicks));
     }
-    await SyncIfFullAsync(cancellationToken).ConfigureAwait(false);
+    await SyncIfFullAsync().ConfigureAwait(false);
     Counts.Uploaded(stored.Size);
     return stored;
   }
@@ -273,7 +273,7 @@ internal sealed class BlobWrites(BlobStoreCore core, BlobVersions versions) : Bl
         BlobVersions.MarkDeleted(changes, name, now);
       Core.Apply(changes);
     }
-    await SyncIfFullAsync(cancellationToken).ConfigureAwait(false);
+    await SyncIfFullAsync().ConfigureAwait(false);
     Counts.Deleted();
     return true;
   }

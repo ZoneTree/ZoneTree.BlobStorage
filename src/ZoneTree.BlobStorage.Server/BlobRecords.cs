@@ -16,11 +16,13 @@ internal sealed class BlobRecords
 {
   readonly IZoneTree<byte[], byte[]> tree;
   readonly byte[] prefix;
+  readonly Func<Task> sync;
 
-  internal BlobRecords(IZoneTree<byte[], byte[]> tree, long container)
+  internal BlobRecords(IZoneTree<byte[], byte[]> tree, long container, Func<Task> sync)
   {
     ArgumentOutOfRangeException.ThrowIfNegativeOrZero(container);
     this.tree = tree;
+    this.sync = sync;
     prefix = CompositeKey.Create(container);
   }
 
@@ -73,7 +75,7 @@ internal sealed class BlobRecords
   internal bool TryLock(byte[] key, out HybridLockScope scope)
       => tree.TryLock(Key(BlobKeys.LockOf(key)), TimeSpan.Zero, out scope);
 
-  internal Task SyncWalAsync(CancellationToken token = default) => tree.SyncWalAsync(token);
+  internal Task SyncWalAsync() => sync();
 
   internal Cursor CreateIterator() => new(this, tree.CreateIterator(IteratorType.NoRefresh, contributeToTheBlockCache: false));
 

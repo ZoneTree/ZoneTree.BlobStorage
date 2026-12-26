@@ -131,7 +131,7 @@ internal sealed partial class BlobDatabase : IAsyncDisposable
     return (nextId, items);
   }
 
-  Entry NewEntry(ContainerRecord item) => new(item, new BlobContainerStore(this, item, new BlobRecords(Metadata.Tree, item.Id)));
+  Entry NewEntry(ContainerRecord item) => new(item, new BlobContainerStore(this, item, new BlobRecords(Metadata.Tree, item.Id, Metadata.SyncAsync)));
 
   void RecoverVolumes(BlobContainerStore store)
   {
@@ -355,7 +355,7 @@ internal sealed partial class BlobDatabase : IAsyncDisposable
       }
     }
     if (compact || sweep)
-      await Metadata.Tree.SyncWalAsync(token).ConfigureAwait(false);
+      await Metadata.SyncAsync().ConfigureAwait(false);
   }
 
   public async ValueTask DisposeAsync()

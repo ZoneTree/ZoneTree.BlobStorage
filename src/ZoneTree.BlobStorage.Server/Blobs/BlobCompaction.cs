@@ -31,7 +31,7 @@ internal sealed class BlobCompaction(BlobStoreCore core) : BlobStorePart(core)
   {
     if (Volumes.Retire(number) == null)
       return false;
-    await Records.SyncWalAsync(cancellationToken).ConfigureAwait(false);
+    await Records.SyncWalAsync().ConfigureAwait(false);
     return true;
   }
 
@@ -276,7 +276,7 @@ internal sealed class BlobCompaction(BlobStoreCore core) : BlobStorePart(core)
       else
         await PointBlobAsync(move, cancellationToken).ConfigureAwait(false);
     }
-    await Records.SyncWalAsync(cancellationToken).ConfigureAwait(false);
+    await Records.SyncWalAsync().ConfigureAwait(false);
   }
 
   async Task PointBlobAsync(Move move, CancellationToken cancellationToken)

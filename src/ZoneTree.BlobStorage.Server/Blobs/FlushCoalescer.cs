@@ -3,7 +3,8 @@ using System.Diagnostics;
 namespace ZoneTree.BlobStorage.Server;
 
 /// <summary>
-/// Writers share one flush per volume. Each batch covers only writes completed before the flush starts.
+/// Writers share the flushes of a volume or of the metadata journal. Each batch covers only writes completed
+/// before the flush starts.
 /// </summary>
 internal sealed class FlushCoalescer(Action flush)
 {

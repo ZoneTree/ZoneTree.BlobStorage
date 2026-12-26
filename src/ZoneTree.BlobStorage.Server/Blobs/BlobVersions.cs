@@ -117,7 +117,7 @@ internal sealed class BlobVersions(BlobStoreCore core) : BlobStorePart(core)
       restored = version.MovedTo(archived, key);
       Core.Apply(Replace(new BlobChanges(), key, existing, restored, DateTime.UtcNow.Ticks).Delete(archived));
     }
-    await SyncIfFullAsync(cancellationToken).ConfigureAwait(false);
+    await SyncIfFullAsync().ConfigureAwait(false);
     return restored.Properties(Name, key);
   }
 
@@ -140,7 +140,7 @@ internal sealed class BlobVersions(BlobStoreCore core) : BlobStorePart(core)
         return false;
       Core.Apply(new BlobChanges().Delete(found.Key));
     }
-    await SyncIfFullAsync(cancellationToken).ConfigureAwait(false);
+    await SyncIfFullAsync().ConfigureAwait(false);
     return true;
   }
 

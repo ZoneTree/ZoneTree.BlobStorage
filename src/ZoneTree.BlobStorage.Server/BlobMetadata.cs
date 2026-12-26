@@ -25,6 +25,9 @@ internal sealed class BlobMetadata : IDisposable
   internal IZoneTree<byte[], byte[]> Tree { get; private set; }
   internal long Last { get; private set; }
 
+  /// <summary>The disk syncs of the journal, which the writers of all containers share.</summary>
+  internal FlushCoalescer Syncs { get; set; }
+
   internal static ZoneTreeFactory<byte[], byte[]> Factory(string path, BlobStorageOptions storage = null, IZoneTreeLogger logger = null)
   {
     storage ??= new();
@@ -51,6 +54,7 @@ internal sealed class BlobMetadata : IDisposable
   BlobMetadata(string directory)
   {
     ownership = new FileStream(Path.Combine(directory, "server.lock"), FileMode.OpenOrCreate, FileAccess.ReadWrite, FileShare.None);
+    Syncs = new FlushCoalescer(() => Tree.SyncWalAsync().GetAwaiter().GetResult());
   }
 
   internal static async Task<BlobMetadata> OpenAsync(string directory, bool requireExisting = false,
@@ -159,7 +163,13 @@ internal sealed class BlobMetadata : IDisposable
     return SyncAsync();
   }
 
-  internal Task SyncAsync() => Tree.SyncWalAsync();
+  /// <summary>Makes the writes completed before the call durable, in one disk sync with those of concurrent callers.</summary>
+  /// <remarks>
+  /// The tree itself takes the callers of its sync one by one, each with a disk sync of its own, and blocks their
+  /// threads meanwhile. So only the coalescer calls it.
+  /// A caller cannot give up waiting: its write is already stored, and the tree must outlive the sync.
+  /// </remarks>
+  internal Task SyncAsync() => Syncs.FlushAsync(0);
 
   static byte[] EncodeUser(ZoneTreeBlobUser user)
   {
@@ -205,13 +215,13 @@ internal sealed class BlobMetadata : IDisposable
   internal Task SetUserAsync(ZoneTreeBlobUser user)
   {
     Tree.Upsert(UserKey(user.Name), EncodeUser(user));
-    return Tree.SyncWalAsync();
+    return SyncAsync();
   }
 
   internal Task DeleteUserAsync(string name)
   {
     Tree.ForceDelete(UserKey(name));
-    return Tree.SyncWalAsync();
+    return SyncAsync();
   }
 
   public void Dispose()

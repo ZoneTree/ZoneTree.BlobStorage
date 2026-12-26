@@ -136,7 +136,7 @@ internal sealed partial class BlobDatabase
             await CopyVolumeAsync(path, Path.Combine(directory.FullName, Path.GetFileName(path)), new FileInfo(path).Length, token).ConfigureAwait(false);
           files.SyncDirectory(directory.FullName);
         }
-        await metadata.Tree.SyncWalAsync(token).ConfigureAwait(false);
+        await metadata.SyncAsync().ConfigureAwait(false);
       }
       if (Directory.Exists(Path.Combine(pending, "blobs")))
         files.SyncDirectory(Path.Combine(pending, "blobs"));

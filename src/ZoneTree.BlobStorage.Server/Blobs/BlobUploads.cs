@@ -30,7 +30,7 @@ internal sealed class BlobUploads(BlobStoreCore core, BlobVersions versions) : B
       Core.ThrowUnlessRoomFor(versions.PlanReplacing(target, new BlobRecordValues(options, writeId, 1, 0, DateTime.UtcNow.Ticks)));
     var record = new BlobUploadRecord(name, options ?? new BlobUploadOptions(), DateTime.UtcNow.Ticks, ephemeral);
     Core.Apply(new BlobChanges().Put(BlobKeys.OfUpload(writeId), record.Encode()));
-    await SyncIfFullAsync(cancellationToken).ConfigureAwait(false);
+    await SyncIfFullAsync().ConfigureAwait(false);
     return (writeId, record.StartedTicks);
   }
 
@@ -79,7 +79,7 @@ internal sealed class BlobUploads(BlobStoreCore core, BlobVersions versions) : B
         throw new ArgumentException($"Upload '{BlobKeys.UploadId(writeId)}' creates another blob.", nameof(target));
       Core.Apply(new BlobChanges().Put(BlobKeys.OfPart(writeId, number), part));
     }
-    await SyncIfFullAsync(cancellationToken).ConfigureAwait(false);
+    await SyncIfFullAsync().ConfigureAwait(false);
   }
 
   /// <summary>
@@ -124,7 +124,7 @@ internal sealed class BlobUploads(BlobStoreCore core, BlobVersions versions) : B
         changes.Delete(BlobKeys.OfPart(writeId, number));
       Core.Apply(changes);
     }
-    await SyncIfFullAsync(cancellationToken).ConfigureAwait(false);
+    await SyncIfFullAsync().ConfigureAwait(false);
     Counts.Uploaded(stored.Size);
     return (stored, target);
   }
@@ -141,7 +141,7 @@ internal sealed class BlobUploads(BlobStoreCore core, BlobVersions versions) : B
       Core.Apply(new BlobChanges().Delete(key));
       Core.QueueOrphan(writeId);
     }
-    await SyncIfFullAsync(cancellationToken).ConfigureAwait(false);
+    await SyncIfFullAsync().ConfigureAwait(false);
   }
 
   internal async Task DiscardEndedAsync(Guid writeId)

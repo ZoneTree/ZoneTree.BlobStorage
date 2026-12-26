@@ -19,8 +19,8 @@ internal abstract class BlobStorePart(BlobStoreCore core)
 
   // Only ordinary blob mutations follow the acknowledgement policy. Reclamation
   // must always sync before discarding bytes an older record could reference.
-  protected Task SyncIfFullAsync(CancellationToken token) =>
-      Options.Synchronous == SynchronousMode.Full ? Records.SyncWalAsync(token) : Task.CompletedTask;
+  protected Task SyncIfFullAsync() =>
+      Options.Synchronous == SynchronousMode.Full ? Records.SyncWalAsync() : Task.CompletedTask;
 
   protected long Id => Core.Id;
 

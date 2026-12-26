@@ -92,7 +92,7 @@ internal sealed class BlobAppends(BlobStoreCore core) : BlobStorePart(core)
       stored = change.Stored;
       Core.Apply(change.Changes);
     }
-    await SyncIfFullAsync(cancellationToken).ConfigureAwait(false);
+    await SyncIfFullAsync().ConfigureAwait(false);
     Counts.Uploaded(part.Size);
     return stored.Properties(Name, key);
   }

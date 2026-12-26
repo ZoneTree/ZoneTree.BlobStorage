@@ -62,6 +62,52 @@ public sealed class DurabilityTests
     await Task.WhenAll(writers).WaitAsync(TimeSpan.FromSeconds(10));
   }
 
+  [Test]
+  public async Task FullWritesOfOneConnectionShareASyncWhichHoldsBackNoOtherRequest()
+  {
+    const int Writers = 16;
+    var timeout = TimeSpan.FromSeconds(10);
+    await using var host = await TestServer.StartAsync(root.FullName, new() { Synchronous = SynchronousMode.Full });
+    var files = await host.Storage.CreateContainerAsync("files");
+    await files.UploadAsync("before", "before"u8.ToArray());
+
+    var metadata = host.Database.Metadata;
+    var started = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+    using var release = new ManualResetEventSlim();
+    var syncs = 0;
+    metadata.Syncs = new FlushCoalescer(() =>
+    {
+      if (Interlocked.Increment(ref syncs) == 1)
+      {
+        started.SetResult();
+        if (!release.Wait(timeout * 3))
+          throw new TimeoutException();
+      }
+      metadata.Tree.SyncWalAsync().GetAwaiter().GetResult();
+    });
+
+    try
+    {
+      var first = files.UploadAsync("first", "first"u8.ToArray());
+      await started.Task.WaitAsync(timeout);
+
+      // The disk is still busy with the first write. The same connection stores and reads other blobs meanwhile.
+      var others = Enumerable.Range(0, Writers).Select(i => files.UploadAsync($"other-{i}", new byte[] { (byte)i })).ToArray();
+      var records = host.Store("files").Core.Records;
+      await TestServer.WaitUntilAsync(() => Enumerable.Range(0, Writers).All(i => records.TryGet(BlobKeys.OfBlob($"other-{i}"), out _)));
+      await using (var opened = await files.DownloadAsync("before").WaitAsync(timeout))
+        Assert.That(opened.Properties.Size, Is.EqualTo(6));
+      Assert.That(first.IsCompleted, Is.False);
+      Assert.That(others.Any(other => other.IsCompleted), Is.False);
+
+      release.Set();
+      await Task.WhenAll([first, .. others]).WaitAsync(timeout);
+      // One sync for the first write and one for the rest, with room for a few that asked just after the release.
+      Assert.That(syncs, Is.InRange(2, Writers / 2));
+    }
+    finally { release.Set(); }
+  }
+
   [TestCase(SynchronousMode.Normal)]
   [TestCase(SynchronousMode.Full)]
   public async Task ClientsAndHostCanSyncCompletedWritesAcrossContainersWithoutCheckpointing(SynchronousMode mode)
