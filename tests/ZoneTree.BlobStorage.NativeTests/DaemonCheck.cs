@@ -1,5 +1,7 @@
 using System.Diagnostics;
 using System.Net;
+using System.Security.Cryptography.X509Certificates;
+using ZoneTree.BlobStorage.Server.Tests;
 using ZoneTree.BlobStorage.Client;
 using ZoneTree.BlobStorage.Server;
 
@@ -120,6 +122,7 @@ internal sealed class DaemonCheck(string executable)
         ZoneTreeBlobUser.Create("admin", Password, isAdmin: true));
     File.WriteAllText(Path.Combine(embedded, "ztblobd.json"), """{"Port":0}""");
     await ServeAsync(embedded, client => client.CreateContainerAsync("from-daemon"));
+    await CheckTransportAsync(Path.Combine(directory, "auth"));
     Console.WriteLine("Online account management, shared embedded and daemon accounts, exclusive lock, TCP, Unix socket, online backup, SIGTERM, restore and crash recovery passed.");
   }
 
@@ -146,6 +149,57 @@ internal sealed class DaemonCheck(string executable)
         throw new InvalidOperationException($"Unexpected exit code {process.ExitCode} for {args[0]}. {output}");
     }
     finally { if (!process.HasExited) process.Kill(); }
+  }
+
+  async Task CheckTransportAsync(string data)
+  {
+    var user = Environment.UserName;
+    using var authority = TestCertificates.Authority("Native test CA");
+    using var tls = TestCertificates.Server(authority);
+    using var client = TestCertificates.Client(authority, "native-client");
+    using var root = TestCertificates.Public(authority);
+    var ca = data + ".ca";
+    var serverPem = data + ".pem";
+    var clientPem = data + ".client";
+    File.WriteAllText(ca, root.ExportCertificatePem());
+    WritePem(serverPem, tls);
+    WritePem(clientPem, client);
+    await CommandAsync(true, "init", "--data", data, "--admin", user, "--unix", "s", "--port", "0",
+        "--unix-peer-logins", "--tls-certificate", serverPem, "--tls-client-certificates", "verify-full",
+        "--tls-client-ca", ca, "--drain-timeout", "5");
+    using var process = Start("run", "--data", data);
+    try
+    {
+      const string prefix = "ztblobd listening on ";
+      string line;
+      do
+        line = await process.StandardOutput.ReadLineAsync().WaitAsync(Timeout) ?? throw new IOException("Missing TLS listener.");
+      while (!line.StartsWith(prefix, StringComparison.Ordinal));
+      var port = IPEndPoint.Parse(line[prefix.Length..].Split(',')[0]).Port;
+      await CommandAsync(true, "user", "create", "native-client", "--data", data, "--certificate-only", "--administrator");
+      await using var remote = await ZoneTreeBlobClient.ConnectAsync(new()
+      {
+        UserName = "native-client", Port = port, TlsRootCertificate = root, TlsClientCertificate = client
+      });
+      if (!(await remote.GetUsersAsync()).Any(u => u.Name == "native-client" && u.IsCertificateOnly))
+        throw new InvalidDataException("Expected a certificate-only administrator.");
+      // The daemon picked an ephemeral port. Give the CLI that port and only the public CA and client credentials.
+      var config = Path.Combine(data, "online.json");
+      File.WriteAllText(config, $$"""{"Port":{{port}}}""");
+      await CommandAsync(true, "drain", "--config", config, "--admin", "native-client", "--timeout", "2",
+          "--tls-client-certificate", clientPem, "--tls-root-certificate", ca, "--certificate-login");
+      await process.WaitForExitAsync().WaitAsync(Timeout);
+      if (process.ExitCode != 0)
+        throw new InvalidOperationException("Administrative drain failed.");
+      Console.WriteLine("Linux peer login, mutual TLS, certificate-only accounts and administrative drain passed.");
+    }
+    finally { if (!process.HasExited) process.Kill(); }
+
+    static void WritePem(string file, X509Certificate2 certificate)
+    {
+      using var key = certificate.GetECDsaPrivateKey();
+      File.WriteAllText(file, certificate.ExportCertificatePem() + "\n" + key.ExportPkcs8PrivateKeyPem());
+    }
   }
 
   async Task ServeAsync(string directory, Func<ZoneTreeBlobClient, Task> test, bool crash = false, bool hasReader = false)

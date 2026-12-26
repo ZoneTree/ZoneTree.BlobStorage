@@ -12,6 +12,7 @@ Each column shows the **direct entry point**. A dash means that interface has no
 | --- | --- | --- | --- |
 | [Initialize storage](#hosting-and-connections) | — | `InitializeAsync` | `init` |
 | [Start and stop a host](#hosting-and-connections) | — | `StartAsync`, `DisposeAsync` | `run`, systemd |
+| [Graceful drain](ztblobd.md#graceful-drain) | `DrainAsync` | `DrainAsync`, `Drained`, `DrainTimeout` | `drain --timeout <seconds>` |
 | [Connect and authenticate](#hosting-and-connections) | `ConnectAsync` | Configure listeners | Configure listeners |
 | [Containers, permissions and quotas](#containers-and-access) | `IBlobStorage` | Via client | — |
 | [Read, write, browse, copy and rename](#blob-operations) | `IBlobContainer` | Via client | — |
@@ -42,13 +43,15 @@ Each column shows the **direct entry point**. A dash means that interface has no
 | Unix domain sockets | `UnixSocket`, `--unix`, `--listen unix:/path` | Local socket alone or alongside TCP. The client uses its configured socket in preference to TCP. |
 | Listener discovery and activation | `LocalEndPoints`, `ListenSockets` | Inspect bound addresses. Pre-opened sockets replace configured endpoints. |
 | TCP encryption | `UseTls`, `TlsCertificate`, PEM certificate and key or PKCS#12/PFX | TLS is required outside loopback. The client uses the host name for certificate validation. |
+| [Mutual TLS](ztblobd.md#mutual-tls) | `TlsClientCertificateMode`, `TlsClientCertificateRoots`, `TlsClientCertificate` | Require a trusted client certificate. VerifyFull binds its name to the account. |
+| [Linux peer login](ztblobd.md#linux-peer-login) | `UnixPeerLogins`, `--unix-peer-logins` | Match the kernel peer UID to an enabled Linux-named account on Unix sockets. |
 | Login | `UserName`, `Password`, `ConnectTimeout` | SCRAM-SHA-256 with a server signature, salted verifiers and per-name backoff after failures. The default client handshake timeout is 15 seconds. |
 | Concurrent operations | `ZoneTreeBlobClient`, `CancellationToken` | Share one authenticated client across concurrent calls. Dispose clients and download streams when finished. |
 | Capacity | `MaxConnections`, `MaxUploadsPerConnection` | Defaults to 1,024 connections per listener and a limit of 128 per connection for active piece writers and temporary uploads. |
 | [Request concurrency](ztblobd.md#connection-limits) | `MaxConcurrentHandlers` | 256 general handlers per connection by default, configurable from 1 to 1,024. Dedicated handlers keep lease, status and upload operations moving. |
 | Small requests | PureGate.Socket scoped requests | Selected operations can reuse a request and up to 4 KiB of input per connection. Concurrent requests proceed independently. |
 | Message limits | Client and server | 128 MiB per message including 4 KiB of reserved header space. Large uploads and downloads stream through pooled buffers on the authenticated connection. |
-| Shutdown | Ctrl+C, SIGTERM, `DisposeAsync` | Stop listeners, drain sessions and release storage. |
+| Shutdown | Ctrl+C, SIGTERM, `drain`, `DisposeAsync` | The daemon gives active work 30 seconds by default. Embedded hosts can drain before disposal. |
 
 ## Containers and access
 
@@ -130,6 +133,7 @@ Both `ZoneTreeBlobClient` and `ZoneTreeBlobServer` implement [`IBlobUserManageme
 | --- | --- | --- | --- |
 | List accounts | `GetUsersAsync` | `user list` | Returns names, grants and disabled status. Credentials stay private. |
 | Create | `CreateUserAsync` | `user create <name>` | Defaults to no server grants. Duplicate names are rejected. |
+| Create a certificate-only login | `CreateCertificateUserAsync` | `user create <name> --certificate-only` | Requires a matching certificate over VerifyFull TCP. Setting a password converts the account to SCRAM. |
 | Rotate password | `ChangePasswordAsync` | `user password <name>` | Revokes sessions and preserves grants and disabled status. The client sends a derived SCRAM verifier. |
 | Replace server grants | `SetPermissionsAsync` | `user permissions <name>` | Set both `--administrator` and `--create-containers` to true or false. Live sessions use new grants on their next request. |
 | Disable login | `DisableUserAsync` | `user disable <name>` | Revokes sessions and blocks new logins. Keeps grants. |

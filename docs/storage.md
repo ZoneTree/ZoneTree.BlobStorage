@@ -311,6 +311,23 @@ Reference `ZoneTree.BlobStorage.Server` to host the server and
 as the embedded server's `DataDirectory`. The app reads the same accounts,
 container grants and blobs. It supplies its own listeners and TLS settings.
 
+### Listener authentication and drain
+
+Set `UnixPeerLogins = true` to bind Unix socket access to Linux account
+names. For TCP, set `TlsCertificate`, add trusted client authorities to
+`TlsClientCertificateRoots` and choose `TlsClientCertificateMode` from
+`ZoneTreeBlobClientCertificateMode`. The [daemon policies](ztblobd.md#mutual-tls)
+apply to embedded listeners too. Keep certificates alive for the lifetime
+of the host. Use `ZoneTreeBlobUser.CreateForCertificate(name)` to supply
+a certificate-only account in `Users`.
+
+Set `DrainTimeout` to change the 30-second default. Call
+`await server.DrainAsync()` before disposal to initiate a graceful stop.
+To honor a remote administrator's drain, await `server.Drained` and dispose
+the server when it completes. Both tasks report how many busy connections
+were interrupted. Repeated host calls share the first deadline. Direct
+disposal still shuts down immediately and waits for handler cleanup.
+
 ### First administrator
 
 Skip this step for a directory with existing accounts. For a new store,

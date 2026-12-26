@@ -4,6 +4,9 @@
     <IsPackable>false</IsPackable>
     <PublishAot>true</PublishAot>
   </PropertyGroup>
+  <ItemGroup>
+    <Compile Include="../ZoneTree.BlobStorage.Tests/TestCertificates.cs" Link="TestCertificates.cs" />
+  </ItemGroup>
   <ItemGroup Condition="'$(TestPackages)' != 'true'">
     <ProjectReference Include="../../src/ZoneTree.BlobStorage.Server/ZoneTree.BlobStorage.Server.csproj" />
     <ProjectReference Include="../../src/ZoneTree.BlobStorage.Client/ZoneTree.BlobStorage.Client.csproj" />

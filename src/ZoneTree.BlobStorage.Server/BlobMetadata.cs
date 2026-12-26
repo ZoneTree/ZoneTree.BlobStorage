@@ -226,17 +226,23 @@ internal sealed class BlobMetadata : IDisposable
   /// </remarks>
   internal Task SyncAsync() => Syncs.FlushAsync(0);
 
+  const byte PasswordLogin = 2;
+  const byte CertificateLogin = 3;
+
   static byte[] EncodeUser(ZoneTreeBlobUser user)
   {
     var buffer = new ArrayBufferWriter<byte>();
     CheckedRecords.Write(buffer, user, static (writer, login) =>
     {
-      writer.WriteByte(2);
+      writer.WriteByte(login.IsCertificateOnly ? CertificateLogin : PasswordLogin);
       writer.WriteString(login.Name);
-      writer.WriteBytes(login.Salt.Span);
-      writer.WriteVarUInt((ulong)login.Iterations);
-      writer.WriteBytes(login.StoredKey.Span);
-      writer.WriteBytes(login.ServerKey.Span);
+      if (!login.IsCertificateOnly)
+      {
+        writer.WriteBytes(login.Salt.Span);
+        writer.WriteVarUInt((ulong)login.Iterations);
+        writer.WriteBytes(login.StoredKey.Span);
+        writer.WriteBytes(login.ServerKey.Span);
+      }
       writer.WriteBool(login.IsAdmin);
       writer.WriteBool(login.CanCreate);
       writer.WriteBool(login.IsDisabled);
@@ -272,12 +278,15 @@ internal sealed class BlobMetadata : IDisposable
     if (!CheckedRecords.TryRead(value, ref position, out var payload) || position != value.Length)
       throw new InvalidDataException("Damaged login record.");
     var reader = new FormatReader(payload);
-    if (reader.ReadByte() != 2)
-      throw new InvalidDataException("Unknown login record version.");
+    var kind = reader.ReadByte();
+    if (kind is not (PasswordLogin or CertificateLogin))
+      throw new InvalidDataException("Unknown login record kind.");
     if (reader.ReadString() != name)
       throw new InvalidDataException("Login record does not match its key.");
-    var user = ZoneTreeBlobUser.FromCredential(name, reader.ReadBytes().Span, reader.ReadInt(),
-        reader.ReadBytes().Span, reader.ReadBytes().Span, reader.ReadBool(), reader.ReadBool(), reader.ReadBool());
+    var user = kind == CertificateLogin
+        ? new ZoneTreeBlobUser(name, null, reader.ReadBool(), reader.ReadBool(), reader.ReadBool())
+        : ZoneTreeBlobUser.FromCredential(name, reader.ReadBytes().Span, reader.ReadInt(),
+            reader.ReadBytes().Span, reader.ReadBytes().Span, reader.ReadBool(), reader.ReadBool(), reader.ReadBool());
     reader.EnsureEnd();
     return user;
   }

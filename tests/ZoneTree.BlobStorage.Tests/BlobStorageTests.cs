@@ -760,6 +760,30 @@ public sealed class BlobStorageTests
     Assert.That(pending.IsFaulted || pending.IsCanceled, Is.True);
   }
 
+  [TestCase(true)]
+  [TestCase(false)]
+  public async Task OpenTransfersCanSendRemainingPiecesDuringDrain(bool append)
+  {
+    await using var host = await TestServer.StartAsync(DataDirectory);
+    var files = await host.Storage.CreateContainerAsync("files");
+    var bytes = Bytes(4 * MiB + 1, 23);
+    using var gated = new GatedStream(bytes, 4 * MiB);
+    var timeout = TimeSpan.FromSeconds(10);
+    using var deadline = new CancellationTokenSource(timeout);
+    var write = append ? files.AppendAsync("held", gated, cancellationToken: deadline.Token)
+        : files.UploadAsync("held", gated, cancellationToken: deadline.Token);
+    await gated.Reached.WaitAsync(timeout);
+    var drain = host.Server.DrainAsync(timeout);
+    await Task.Delay(60);
+    Assert.That(drain.IsCompleted, Is.False);
+    gated.Release();
+    await write.WaitAsync(timeout);
+    Assert.That(await drain.WaitAsync(timeout), Is.Zero);
+    await host.RestartAsync();
+    var saved = await DownloadAsync(await host.Storage.GetContainerAsync("files"), "held");
+    Assert.That(bytes.AsSpan().SequenceEqual(saved));
+  }
+
   [Test]
   public async Task AppendInPiecesCanFinishWhileTheOnlyGeneralHandlerWaitsForItsTurn()
   {

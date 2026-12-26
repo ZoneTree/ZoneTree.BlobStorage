@@ -63,6 +63,8 @@ sealed record InstallPlan(ServiceUnit Unit, DaemonConfig Configuration, string A
     {
       ui.Note("Existing data found. Keep all users, containers and current settings.");
       if (options.Listen != null || options.Get("tls-certificate") != null || options.Get("tls-key") != null ||
+          options.Get("tls-client-certificates") != null || options.Get("tls-client-ca") != null ||
+          options.Get("unix-peer-logins") != null || options.Get("drain-timeout") != null ||
           options.Get("admin") != null || options.Get("admin-password-file") != null)
         throw new ArgumentException("Admin and listener options only apply to new data. Omit them to reuse the existing directory.");
     }
@@ -107,7 +109,14 @@ sealed record InstallPlan(ServiceUnit Unit, DaemonConfig Configuration, string A
         certificate ??= ui.Ask("Certificate", Path.Combine(dir, "server.crt"), PemFile);
         key ??= ui.Ask("Private key", Path.Combine(dir, "server.key"), PemFile);
       }
-      config = DaemonConfig.SampleModel(data, listen, certificate == null ? null : PemFile(certificate), key == null ? null : PemFile(key));
+      config = DaemonConfig.SampleModel(data, listen, certificate == null ? null : PemFile(certificate), key == null ? null : PemFile(key)) with
+      {
+        UnixPeerLogins = options.Switch("unix-peer-logins"),
+        TlsClientCertificates = options.Get("tls-client-certificates") ?? "none",
+        TlsClientCa = options.Get("tls-client-ca") is { } ca ? PemFile(ca) : null,
+        DrainTimeoutSeconds = options.Get("drain-timeout") is { } seconds ? int.Parse(seconds) : 30
+      };
+      config.ValidateTransport();
     }
     if (ui.Interactive && (!options.Switch("no-start") || !options.Switch("no-autostart")))
       ui.Section("Startup");
@@ -187,6 +196,11 @@ sealed record InstallPlan(ServiceUnit Unit, DaemonConfig Configuration, string A
       }
       if (Configuration.Tls != null)
         ui.Row("TLS", Configuration.Tls.Certificate);
+      if (Configuration.TlsClientCa != null)
+        ui.Row("Client certificates", $"{Configuration.TlsClientCertificates} ({Configuration.TlsClientCa})");
+      if (Configuration.UnixPeerLogins)
+        ui.Row("Unix authentication", "Linux peer credentials");
+      ui.Row("Drain timeout", $"{Configuration.DrainTimeoutSeconds} seconds");
       ui.Row("Storage", Unit.Root.Data);
       ui.Row("Administrator", Admin);
     }
@@ -208,6 +222,12 @@ sealed record InstallPlan(ServiceUnit Unit, DaemonConfig Configuration, string A
       args.AddRange(["--listen", address]);
     if (Configuration.Tls is { } tls)
       args.AddRange(["--tls-certificate", tls.Certificate, "--tls-key", tls.Key]);
+    if (Configuration.TlsClientCa != null)
+      args.AddRange(["--tls-client-certificates", Configuration.TlsClientCertificates, "--tls-client-ca", Configuration.TlsClientCa]);
+    if (Configuration.UnixPeerLogins)
+      args.Add("--unix-peer-logins");
+    if (Configuration.DrainTimeoutSeconds != 30)
+      args.AddRange(["--drain-timeout", Configuration.DrainTimeoutSeconds.ToString()]);
     return [.. args];
   }
 

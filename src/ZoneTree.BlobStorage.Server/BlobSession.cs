@@ -29,6 +29,14 @@ internal sealed class BlobSession(ZoneTreeBlobUser user, int maxUploads, SocketP
       throw new UnauthorizedAccessException($"Permission denied for container '{item.Name}'.");
   }
 
+  internal readonly BlobActivity Activity = new();
+
+  internal bool EndIfIdle()
+  {
+    lock (gate)
+      return writes.Count == 0 && ephemeral.Count == 0 && Activity.EndIfIdle();
+  }
+
   readonly Lock gate = new();
   readonly Dictionary<long, BlobPieceWriter> writes = [];
   readonly Dictionary<Guid, BlobContainerStore> ephemeral = [];
@@ -103,4 +111,33 @@ internal sealed class BlobSession(ZoneTreeBlobUser user, int maxUploads, SocketP
         await store.Uploads.DiscardEndedAsync(id).ConfigureAwait(false);
     }
   }
+}
+
+// A lease can outlive a disconnected peer. Keep only the counter alive, never
+// the peer, its credentials or the session's buffers. A successful request is
+// active until PureGate returns its reply buffer. No lock on request dispatch.
+internal sealed class BlobActivity
+{
+  int active;
+  internal readonly Action Sent;
+
+  internal BlobActivity() => Sent = End;
+  internal void BeginDownload() => Interlocked.Increment(ref active);
+  internal void End() => Interlocked.Decrement(ref active);
+
+  internal bool TryBegin(bool draining, string operation)
+  {
+    if (draining && operation is not (WireBlobs.AppendPiece or WireBlobs.CommitAppend or
+        WireBlobs.AbortPieces or WireBlobs.CommitPart or WireBlobs.BeginPart or WireBlobs.PutPart or
+        WireBlobs.CompleteUpload or WireBlobs.AbortUpload or WireBlobs.ReadExtent or WireBlobs.DownloadPart or
+        WireBlobs.LeaseDownload or WireBlobs.ReleaseDownload))
+      return false;
+    if (Interlocked.Increment(ref active) > 0)
+      return true;
+    End();
+    return false;
+  }
+
+  // The negative sentinel prevents an incoming continuation from reopening an idle session.
+  internal bool EndIfIdle() => Interlocked.CompareExchange(ref active, int.MinValue, 0) <= 0;
 }

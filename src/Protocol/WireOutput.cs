@@ -10,7 +10,7 @@ namespace ZoneTree.BlobStorage.Protocol;
 internal sealed class WireOutput : IBufferWriter<byte>, IMemoryOwner<byte>
 {
   [ThreadStatic] static WireOutput cached;
-  static readonly SocketResponse Empty = SocketResponse.Success();
+  Action sent;
 
   IBufferWriter<byte> destination;
   byte[] buffer = [];
@@ -33,15 +33,15 @@ internal sealed class WireOutput : IBufferWriter<byte>, IMemoryOwner<byte>
     message.Write(new FormatWriter(output));
   }
 
-  internal static SocketResponse Reply<T>(SocketRequest request, WireFields<T> fields, T value)
+  internal static SocketResponse Reply<T>(SocketRequest request, WireFields<T> fields, T value, Action onSent = null)
   {
-    if (ReferenceEquals(fields, Fields.None))
-      return Empty;
     var output = Take();
     try
     {
       fields.Write(new FormatWriter(output), value);
-      return request.SuccessOwned(output, output.written);
+      var reply = request.SuccessOwned(output, output.written);
+      output.sent = onSent;
+      return reply;
     }
     catch
     {
@@ -103,6 +103,9 @@ internal sealed class WireOutput : IBufferWriter<byte>, IMemoryOwner<byte>
     buffer = [];
     destination = null;
     written = 0;
+    var notify = sent;
+    sent = null;
     cached = this;
+    notify?.Invoke();
   }
 }

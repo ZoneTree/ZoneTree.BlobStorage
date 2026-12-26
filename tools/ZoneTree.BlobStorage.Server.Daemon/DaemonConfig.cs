@@ -25,6 +25,30 @@ internal sealed record DaemonConfig
   public string UnixSocket { get; init; }
   [JsonPropertyName("$schema")]
   public string Schema { get; init; } = SchemaUrl;
+  public bool UnixPeerLogins { get; init; }
+  public string TlsClientCertificates { get; init; } = "none";
+  public string TlsClientCa { get; init; }
+  public int DrainTimeoutSeconds { get; init; } = 30;
+
+  internal ZoneTreeBlobClientCertificateMode ClientMode => TlsClientCertificates switch
+  {
+    "none" => ZoneTreeBlobClientCertificateMode.None,
+    "verify-ca" => ZoneTreeBlobClientCertificateMode.VerifyCA,
+    "verify-full" => ZoneTreeBlobClientCertificateMode.VerifyFull,
+    _ => throw new ArgumentException("Expected none, verify-ca or verify-full for TLS client certificates.")
+  };
+
+  internal void ValidateTransport()
+  {
+    ArgumentOutOfRangeException.ThrowIfNegative(DrainTimeoutSeconds);
+    if (ClientMode != ZoneTreeBlobClientCertificateMode.None && Certificate == null && TlsPfx == null)
+      throw new ArgumentException("Client certificates require a TLS server certificate.");
+    if (ClientMode == ZoneTreeBlobClientCertificateMode.None && TlsClientCa != null)
+      throw new ArgumentException("--tls-client-ca requires --tls-client-certificates verify-ca or verify-full.");
+    if (ClientMode != ZoneTreeBlobClientCertificateMode.None && string.IsNullOrWhiteSpace(TlsClientCa))
+      throw new ArgumentException("Supply --tls-client-ca with the trusted client authorities.");
+  }
+
   public string TlsPfx { get; init; }
   public string Certificate { get; init; }
   public string PrivateKey { get; init; }
@@ -40,6 +64,7 @@ internal sealed record DaemonConfig
 
   internal EndPoint[] EndPoints(string root)
   {
+    ValidateTransport();
     var endpoints = new List<EndPoint>();
     if (Listen != null)
     {

@@ -1,6 +1,6 @@
 namespace ZoneTree.BlobStorage.Server;
 
-/// <summary>A login backed by a SCRAM-SHA-256 verifier.</summary>
+/// <summary>An account backed by a SCRAM-SHA-256 verifier or a client certificate.</summary>
 public sealed class ZoneTreeBlobUser
 {
   internal ScramCredential Credential { get; }
@@ -11,13 +11,13 @@ public sealed class ZoneTreeBlobUser
   /// <summary>Whether the user has an explicit grant to create containers.</summary>
   public bool CanCreate { get; }
   /// <summary>SCRAM salt for use when persisting this account.</summary>
-  public ReadOnlyMemory<byte> Salt => Credential.Salt;
+  public ReadOnlyMemory<byte> Salt => Credential?.Salt;
   /// <summary>Iteration count used to derive this account's SCRAM credential.</summary>
-  public int Iterations => Credential.Iterations;
+  public int Iterations => Credential?.Iterations ?? 0;
   /// <summary>SCRAM verifier for client proofs. Store as sensitive account data.</summary>
-  public ReadOnlyMemory<byte> StoredKey => Credential.StoredKey;
+  public ReadOnlyMemory<byte> StoredKey => Credential?.StoredKey;
   /// <summary>SCRAM key for server signatures. Store as sensitive account data.</summary>
-  public ReadOnlyMemory<byte> ServerKey => Credential.ServerKey;
+  public ReadOnlyMemory<byte> ServerKey => Credential?.ServerKey;
 
   /// <summary>Whether login is blocked until an administrator enables this account.</summary>
   public bool IsDisabled { get; }
@@ -25,6 +25,15 @@ public sealed class ZoneTreeBlobUser
   // PureGate passes this server-local identity from proof validation to connection registration.
   // Never attach a proof for an old credential to a replacement account with the same name.
   internal string Identity { get; } = Guid.NewGuid().ToString("N");
+
+  internal static string NameOf(string identity) => identity is { Length: > 32 } ? identity[32..] : null;
+
+  /// <summary>Only a matching certificate on a VerifyFull listener can log in.</summary>
+  public bool IsCertificateOnly => Credential == null;
+
+  /// <summary>Creates a certificate-only login without a password or stored private key.</summary>
+  public static ZoneTreeBlobUser CreateForCertificate(string name, bool isAdmin = false, bool canCreate = false)
+      => new(name, null, isAdmin, canCreate);
 
   internal ZoneTreeBlobUser(string name, ScramCredential credential, bool isAdmin, bool canCreate, bool disabled = false)
   {

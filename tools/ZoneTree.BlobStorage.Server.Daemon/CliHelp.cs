@@ -116,6 +116,7 @@ sealed partial class CliTerminal
         Item("compact", "Checkpoint metadata and merge bottom segments.");
         Item("sync-wal", "Flush completed writes to disk.");
         Item("maintenance", "Inspect and manage ZoneTree merges.");
+        Item("drain", "Stop accepting work and shut down after active transfers finish.");
         Item("backup", "Back up a running server.");
         Item("restore", "Restore a backup into a new data directory.");
         Section("Linux service");
@@ -170,6 +171,7 @@ sealed partial class CliTerminal
         Example($"{exe} user permissions alice --data ./data --administrator=false --create-containers=false");
         Item("list", "Show names, server grants and disabled status.");
         Item("create <name>", "Create an enabled account.");
+        Item("--certificate-only", "Create a VerifyFull login without a password.");
         Item("password <name>", "Change a password and revoke sessions.");
         Item("permissions <name>", "Replace both server grants. Specify both flags.");
         Item("disable <name>", "Block login and revoke sessions.");
@@ -180,7 +182,7 @@ sealed partial class CliTerminal
         Item("--data <dir>", "Data root [ZTBLOBD_DATA_ROOT]", 27);
         Item("--config <file>", "Configuration file [ZTBLOBD_CONFIG]", 27);
         Item("--admin <name>", "Administrator login [admin]", 27);
-        PasswordHelp();
+        OnlineLoginHelp();
         Item("--password-file <file>", "New password for create or password [ZTBLOBD_USER_PASSWORD]", 27);
         Item("--administrator", "Grant administration. Use =false to revoke.", 27);
         Item("--create-containers", "Grant container creation. Use =false to revoke.", 27);
@@ -191,6 +193,17 @@ sealed partial class CliTerminal
         Item("--user <name>", "Account to create or update.", 27);
         break;
 
+      case "drain":
+        Title("Drain a running server");
+        Example($"{exe} drain --data ./data --timeout 30");
+        Detail("Requires administrator access. The daemon exits after draining. Zero interrupts busy connections immediately.");
+        Item("--data <dir>", "Data root [ZTBLOBD_DATA_ROOT]", 27);
+        Item("--config <file>", "Configuration file [ZTBLOBD_CONFIG]", 27);
+        Item("--admin <name>", "Administrator login [admin]", 27);
+        Item("--timeout <seconds>", "Override the server grace period.", 27);
+        OnlineLoginHelp();
+        break;
+
       case "sync-wal":
         Title("Sync the shared write-ahead log");
         Example($"{exe} sync-wal --data ./data");
@@ -198,7 +211,7 @@ sealed partial class CliTerminal
         Item("--data <dir>", "Data root [ZTBLOBD_DATA_ROOT]", 27);
         Item("--config <file>", "Configuration file [ZTBLOBD_CONFIG]", 27);
         Item("--admin <name>", "Login [admin]", 27);
-        PasswordHelp();
+        OnlineLoginHelp();
         break;
 
       case "checkpoint" or "compact" or "maintenance":
@@ -218,7 +231,7 @@ sealed partial class CliTerminal
         Item("--data <dir>", "Data root [ZTBLOBD_DATA_ROOT]", 27);
         Item("--config <file>", "Configuration file [ZTBLOBD_CONFIG]", 27);
         Item("--admin <name>", "Administrator login [admin]", 27);
-        PasswordHelp();
+        OnlineLoginHelp();
         break;
 
       case "backup":
@@ -229,7 +242,7 @@ sealed partial class CliTerminal
         Item("--config <file>", "Configuration file [ZTBLOBD_CONFIG]", 27);
         Item("--name <name>", "Name of the new backup.", 27);
         Item("--admin <name>", "Administrator login [admin]", 27);
-        PasswordHelp();
+        OnlineLoginHelp();
         break;
 
       case "run":
@@ -356,6 +369,17 @@ sealed partial class CliTerminal
     return 0;
   }
 
+  void OnlineLoginHelp()
+  {
+    PasswordHelp();
+    Item("--tcp", "Use TCP even when a Unix socket is configured.", 34);
+    Item("--tls-client-certificate <pem>", "Present a client certificate over TCP.", 34);
+    Item("--tls-client-key <pem>", "Client key if separate from the certificate.", 34);
+    Item("--tls-root-certificate <pem>", "Trust this CA for the server over TCP.", 34);
+    Item("--certificate-login", "Omit SCRAM for a certificate-only login.", 34);
+    Detail("On a peer-authenticated socket the login defaults to your Linux user name and needs no password.");
+  }
+
   void PasswordHelp() =>
       Item("--admin-password-file <file>", "One line, or use ZTBLOBD_ADMIN_PASSWORD, redirected stdin or the hidden prompt.", 27);
 
@@ -369,6 +393,10 @@ sealed partial class CliTerminal
       Item("--max-concurrent-handlers <n>", "General handlers per connection, 1 to 1024 [256]", 27);
       Item("--max-uploads-per-connection <n>", "Concurrent uploads per connection [128]", 27);
     }
+    Item("--unix-peer-logins", "Require matching Linux user names on Unix sockets. Password optional.", 32);
+    Item("--tls-client-certificates <mode>", "none (default), verify-ca or verify-full", 34);
+    Item("--tls-client-ca <pem>", "Trusted client CA bundle for either verification mode.", 32);
+    Item("--drain-timeout <seconds>", "Grace period for drain, SIGTERM and Ctrl+C [30]", 32);
     Item("--listen <endpoint>", install
         ? "Repeat for multiple addresses. Omit for a free loopback port starting at 7800. Supply only unix:/absolute/path for a socket without TCP."
         : "Repeat for multiple addresses. Use instead of --port and --unix. Run overrides replace the saved listeners.", 27);

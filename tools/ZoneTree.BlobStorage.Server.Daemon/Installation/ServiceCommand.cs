@@ -203,7 +203,9 @@ sealed class ServiceOptions
     if (command == "install")
       known.AddRange([("bin-dir", false, false), ("data", false, false), ("grant-data-access", true, false),
           ("admin", false, false), ("admin-password-file", false, false), ("listen", false, true),
-          ("tls-certificate", false, false), ("tls-key", false, false), ("no-start", true, false), ("no-autostart", true, false)]);
+          ("tls-certificate", false, false), ("tls-key", false, false), ("tls-client-certificates", false, false),
+          ("tls-client-ca", false, false), ("unix-peer-logins", true, false), ("drain-timeout", false, false),
+          ("no-start", true, false), ("no-autostart", true, false)]);
     if (command == "install")
       known.Add(("take-system-ownership", true, false));
     if (command == "install")

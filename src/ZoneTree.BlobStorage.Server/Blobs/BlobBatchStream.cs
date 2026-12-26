@@ -9,7 +9,7 @@ namespace ZoneTree.BlobStorage.Server;
 /// little-endian bytes, then the entry <see cref="BlobDownloads.WriteEntry"/> writes. The stream ends early once it
 /// carried <see cref="WireBlobs.BatchBytes"/>, so its reader can always take it whole. It then asks for the rest.
 /// </summary>
-internal sealed class BlobBatchStream(BlobContainerStore store, BlobContainerStore.Lease lease, string[] names) : Stream
+internal sealed class BlobBatchStream(BlobContainerStore store, BlobContainerStore.Lease lease, string[] names, BlobActivity activity = null) : Stream
 {
   readonly WireOutput output = WireOutput.Take();
   int next;
@@ -85,6 +85,7 @@ internal sealed class BlobBatchStream(BlobContainerStore store, BlobContainerSto
       disposed = true;
       output.Dispose();
       lease.Dispose();
+      activity?.End();
     }
     base.Dispose(disposing);
   }

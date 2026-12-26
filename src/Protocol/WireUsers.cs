@@ -1,6 +1,6 @@
 namespace ZoneTree.BlobStorage.Protocol;
 
-internal enum UserAction : byte { Create, Password, Permissions, Disable, Enable, Disconnect, Delete }
+internal enum UserAction : byte { Create, Password, Permissions, Disable, Enable, Disconnect, Delete, CreateCertificate }
 
 internal sealed class UserChange(UserAction action, string name, BlobUserPermissions grants = null, string verifier = null)
 {
@@ -29,12 +29,13 @@ internal static class WireUsers
           writer.WriteBool(user.IsAdmin);
           writer.WriteBool(user.CanCreate);
           writer.WriteBool(user.IsDisabled);
+          writer.WriteBool(user.IsCertificateOnly);
         }
       }, static (ref FormatReader reader) =>
       {
         List<BlobUserInfo> users = [];
         for (var remaining = reader.ReadCount(); remaining > 0; --remaining)
-          users.Add(new(reader.ReadString(), reader.ReadBool(), reader.ReadBool(), reader.ReadBool()));
+          users.Add(new(reader.ReadString(), reader.ReadBool(), reader.ReadBool(), reader.ReadBool()) { IsCertificateOnly = reader.ReadBool() });
         return users;
       }));
 
@@ -44,7 +45,7 @@ internal static class WireUsers
       {
         writer.WriteByte((byte)change.Action);
         writer.WriteString(change.Name);
-        if (change.Action is UserAction.Create or UserAction.Permissions)
+        if (change.Action is UserAction.Create or UserAction.CreateCertificate or UserAction.Permissions)
         {
           writer.WriteBool(change.Grants.IsAdmin);
           writer.WriteBool(change.Grants.CanCreate);
@@ -55,7 +56,7 @@ internal static class WireUsers
       {
         var action = (UserAction)reader.ReadByte();
         var name = reader.ReadString();
-        var grants = action is UserAction.Create or UserAction.Permissions
+        var grants = action is UserAction.Create or UserAction.CreateCertificate or UserAction.Permissions
             ? new BlobUserPermissions { IsAdmin = reader.ReadBool(), CanCreate = reader.ReadBool() } : null;
         var verifier = action is UserAction.Create or UserAction.Password ? reader.ReadString() : null;
         return new(action, name, grants, verifier);

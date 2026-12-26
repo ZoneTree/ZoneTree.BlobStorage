@@ -7,10 +7,10 @@ internal sealed class BlobDownloads(BlobStoreCore core, BlobVersions versions) :
 {
   /// <summary>Opens a download of a version of a blob, its current one or an earlier one.</summary>
   /// <exception cref="BlobNotFoundException">The blob has no version with the tag, or the version is a delete marker.</exception>
-  internal BlobLayout DownloadVersion(string name, string versionTag, long offset, long length, BlobConditions conditions, Guid lease)
+  internal BlobLayout DownloadVersion(string name, string versionTag, long offset, long length, BlobConditions conditions, Guid lease, BlobActivity activity = null)
   {
     Core.ThrowIfDeleted();
-    return Download(versions.KeyOf(name, versionTag), offset, length, conditions, lease);
+    return Download(versions.KeyOf(name, versionTag), offset, length, conditions, lease, activity);
   }
 
   /// <summary>
@@ -20,7 +20,7 @@ internal sealed class BlobDownloads(BlobStoreCore core, BlobVersions versions) :
   /// </summary>
   /// <exception cref="BlobNotFoundException">No blob is under the key.</exception>
   /// <exception cref="ArgumentOutOfRangeException">The range starts past the blob's end.</exception>
-  internal BlobLayout Download(byte[] key, long offset, long length, BlobConditions conditions, Guid lease)
+  internal BlobLayout Download(byte[] key, long offset, long length, BlobConditions conditions, Guid lease, BlobActivity activity = null)
   {
     Core.ThrowIfDeleted();
     var record = Core.Find(key) ?? throw Core.NotFound(key);
@@ -32,7 +32,7 @@ internal sealed class BlobDownloads(BlobStoreCore core, BlobVersions versions) :
     var extents = buffer == null ? record.Extents : null;
     var volumes = extents?.Select(extent => extent.Volume).ToArray() ?? [];
     if (extents != null || record.HasPartRecords)
-      TakeLease(lease, record.HasPartRecords ? [record.WriteId] : [], volumes);
+      Leases.Take(lease, record.HasPartRecords ? [record.WriteId] : [], volumes, activity: activity);
     Counts.Downloaded(count);
     var bytes = record.IsInline ? record.Bytes.Slice((int)offset, (int)count) : buffer?.Memory ?? default;
     return new BlobLayout(record.Properties(Name, key), record.WriteId, record.ExtentKeyUnder(key), Options.DownloadLease, offset, count, bytes,
