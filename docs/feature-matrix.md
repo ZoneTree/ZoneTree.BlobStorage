@@ -77,7 +77,7 @@ Each column shows the **direct entry point**. A dash means that interface has no
 | Feature | Method or option | Access and behavior |
 | --- | --- | --- |
 | Create or overwrite | `UploadAsync` | Write. Accepts a stream or `ReadOnlyMemory<byte>`. Readers see a complete version. |
-| [Upload many blobs](client.md#upload-many-small-blobs) | `UploadManyAsync` | Write. Small blobs share requests. Each blob has its own options and is stored on its own. `BlobUploadManyException` reports every outcome if some fail. |
+| [Upload many blobs](client.md#upload-many-small-blobs) | `UploadManyAsync` | Write. Small blobs share requests. Each blob has its own options and is stored on its own. `BlobUploadManyException` reports every outcome if some are refused. |
 | Content type and custom metadata | `BlobUploadOptions.ContentType`, `Metadata` | Supply with a write. Copy can preserve or replace them. |
 | Inspect without downloading | `GetPropertiesAsync` | Read. Returns size, version tag, checksum, timestamps, content type, metadata and append status. |
 | Stream or read a byte range | `DownloadAsync`, `Offset`, `Length` | Read. The returned `BlobDownload` exposes the selected range, properties and a forward-only stream. An open download keeps its version across overwrites. |

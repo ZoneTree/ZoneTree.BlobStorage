@@ -12,15 +12,19 @@ internal readonly record struct WireUploadEntry(string Name, BlobUploadOptions O
   }
 
   /// <summary>Reads the entries of a request, whose contents stay in its bytes.</summary>
-  /// <exception cref="InvalidDataException">The bytes are malformed, or hold more entries than a batch has.</exception>
+  /// <exception cref="InvalidDataException">The bytes are malformed, more than a batch has, or hold too many entries or too large a blob.</exception>
   internal static WireUploadEntry[] ReadAll(int count, ReadOnlyMemory<byte> bytes)
   {
-    if (count is < 0 or > WireBlobs.MaximumBatchNames)
+    if (count is < 0 or > WireBlobs.MaximumBatchNames || bytes.Length > WireBlobs.BatchBytes)
       throw FormatReader.Malformed();
     var reader = new FormatReader(bytes);
     var entries = new WireUploadEntry[count];
     for (var i = 0; i < count; ++i)
+    {
       entries[i] = new(reader.ReadString(), WireBlobs.ReadUploadOptions(ref reader), reader.ReadString(), reader.ReadBytes());
+      if (entries[i].Content.Length > WireBlobs.MaximumBatchedBytes)
+        throw FormatReader.Malformed();
+    }
     reader.EnsureEnd();
     return entries;
   }
@@ -31,6 +35,9 @@ internal readonly record struct WireUploadEntry(string Name, BlobUploadOptions O
 /// </summary>
 internal readonly record struct WireUploadOutcome(BlobProperties Properties, string ErrorCode, string ErrorMessage)
 {
+  /// <summary>The outcome of a blob that was not stored, for an error that refuses it.</summary>
+  internal static WireUploadOutcome Refused(Exception error) => new(null, WireErrors.CodeOf(error), error.Message);
+
   internal static readonly WireFields<WireUploadOutcome[]> Fields = new(static (writer, outcomes) =>
   {
     writer.WriteVarUInt((ulong)outcomes.Length);
@@ -44,7 +51,7 @@ internal readonly record struct WireUploadOutcome(BlobProperties Properties, str
     }
   }, static (ref FormatReader reader) =>
   {
-    var outcomes = new WireUploadOutcome[reader.ReadCount()];
+    var outcomes = new WireUploadOutcome[reader.ReadCount(WireBlobs.MaximumBatchNames)];
     for (var i = 0; i < outcomes.Length; ++i)
       outcomes[i] = reader.ReadString() is { } code
           ? new(null, code, reader.ReadString()) : new(WireBlobs.ReadProperties(ref reader), null, null);

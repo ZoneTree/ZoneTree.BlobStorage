@@ -33,6 +33,116 @@ public sealed class BlobUploadManyTests
   static SemaphoreSlim BudgetOf(ZoneTreeBlobClient client)
       => (SemaphoreSlim)typeof(ZoneTreeBlobClient).GetProperty("BatchesAhead", BindingFlags.Instance | BindingFlags.NonPublic).GetValue(client);
 
+  /// <summary>Fails chosen writes of a container's metadata, before they reach the tree. Writes of many records always fail.</summary>
+  class FailingTree : DispatchProxy
+  {
+    IZoneTree<byte[], byte[]> tree;
+    Func<byte[], bool> fails;
+
+    internal static IDisposable Install(BlobContainerStore store, Func<byte[], bool> fails)
+    {
+      var field = typeof(BlobRecords).GetField("tree", BindingFlags.Instance | BindingFlags.NonPublic);
+      var records = store.Core.Records;
+      var tree = (IZoneTree<byte[], byte[]>)field.GetValue(records);
+      var proxy = Create<IZoneTree<byte[], byte[]>, FailingTree>();
+      ((FailingTree)(object)proxy).tree = tree;
+      ((FailingTree)(object)proxy).fails = fails;
+      field.SetValue(records, proxy);
+      return new Restore(() => field.SetValue(records, tree));
+    }
+
+    sealed class Restore(Action action) : IDisposable
+    {
+      public void Dispose() => action();
+    }
+
+    protected override object Invoke(MethodInfo method, object[] args)
+    {
+      if (method.Name == "Upsert" && fails((byte[])args[0]))
+        throw new IOException("Injected write failure");
+      return method.Invoke(tree, BindingFlags.DoNotWrapExceptions, null, args, null);
+    }
+  }
+
+  [TestCase(10)]
+  [TestCase(300_000)]
+  public async Task AFailureAfterAnOverwriteIsCommittedDoesNotReportItsBlobAsNotStored(int size)
+  {
+    await using var host = await TestServer.StartAsync(root.FullName, new() { Synchronous = SynchronousMode.Full });
+    var files = await host.Storage.CreateContainerAsync("files", new() { Versioning = true });
+    await files.UploadAsync("a", Bytes(size, 1));
+    var store = host.Store("files");
+    var key = BlobKeys.OfBlob("a");
+    // An overwrite that keeps the version before writes an intent, which commits it, and then its records.
+    using (FailingTree.Install(store, written => written.AsSpan().EndsWith(key)))
+      await Assert.ThrowsAsync<IOException>(() => files.UploadManyAsync([new("a", Bytes(size, 2))]));
+    Assert.That(store.Core.HasUnfinishedChange, Is.True);
+    // The container takes no more writes until it recovers, which says nothing about the blobs either.
+    await Assert.ThrowsAsync<InvalidOperationException>(() => files.UploadManyAsync([new("b", Bytes(size, 3))]));
+    await host.RestartAsync();
+    files = await host.Storage.GetContainerAsync("files");
+    Assert.That(await ReadAsync(files, "a"), Is.EqualTo(Bytes(size, 2)));
+  }
+
+  [Test]
+  public async Task AFailedWriteOfManyRecordsFailsTheUploadAndLeavesTheCountsRight()
+  {
+    await using var host = await TestServer.StartAsync(root.FullName);
+    var files = await host.Storage.CreateContainerAsync("files");
+    await host.Storage.SetContainerQuotaAsync("files", new BlobContainerQuota { MaximumBlobs = 20 });
+    var blobs = Enumerable.Range(0, 20).Select(i => new BlobUploadContent($"{i}", Bytes(i % 2 == 0 ? 10 : 10_000, i))).ToArray();
+    var store = host.Store("files");
+    using (FailingTree.Install(store, _ => false))
+      Assert.That(await Assert.CatchAsync(() => files.UploadManyAsync(blobs)), Is.Not.InstanceOf<BlobUploadManyException>());
+    Assert.That((await files.GetStatisticsAsync()).Blobs, Is.Zero);
+    Assert.That(store.Core.Volumes.Snapshot().Sum(volume => volume.Live), Is.Zero);
+    // The room the quota reserved is free again.
+    Assert.That(await files.UploadManyAsync(blobs), Has.Count.EqualTo(20));
+    Assert.That((await files.GetStatisticsAsync()).Blobs, Is.EqualTo(20));
+  }
+
+  [Test]
+  public async Task LargeBlobsNeedOneUploadOfTheirConnectionAtATime()
+  {
+    await using var host = await TestServer.StartAsync(root.FullName, maxUploads: 1);
+    var files = await host.Storage.CreateContainerAsync("files");
+    var blobs = Enumerable.Range(0, 5).Select(i => new BlobUploadContent($"large{i}", Bytes(5_000_000, i)))
+        .Append(new BlobUploadContent("small", Bytes(10, 9))).ToArray();
+    var stored = await files.UploadManyAsync(blobs);
+    Assert.That(stored.Select(properties => properties.Name), Is.EqualTo(blobs.Select(blob => blob.Name)));
+    Assert.That((await files.GetStatisticsAsync()).Blobs, Is.EqualTo(6));
+    Assert.That(await ReadAsync(files, "large4"), Is.EqualTo(blobs[4].Content.ToArray()));
+  }
+
+  [Test]
+  public async Task ABrokenConditionRefusesItsBlobAlone()
+  {
+    await using var host = await TestServer.StartAsync(root.FullName);
+    var files = await host.Storage.CreateContainerAsync("files");
+    var first = await files.UploadAsync("matched", Bytes(10, 1));
+    BlobUploadOptions When(string ifMatch, string ifNoneMatch) => new() { Conditions = new BlobConditions(ifMatch, ifNoneMatch) };
+    var error = await Assert.ThrowsAsync<BlobUploadManyException>(() => files.UploadManyAsync(
+    [
+      new("a", Bytes(10, 2)), new("b", Bytes(10, 2), When("\ud800", null)), new("c", Bytes(10, 2), When(null, "x\udc00")),
+      new("d", Bytes(10, 2), When(null, new string('x', BlobNames.MaximumConditionLength + 1))),
+      new("matched", Bytes(10, 2), When(first.VersionTag, null)), new("e", Bytes(10, 2))
+    ]));
+    Assert.That(error.Results.Select(result => result.Error?.GetType()), Is.EqualTo(new[]
+        { null, typeof(ArgumentException), typeof(ArgumentException), typeof(ArgumentException), null, null }));
+    Assert.That((await files.GetStatisticsAsync()).Blobs, Is.EqualTo(3));
+  }
+
+  [Test]
+  public async Task ANameGivenTwiceIsWrittenTwice()
+  {
+    await using var host = await TestServer.StartAsync(root.FullName);
+    var files = await host.Storage.CreateContainerAsync("files", new() { Versioning = true });
+    var stored = await files.UploadManyAsync(Enumerable.Range(0, 200).Select(i => new BlobUploadContent($"{i % 50}", Bytes(10, i))));
+    var statistics = await files.GetStatisticsAsync();
+    Assert.That((statistics.Blobs, statistics.Versions, statistics.Uploads), Is.EqualTo((50L, 150L, 200L)));
+    Assert.That(stored.Select(properties => properties.VersionTag), Is.Unique);
+  }
+
   [TestCase(SynchronousMode.Normal)]
   [TestCase(SynchronousMode.Full)]
   public async Task BlobsOfEverySizeAreStoredInTheOrderGivenAndSurviveARestart(SynchronousMode mode)
@@ -200,6 +310,41 @@ public sealed class BlobUploadManyTests
     Assert.Throws<InvalidDataException>(() => WireUploadEntry.ReadAll(2, output.Written));
     Assert.Throws<InvalidDataException>(() => WireUploadEntry.ReadAll(0, output.Written));
     Assert.Throws<InvalidDataException>(() => WireUploadEntry.ReadAll(1, output.Written[..^1]));
+
+    // The largest blob a batch takes, with the longest name and options, and a blob a byte larger.
+    var options = new BlobUploadOptions
+    {
+      ContentType = new string('\u4e00', BlobNames.MaximumContentTypeLength),
+      Metadata = Enumerable.Range(0x4e00, BlobNames.MaximumMetadataLength).ToDictionary(i => $"{(char)i}", _ => ""),
+      Conditions = new(new string('\u4e00', BlobNames.MaximumConditionLength), new string('\u4e00', BlobNames.MaximumConditionLength))
+    };
+    BlobNames.ValidateUpload(options);
+    using var largest = WireOutput.Take();
+    new WireUploadEntry(new string('\u4e00', BlobNames.MaximumBlobLength), options, "0000000000000000", new byte[WireBlobs.MaximumBatchedBytes])
+        .Write(new FormatWriter(largest));
+    Assert.That(largest.Written.Length, Is.LessThanOrEqualTo(WireBlobs.MaximumEntryBytes));
+    Assert.That(WireUploadEntry.ReadAll(1, largest.Written), Has.Length.EqualTo(1));
+    using var tooLarge = WireOutput.Take();
+    new WireUploadEntry("name", null, null, new byte[WireBlobs.MaximumBatchedBytes + 1]).Write(new FormatWriter(tooLarge));
+    Assert.Throws<InvalidDataException>(() => WireUploadEntry.ReadAll(1, tooLarge.Written));
+    using var tooLong = WireOutput.Take();
+    for (var i = 0; i < 17; ++i)
+      new WireUploadEntry("name", null, null, new byte[WireBlobs.MaximumBatchedBytes]).Write(new FormatWriter(tooLong));
+    Assert.Throws<InvalidDataException>(() => WireUploadEntry.ReadAll(17, tooLong.Written));
+  }
+
+  [Test]
+  public void AReplyOfTooManyOutcomesIsMalformed()
+  {
+    static WireUploadOutcome[] RoundTrip(int count)
+    {
+      using var output = WireOutput.Take();
+      WireUploadOutcome.Fields.Write(new FormatWriter(output), Enumerable.Repeat(new WireUploadOutcome(null, "quota", "Full."), count).ToArray());
+      var reader = new FormatReader(output.Written);
+      return WireUploadOutcome.Fields.Read(ref reader);
+    }
+    Assert.That(RoundTrip(WireBlobs.MaximumBatchNames), Has.Length.EqualTo(WireBlobs.MaximumBatchNames));
+    Assert.Throws<InvalidDataException>(() => RoundTrip(WireBlobs.MaximumBatchNames + 1));
   }
 
   [Test]

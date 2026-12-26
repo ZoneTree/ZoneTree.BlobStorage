@@ -107,12 +107,14 @@ public interface IBlobContainer
   /// faster than an upload for each. The blobs are taken from the enumeration as the upload goes.
   /// </summary>
   /// <remarks>
-  /// Each blob is stored on its own, as an upload of it alone would be: the batch is not atomic, and a blob that fails
-  /// keeps no other from being stored. Blobs are stored in no particular order, so name each only once.
-  /// If the upload is cancelled or loses its connection, any of the blobs may have been stored.
+  /// Each blob is stored on its own, as an upload of it alone would be: the batch is not atomic. A blob refused for its
+  /// name, options, conditions, checksum or the container's quota was not stored, and keeps no other from being stored.
+  /// Blobs are stored in no particular order, so name each only once.
+  /// Any other failure ends the whole upload with its own exception, as a cancellation, a lost connection or a storage
+  /// error does. Any of the blobs may then have been stored.
   /// </remarks>
   /// <exception cref="ArgumentNullException">The blobs are null.</exception>
-  /// <exception cref="BlobUploadManyException">Some of the blobs were not stored. It has the outcome of each.</exception>
+  /// <exception cref="BlobUploadManyException">Some of the blobs were refused, and the others stored. It has the outcome of each.</exception>
   /// <exception cref="BlobContainerNotFoundException">The container was deleted.</exception>
   Task<IReadOnlyList<BlobProperties>> UploadManyAsync(IEnumerable<BlobUploadContent> blobs, CancellationToken cancellationToken = default);
 

@@ -14,7 +14,7 @@ Use Linux x64 or Arm64 with the .NET 11 SDK, Clang, zlib development headers,
 Bash, `file` and `findmnt`. The script prints timings and saves a timestamped
 CSV in `artifacts/benchmarks/`. Use `--output path.csv` to select a new file.
 Set `ArtifactsPath` to an absolute directory to put builds and the temporary
-database on a particular drive. Allow 20 GiB free for the full three-round run.
+database on a particular drive. Allow 40 GiB free for the full three-round run.
 
 ## Linux x64 measurements, 2026-12-26
 
@@ -27,9 +27,9 @@ connection without TLS. The client and daemon ran on the same host.
 
 | Run | Client peak RSS | Daemon peak RSS |
 | --- | ---: | ---: |
-| Full suite | 1,009.3 MiB | 1,976.9 MiB |
-| Longer inline run | 739.6 MiB | 10,765.8 MiB |
-| Volume run | 699.6 MiB | 866.4 MiB |
+| Full suite | 997.5 MiB | 2,045.6 MiB |
+| Longer inline run | 789.3 MiB | 11,300.0 MiB |
+| Volume run | 674.6 MiB | 946.2 MiB |
 | Raw file writes | 43.8 MiB | 27.5 MiB |
 
 Each row above uses the highest observed resident set size (RSS) for each
@@ -39,8 +39,8 @@ rounds. The inline run stores six million measured blobs containing
 about 14,648 MiB of payload plus warmup data. The raw run writes from the
 client process while the daemon stays idle.
 
-Daemon peak RSS in the inline run reached 6,238.6 MiB after round one,
-9,281.8 MiB after round two and 10,765.8 MiB after round three. Inline bytes
+Daemon peak RSS in the inline run reached 6,771.0 MiB after round one,
+8,073.9 MiB after round two and 11,300.0 MiB after round three. Inline bytes
 live in ZoneTree records. The default [segment limits](storage.md#metadata-engine-settings)
 count records and impose no fixed byte limit. This growing dataset does
 not measure steady-state memory under repeated overwrites.
@@ -59,9 +59,9 @@ payload MiB by the sum of elapsed seconds and final sync seconds.
 
 | Payload | Raw, final sync | Raw, sync every 16 | Blob upload incl. WAL sync |
 | --- | ---: | ---: | ---: |
-| 64 KiB | 4,049 | 363 | 1,488 |
-| 1 MiB | 4,865 | 2,790 | 2,278 |
-| 4 MiB | 4,542 | 3,849 | 3,944 |
+| 64 KiB | 4,049 | 363 | 1,484 |
+| 1 MiB | 4,865 | 2,790 | 2,303 |
+| 4 MiB | 4,542 | 3,849 | 3,821 |
 
 ```sh
 ./scripts/benchmark.sh --workload raw --rounds 3 --sizes-kib 64,1024,4096 --mib 1024
@@ -93,43 +93,43 @@ writes. Downloads use warm caches immediately after upload.
 
 | Operation | Payload | Count/round | Ops/s | MiB/s | p50 ms | p95 ms | p99 ms | Sync ms |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
-| upload | 1 KiB | 20,000 | 177,715 | 173.55 | 0.067 | 0.199 | 0.306 | 14.032 |
-| download | 1 KiB | 20,000 | 212,983 | 207.99 | 0.052 | 0.163 | 0.221 | — |
-| upload-many | 1 KiB | 20,000 | 708,223 | 691.62 | — | — | — | 5.591 |
-| download-many | 1 KiB | 20,000 | 3,343,922 | 3,265.55 | — | — | — | — |
-| upload | 4 KiB | 20,000 | 120,432 | 470.44 | 0.101 | 0.246 | 0.418 | 13.835 |
-| download | 4 KiB | 20,000 | 183,683 | 717.51 | 0.068 | 0.168 | 0.227 | — |
-| upload-many | 4 KiB | 20,000 | 293,697 | 1,147.26 | — | — | — | 15.640 |
-| download-many | 4 KiB | 20,000 | 1,282,068 | 5,008.08 | — | — | — | — |
-| upload | 16 KiB | 20,000 | 76,260 | 1,191.56 | 0.175 | 0.445 | 0.860 | 29.082 |
-| download | 16 KiB | 20,000 | 134,309 | 2,098.58 | 0.099 | 0.219 | 0.287 | — |
-| upload-many | 16 KiB | 20,000 | 95,381 | 1,490.32 | — | — | — | 32.857 |
-| download-many | 16 KiB | 20,000 | 323,688 | 5,057.63 | — | — | — | — |
-| upload | 64 KiB | 16,384 | 26,224 | 1,638.97 | 0.539 | 1.015 | 1.868 | 63.386 |
-| download | 64 KiB | 16,384 | 69,018 | 4,313.61 | 0.212 | 0.377 | 0.474 | — |
-| upload-many | 64 KiB | 16,384 | 25,325 | 1,582.83 | — | — | — | 47.576 |
-| download-many | 64 KiB | 16,384 | 81,494 | 5,093.38 | — | — | — | — |
-| upload | 256 KiB | 4,096 | 7,951 | 1,987.74 | 1.603 | 2.926 | 13.899 | 86.367 |
-| download | 256 KiB | 4,096 | 22,327 | 5,581.87 | 0.641 | 1.171 | 1.933 | — |
-| upload-many | 256 KiB | 4,096 | 8,527 | 2,131.80 | — | — | — | 53.584 |
-| download-many | 256 KiB | 4,096 | 20,540 | 5,135.06 | — | — | — | — |
-| upload | 1 MiB | 1,024 | 2,292 | 2,291.63 | 6.690 | 8.894 | 10.728 | 2.542 |
-| download | 1 MiB | 1,024 | 4,834 | 4,833.99 | 3.120 | 5.060 | 6.094 | — |
-| upload-many | 1 MiB | 1,024 | 2,591 | 2,590.72 | — | — | — | 2.659 |
-| download-many | 1 MiB | 1,024 | 4,891 | 4,891.29 | — | — | — | — |
-| upload | 4 MiB | 256 | 996 | 3,984.76 | 14.076 | 21.197 | 27.146 | 2.594 |
-| download | 4 MiB | 256 | 1,292 | 5,169.52 | 11.912 | 16.655 | 18.527 | — |
-| upload-many | 4 MiB | 256 | 995 | 3,979.64 | — | — | — | 2.545 |
-| download-many | 4 MiB | 256 | 1,281 | 5,123.52 | — | — | — | — |
-| upload | 16 MiB | 64 | 245 | 3,917.86 | 61.312 | 74.657 | 80.659 | 2.565 |
-| download | 16 MiB | 64 | 300 | 4,803.67 | 52.083 | 69.375 | 77.109 | — |
-| upload-many | 16 MiB | 64 | 242 | 3,867.33 | — | — | — | 2.481 |
-| download-many | 16 MiB | 64 | 306 | 4,901.29 | — | — | — | — |
-| head | — | 20,000 | 236,469 | — | 0.043 | 0.138 | 0.213 | — |
-| list | — | 20,000 | 86,256 | — | 0.142 | 0.385 | 0.595 | — |
-| rename | — | 20,000 | 168,455 | — | 0.077 | 0.197 | 0.279 | 4.406 |
-| delete | — | 20,000 | 228,210 | — | 0.049 | 0.142 | 0.211 | 3.439 |
-| append | 1 KiB | 20,000 | 118,566 | 115.79 | 0.108 | 0.286 | 0.446 | 5.584 |
+| upload | 1 KiB | 20,000 | 175,447 | 171.34 | 0.067 | 0.194 | 0.340 | 5.921 |
+| download | 1 KiB | 20,000 | 207,858 | 202.99 | 0.054 | 0.159 | 0.223 | — |
+| upload-many | 1 KiB | 20,000 | 1,220,457 | 1,191.85 | — | — | — | 5.546 |
+| download-many | 1 KiB | 20,000 | 3,408,897 | 3,329.00 | — | — | — | — |
+| upload | 4 KiB | 20,000 | 126,327 | 493.46 | 0.101 | 0.242 | 0.389 | 18.420 |
+| download | 4 KiB | 20,000 | 182,149 | 711.52 | 0.068 | 0.172 | 0.241 | — |
+| upload-many | 4 KiB | 20,000 | 387,075 | 1,512.01 | — | — | — | 15.586 |
+| download-many | 4 KiB | 20,000 | 1,266,929 | 4,948.94 | — | — | — | — |
+| upload | 16 KiB | 20,000 | 69,291 | 1,082.68 | 0.174 | 0.452 | 0.713 | 32.506 |
+| download | 16 KiB | 20,000 | 133,060 | 2,079.07 | 0.099 | 0.222 | 0.306 | — |
+| upload-many | 16 KiB | 20,000 | 98,364 | 1,536.93 | — | — | — | 12.833 |
+| download-many | 16 KiB | 20,000 | 308,484 | 4,820.07 | — | — | — | — |
+| upload | 64 KiB | 16,384 | 26,537 | 1,658.55 | 0.531 | 1.010 | 1.942 | 80.255 |
+| download | 64 KiB | 16,384 | 69,992 | 4,374.48 | 0.212 | 0.366 | 0.459 | — |
+| upload-many | 64 KiB | 16,384 | 22,129 | 1,383.06 | — | — | — | 48.218 |
+| download-many | 64 KiB | 16,384 | 78,585 | 4,911.54 | — | — | — | — |
+| upload | 256 KiB | 4,096 | 9,221 | 2,305.13 | 1.578 | 2.715 | 4.669 | 103.336 |
+| download | 256 KiB | 4,096 | 21,762 | 5,440.47 | 0.656 | 1.256 | 2.019 | — |
+| upload-many | 256 KiB | 4,096 | 8,416 | 2,104.08 | — | — | — | 34.214 |
+| download-many | 256 KiB | 4,096 | 20,076 | 5,019.08 | — | — | — | — |
+| upload | 1 MiB | 1,024 | 2,317 | 2,316.80 | 6.627 | 9.250 | 11.006 | 2.720 |
+| download | 1 MiB | 1,024 | 4,655 | 4,655.46 | 3.112 | 5.528 | 7.700 | — |
+| upload-many | 1 MiB | 1,024 | 2,643 | 2,643.31 | — | — | — | 2.751 |
+| download-many | 1 MiB | 1,024 | 4,822 | 4,821.71 | — | — | — | — |
+| upload | 4 MiB | 256 | 965 | 3,858.35 | 14.179 | 24.789 | 33.073 | 2.741 |
+| download | 4 MiB | 256 | 1,254 | 5,014.00 | 12.360 | 17.654 | 20.168 | — |
+| upload-many | 4 MiB | 256 | 978 | 3,913.68 | — | — | — | 2.975 |
+| download-many | 4 MiB | 256 | 1,256 | 5,021.99 | — | — | — | — |
+| upload | 16 MiB | 64 | 243 | 3,885.20 | 61.489 | 73.115 | 77.356 | 2.632 |
+| download | 16 MiB | 64 | 299 | 4,777.39 | 52.428 | 67.563 | 74.911 | — |
+| upload-many | 16 MiB | 64 | 239 | 3,828.02 | — | — | — | 2.714 |
+| download-many | 16 MiB | 64 | 292 | 4,666.50 | — | — | — | — |
+| head | — | 20,000 | 248,178 | — | 0.043 | 0.131 | 0.200 | — |
+| list | — | 20,000 | 86,340 | — | 0.148 | 0.371 | 0.550 | — |
+| rename | — | 20,000 | 165,137 | — | 0.079 | 0.210 | 0.323 | 8.559 |
+| delete | — | 20,000 | 230,234 | — | 0.048 | 0.148 | 0.211 | 3.790 |
+| append | 1 KiB | 20,000 | 122,129 | 119.27 | 0.107 | 0.278 | 0.504 | 10.484 |
 
 Some rows finish in a fraction of a second. Each 16 MiB row has only 64
 samples, so its p99 is the slowest request in that round. Increase
@@ -147,14 +147,14 @@ Each row measures 500,000 blobs per round.
 
 | Operation | Payload | Count/round | Ops/s | MiB/s | p50 ms | p95 ms | p99 ms | Sync ms |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
-| upload | 1 KiB | 500,000 | 151,699 | 148.14 | 0.076 | 0.201 | 0.304 | 22.107 |
-| download | 1 KiB | 500,000 | 197,980 | 193.34 | 0.056 | 0.168 | 0.249 | — |
-| upload-many | 1 KiB | 500,000 | 653,073 | 637.77 | — | — | — | 28.655 |
-| download-many | 1 KiB | 500,000 | 2,106,324 | 2,056.96 | — | — | — | — |
-| upload | 4 KiB | 500,000 | 100,886 | 394.09 | 0.113 | 0.273 | 0.424 | 36.820 |
-| download | 4 KiB | 500,000 | 174,378 | 681.16 | 0.069 | 0.182 | 0.259 | — |
-| upload-many | 4 KiB | 500,000 | 331,894 | 1,296.46 | — | — | — | 26.020 |
-| download-many | 4 KiB | 500,000 | 990,700 | 3,869.92 | — | — | — | — |
+| upload | 1 KiB | 500,000 | 137,938 | 134.71 | 0.076 | 0.204 | 0.329 | 21.363 |
+| download | 1 KiB | 500,000 | 200,598 | 195.90 | 0.055 | 0.172 | 0.273 | — |
+| upload-many | 1 KiB | 500,000 | 858,245 | 838.13 | — | — | — | 18.311 |
+| download-many | 1 KiB | 500,000 | 2,467,850 | 2,410.01 | — | — | — | — |
+| upload | 4 KiB | 500,000 | 98,784 | 385.87 | 0.114 | 0.275 | 0.439 | 25.579 |
+| download | 4 KiB | 500,000 | 171,146 | 668.54 | 0.069 | 0.186 | 0.295 | — |
+| upload-many | 4 KiB | 500,000 | 410,445 | 1,603.30 | — | — | — | 51.923 |
+| download-many | 4 KiB | 500,000 | 1,103,151 | 4,309.18 | — | — | — | — |
 
 ## Adaptive volume writes
 
@@ -173,13 +173,13 @@ the cost of this sync. Downloads use warm caches.
 
 | Payload | Upload MiB/s | Upload incl. sync MiB/s | Download MiB/s | Upload p99 ms | Sync ms |
 | --- | ---: | ---: | ---: | ---: | ---: |
-| 64 KiB | 1,305.58 | 1,173.43 | 4,285.70 | 2.437 | 85.919 |
-| 65 KiB | 1,680.69 | 1,384.90 | 4,254.86 | 2.049 | 74.372 |
-| 128 KiB | 1,897.93 | 1,643.58 | 5,215.09 | 4.696 | 83.493 |
-| 256 KiB | 1,973.51 | 1,850.16 | 5,534.73 | 11.564 | 56.618 |
-| 512 KiB | 2,009.89 | 1,818.85 | 4,627.09 | 20.132 | 53.514 |
-| 513 KiB | 1,335.15 | 1,330.49 | 4,562.18 | 9.826 | 2.594 |
-| 1,024 KiB | 2,269.50 | 2,253.95 | 4,683.51 | 11.253 | 2.509 |
+| 64 KiB | 1,447.80 | 1,301.26 | 4,678.62 | 3.755 | 79.648 |
+| 65 KiB | 1,643.77 | 1,307.52 | 4,617.25 | 2.186 | 112.274 |
+| 128 KiB | 2,151.88 | 1,745.67 | 5,316.15 | 2.901 | 140.609 |
+| 256 KiB | 2,136.96 | 1,799.41 | 5,518.75 | 10.689 | 111.994 |
+| 512 KiB | 2,038.70 | 1,619.03 | 4,820.62 | 20.062 | 126.100 |
+| 513 KiB | 1,331.98 | 1,326.88 | 4,775.13 | 9.775 | 2.796 |
+| 1,024 KiB | 2,252.48 | 2,240.23 | 4,954.64 | 11.936 | 2.691 |
 
 ```sh
 ./scripts/benchmark.sh --workload transfer --rounds 3 --sizes-kib 64,65,128,256,512,513,1024 --mib 1024

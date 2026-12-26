@@ -20,6 +20,19 @@ internal sealed class BlobVolumeHolds : IDisposable
     volume.Hold();
   }
 
+  /// <summary>Disposes the holds of many writes, null for none.</summary>
+  internal static void DisposeAll(BlobVolumeHolds[] holds)
+  {
+    List<Exception> errors = null;
+    foreach (var held in holds)
+    {
+      try { held?.Dispose(); }
+      catch (Exception error) { (errors ??= []).Add(error); }
+    }
+    if (errors != null)
+      throw new AggregateException(errors);
+  }
+
   public void Dispose()
   {
     if (first == null)

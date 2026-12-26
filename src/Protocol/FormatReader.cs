@@ -75,7 +75,14 @@ internal struct FormatReader(ReadOnlyMemory<byte> data)
     return count <= Left ? count : throw Malformed();
   }
 
-  /// <summary>Reads the count of an optional list, as <see cref="ReadCount"/> does; -1 for null.</summary>
+  /// <summary>Reads the count of a list, as <see cref="ReadCount()"/> does. More than the maximum are malformed.</summary>
+  public int ReadCount(int maximum)
+  {
+    var count = ReadCount();
+    return count <= maximum ? count : throw Malformed();
+  }
+
+  /// <summary>Reads the count of an optional list, as <see cref="ReadCount()"/> does; -1 for null.</summary>
   public int ReadOptionalCount()
   {
     var count = ReadVarUInt();
@@ -127,8 +134,7 @@ internal struct FormatReader(ReadOnlyMemory<byte> data)
   /// <summary>Reads strings, as <see cref="FormatWriter.WriteStrings"/> wrote them. More than the maximum are malformed.</summary>
   public string[] ReadStrings(int maximum = int.MaxValue)
   {
-    var count = ReadCount();
-    var values = count <= maximum ? new string[count] : throw Malformed();
+    var values = new string[ReadCount(maximum)];
     for (var i = 0; i < values.Length; ++i)
       values[i] = ReadString();
     return values;

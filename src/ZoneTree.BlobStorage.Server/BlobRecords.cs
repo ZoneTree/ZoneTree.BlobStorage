@@ -39,6 +39,10 @@ internal sealed class BlobRecords
   internal ValueTask<HybridLockScope> LockManyAsync(byte[] first, byte[] second, CancellationToken token)
       => tree.LockManyAsync([Key(BlobKeys.LockOf(first)), Key(BlobKeys.LockOf(second))], token);
 
+  /// <summary>Locks a key if nothing holds its lock, which other keys share. The thread that takes the lock releases it.</summary>
+  internal bool TryLock(byte[] key, out HybridLockScope scope)
+      => tree.TryLock(Key(BlobKeys.LockOf(key)), TimeSpan.Zero, out scope);
+
   internal Task SyncWalAsync(CancellationToken token = default) => tree.SyncWalAsync(token);
 
   internal Cursor CreateIterator() => new(this, tree.CreateIterator(IteratorType.NoRefresh, contributeToTheBlockCache: false));

@@ -1,4 +1,5 @@
 using System.Collections.Concurrent;
+using ZoneTree.BlobStorage.Protocol;
 using ZoneTree.Logging;
 
 namespace ZoneTree.BlobStorage.Server;
@@ -164,56 +165,188 @@ internal sealed class BlobStoreCore
   /// <exception cref="InvalidOperationException">A volume the new records' extents are in was retired, or the store has an unfinished change.</exception>
   internal void Apply(BlobChanges changes)
   {
-    var items = changes.Items;
-    if (items.Count == 0)
+    if (changes.Items.Count == 0)
       return;
+    var admitted = Admit(changes);
+    if (admitted.Items.Count == 1)
+      ApplyOne(admitted);
+    else
+      ApplyWithIntent(admitted);
+  }
+
+  /// <summary>
+  /// Applies many changes that put records, each as <see cref="Apply(BlobChanges)"/> would, under the locks of all the
+  /// blobs they change. Those of one key share a write. Changes are refused only before any is written, so a refusal
+  /// is certain: its change was not applied. After a failure of another kind, any of the changes may have been.
+  /// </summary>
+  /// <param name="count">The number of changes, which change different blobs.</param>
+  /// <param name="change">Makes a change from its index. It may refuse it, as the container's quota may.</param>
+  /// <param name="refuse">Takes the index of a change refused, and why.</param>
+  internal void ApplyMany(int count, Func<int, BlobChanges> change, Action<int, Exception> refuse)
+  {
+    var puts = new List<AdmittedChange>(count);
+    // The changes of several keys, as those that keep an earlier version, need an intent each.
+    var others = new Queue<AdmittedChange>();
+    try
+    {
+      for (var index = 0; index < count; ++index)
+      {
+        try
+        {
+          var admitted = Admit(change(index));
+          if (admitted.Items.Count == 1)
+            puts.Add(admitted);
+          else
+            others.Enqueue(admitted);
+        }
+        catch (Exception error) when (WireErrors.IsRefusal(error))
+        {
+          refuse(index, error);
+        }
+      }
+    }
+    catch
+    {
+      foreach (var admitted in puts.Concat(others))
+        Settle(admitted, committed: false);
+      throw;
+    }
+    try
+    {
+      if (puts.Count == 1)
+        ApplyOne(puts[0]);
+      else if (puts.Count > 1)
+        PutMany(puts);
+      while (others.TryDequeue(out var next))
+        ApplyWithIntent(next);
+    }
+    catch
+    {
+      foreach (var admitted in others)
+        Settle(admitted, committed: false);
+      throw;
+    }
+  }
+
+  /// <summary>A change the quota has reserved room for and whose new extents are counted in, with what its keys held and what they get.</summary>
+  readonly record struct AdmittedChange(IReadOnlyList<BlobChanges.Change> Items, object[] Olds, byte[][] Encoded, ChangeUsage Usage);
+
+  AdmittedChange Admit(BlobChanges changes)
+  {
     if (unfinished)
       throw new InvalidOperationException($"Restart the server to recover an unfinished change in container '{Name}'.");
+    var items = changes.Items;
     var olds = items.Select(item => ReadOld(item.Key)).ToArray();
     var usage = UsageOf(items, olds);
-    var counted = 0;
-    var committed = false;
     Counts.Reserve(usage.Change);
+    var counted = 0;
     try
     {
       for (; counted < items.Count; ++counted)
         if (items[counted].Extents is { } extents)
           Volumes.Account(extents);
-      if (items.Count == 1)
-      {
-        Write(items[0].Key, items[0].Encoded);
-        committed = true;
-      }
-      else
-      {
-        var encoded = items.Select(item => (item.Key, item.Encoded)).ToArray();
-        var intent = BlobKeys.OfIntent(Interlocked.Increment(ref lastIntent));
-        Records.Upsert(intent, BlobChanges.EncodeIntent(encoded));
-        // The intent holds the whole change from here on: a store that opens on it finishes it.
-        committed = true;
-        foreach (var (key, value) in encoded)
-          Write(key, value);
-        Records.Delete(intent);
-      }
+      return new AdmittedChange(items, olds, items.Select(item => item.Encoded).ToArray(), usage);
     }
     catch
     {
-      if (committed)
-      {
-        // The intent holds the change: the store that opens next finishes it, and this one takes no other.
-        unfinished = true;
-        Count(items, olds, usage);
-      }
-      else
-      {
-        for (var i = 0; i < counted; ++i)
-          if (items[i].Extents is { } extents)
-            Volumes.Unaccount(extents);
-      }
+      Unaccount(items, counted);
+      Counts.Settle(usage.Change, committed: false);
       throw;
     }
-    finally { Counts.Settle(usage.Change, committed); }
-    Count(items, olds, usage);
+  }
+
+  void Unaccount(IReadOnlyList<BlobChanges.Change> items, int count)
+  {
+    for (var i = 0; i < count; ++i)
+      if (items[i].Extents is { } extents)
+        Volumes.Unaccount(extents);
+  }
+
+  /// <summary>Counts an admitted change once it is known whether it applied.</summary>
+  void Settle(AdmittedChange change, bool committed)
+  {
+    Counts.Settle(change.Usage.Change, committed);
+    if (committed)
+      Count(change.Items, change.Olds, change.Usage);
+    else
+      Unaccount(change.Items, change.Items.Count);
+  }
+
+  void ApplyOne(AdmittedChange change)
+  {
+    var (key, value) = (change.Items[0].Key, change.Encoded[0]);
+    try
+    {
+      Write(key, value);
+    }
+    catch
+    {
+      Settle(change, Holds(key, value));
+      throw;
+    }
+    Settle(change, committed: true);
+  }
+
+  void PutMany(List<AdmittedChange> changes)
+  {
+    // Neighbouring keys share work in the tree.
+    changes.Sort(static (a, b) => a.Items[0].Key.AsSpan().SequenceCompareTo(b.Items[0].Key));
+    var keys = changes.Select(change => change.Items[0].Key).ToArray();
+    var values = changes.Select(change => change.Encoded[0]).ToArray();
+    try
+    {
+      Records.UpsertMany(keys, values);
+    }
+    catch
+    {
+      for (var i = 0; i < keys.Length; ++i)
+        Settle(changes[i], Holds(keys[i], values[i]));
+      throw;
+    }
+    foreach (var change in changes)
+      Settle(change, committed: true);
+  }
+
+  void ApplyWithIntent(AdmittedChange change)
+  {
+    var intended = false;
+    try
+    {
+      var encoded = change.Items.Select((item, index) => (item.Key, change.Encoded[index])).ToArray();
+      var intent = BlobKeys.OfIntent(Interlocked.Increment(ref lastIntent));
+      Records.Upsert(intent, BlobChanges.EncodeIntent(encoded));
+      // The intent holds the whole change from here on: a store that opens on it finishes it.
+      intended = true;
+      foreach (var (key, value) in encoded)
+        Write(key, value);
+      Records.Delete(intent);
+    }
+    catch
+    {
+      // The intent holds the change: the store that opens next finishes it, and this one takes no other.
+      if (intended)
+        unfinished = true;
+      Settle(change, intended);
+      throw;
+    }
+    Settle(change, committed: true);
+  }
+
+  /// <summary>
+  /// Whether a key holds what a write that failed gave it. The tree takes a write before its journal does, so readers
+  /// can see one that failed, and its extents must stay counted.
+  /// </summary>
+  bool Holds(byte[] key, byte[] value)
+  {
+    try
+    {
+      return Records.TryGet(key, out var held) ? value != null && held.AsSpan().SequenceEqual(value) : value == null;
+    }
+    catch (Exception error)
+    {
+      Blobs.Logger.LogError($"The {BlobKeys.Describe(key)} of container '{Name}' cannot be read after a write of it failed.", error);
+      return true;
+    }
   }
 
   /// <summary>

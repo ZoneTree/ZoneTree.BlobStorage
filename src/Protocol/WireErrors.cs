@@ -4,6 +4,13 @@ namespace ZoneTree.BlobStorage.Protocol;
 
 internal static class WireErrors
 {
+  /// <summary>
+  /// Whether an error refuses a write: one its own request, the blob's state or the quota causes, found before
+  /// anything is stored. After any other error the write may have been stored.
+  /// </summary>
+  internal static bool IsRefusal(Exception error)
+      => error is ArgumentException or BlobConditionFailedException or BlobQuotaExceededException or BlobCorruptionException;
+
   internal static string CodeOf(Exception error) => error switch
   {
     BlobContainerNotFoundException => "container_missing",

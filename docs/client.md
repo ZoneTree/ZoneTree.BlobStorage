@@ -97,10 +97,16 @@ catch (BlobUploadManyException error)
 
 It returns the properties of the blobs in the order given. Each blob has its
 own options and is stored on its own, so the batch is not atomic. If some blobs
-fail, for example on a condition or a quota, the others are still stored and
-`BlobUploadManyException` reports the outcome of each. Blobs are stored in no
-particular order, so use each name once per call. Keep the bytes unchanged
-until the call ends. Blobs over 256 KiB go in requests of their own.
+are refused, for example by a condition or a quota, the others are still stored
+and `BlobUploadManyException` reports the outcome of each. Any other failure,
+such as a cancellation, a lost connection or a storage error, ends the call
+with its own exception. Any of the blobs may then have been stored, so check
+them or upload them again.
+
+Blobs are stored in no particular order, so use each name once per call. Keep
+the bytes unchanged until the call ends. Blobs over 256 KiB go in requests of
+their own, and those over 4 MiB one after another, each with several parts at
+once.
 The server must also support batch uploads, so upgrade it before its clients.
 
 ### Read many small blobs

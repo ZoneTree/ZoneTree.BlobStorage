@@ -83,11 +83,17 @@ internal static class WireBlobs
   /// </summary>
   internal const int MaximumReplyBytes = 256 * 1024;
 
-  /// <summary>The bytes after which one reply of a batch download ends. Its last blob can pass them.</summary>
+  /// <summary>
+  /// The bytes after which one reply of a batch download ends, whose last blob can pass them, and the most bytes the
+  /// entries of a batch upload's request take.
+  /// </summary>
   internal const int BatchBytes = 4 * 1024 * 1024;
 
   /// <summary>The most blobs one request of a batch download or a batch upload names.</summary>
   internal const int MaximumBatchNames = 4096;
+
+  /// <summary>The most bytes of a blob a batch upload's request carries. A larger blob takes an upload of its own.</summary>
+  internal const int MaximumBatchedBytes = 256 * 1024;
 
   /// <summary>
   /// The most bytes a blob's entry takes in a batch download's reply: its bytes, and room for the longest properties an

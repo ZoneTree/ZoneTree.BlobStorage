@@ -10,6 +10,7 @@ internal static class BlobNames
   internal const int MaximumBlobLength = 1024;
   internal const int MaximumMetadataLength = 8192;
   internal const int MaximumContentTypeLength = 8192;
+  internal const int MaximumConditionLength = 1024;
 
   /// <exception cref="ArgumentException">The name is empty or blank, too long, has control characters, or is not well-formed text.</exception>
   internal static void ValidateContainer(string name)
@@ -42,14 +43,16 @@ internal static class BlobNames
   internal static bool IsBlob(string name) => !string.IsNullOrEmpty(name) && name.Length <= MaximumBlobLength && IsWellFormed(name);
 
   /// <summary>
-  /// Checks an upload's content type and metadata: well-formed text, with nonempty metadata names and at
+  /// Checks an upload's conditions, content type and metadata: well-formed text, with nonempty metadata names and at
   /// most <see cref="MaximumMetadataLength"/> characters in the metadata's names and values together.
   /// </summary>
-  /// <exception cref="ArgumentException">A content type, name or value breaks the rules, or the metadata is too long.</exception>
+  /// <exception cref="ArgumentException">A condition, content type, name or value breaks the rules, or the metadata is too long.</exception>
   internal static void ValidateUpload(BlobUploadOptions options)
   {
     if (options == null)
       return;
+    ValidateCondition(options.Conditions?.IfMatch, nameof(options));
+    ValidateCondition(options.Conditions?.IfNoneMatch, nameof(options));
     if (options.ContentType != null)
       Validate(options.ContentType, "content type", MaximumContentTypeLength, nameof(options));
     if (options.Metadata == null)
@@ -65,6 +68,14 @@ internal static class BlobNames
     }
     if (length > MaximumMetadataLength)
       throw new ArgumentException($"A blob's metadata has at most {MaximumMetadataLength} characters.", nameof(options));
+  }
+
+  static void ValidateCondition(string versionTag, string argument)
+  {
+    if (versionTag?.Length > MaximumConditionLength)
+      throw new ArgumentException($"The version tag of a condition has at most {MaximumConditionLength} characters.", argument);
+    if (versionTag != null && !IsWellFormed(versionTag))
+      throw new ArgumentException("The version tag of a condition must be well-formed text.", argument);
   }
 
   static void Validate(string name, string kind, int maximumLength, string argument)

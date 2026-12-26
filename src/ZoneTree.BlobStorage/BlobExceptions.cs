@@ -23,7 +23,7 @@ public sealed class BlobUploadNotFoundException(string message = null) : ZoneTre
 /// <summary>A write would take a container past a bound of its quota; it changed no blob.</summary>
 public sealed class BlobQuotaExceededException(string message = null) : ZoneTreeException(message);
 
-/// <summary>A batch upload ended, and some of its blobs were not stored. The others were.</summary>
+/// <summary>A batch upload ended, and some of its blobs were refused and not stored. The others were stored.</summary>
 public sealed class BlobUploadManyException : ZoneTreeException
 {
   /// <summary>Creates the exception from what became of each blob, of which at least one has an error.</summary>
