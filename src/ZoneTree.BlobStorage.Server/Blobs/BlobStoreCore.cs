@@ -367,16 +367,9 @@ internal sealed class BlobStoreCore
     }
     catch (Exception error)
     {
-      // The store ends its changes before anything else can fail, as the host's logger can.
+      // The store ends its changes before anything else can fail.
       unfinished = true;
-      try
-      {
-        Blobs.Logger.LogError($"The {BlobKeys.Describe(key)} of container '{Name}' cannot be read after a write of it failed.", error);
-      }
-      catch (Exception)
-      {
-        // The caller reports the write's own error.
-      }
+      Blobs.Logger.LogError($"The {BlobKeys.Describe(key)} of container '{Name}' cannot be read after a write of it failed.", error);
       return true;
     }
   }

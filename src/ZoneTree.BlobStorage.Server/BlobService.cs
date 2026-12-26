@@ -235,6 +235,8 @@ internal sealed class BlobService
         await slots.WaitAsync(token).ConfigureAwait(false);
       try
       {
+        // The container may have stopped taking changes while the request waited.
+        store.Core.ThrowUnlessWritable();
         using var buffer = MemoryPool<byte>.Shared.Rent(length);
         var body = buffer.Memory[..length];
         await using (var stream = await session.Peer.OpenStreamAsync(WireBlobs.UploadService, WireBlobs.ReadUploadBody,

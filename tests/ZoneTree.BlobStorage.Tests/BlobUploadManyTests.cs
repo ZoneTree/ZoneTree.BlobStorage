@@ -1,3 +1,5 @@
+using System.Buffers;
+using System.Collections.Concurrent;
 using System.Reflection;
 using ZoneTree.BlobStorage.Client;
 using ZoneTree.BlobStorage.Protocol;
@@ -58,19 +60,19 @@ public sealed class BlobUploadManyTests
     Assert.That((await ReadAsync(files, "a")).AsSpan().SequenceEqual(Bytes(size, 2)), Is.True);
   }
 
-  /// <summary>A logger that fails to report that a record cannot be read.</summary>
+  /// <summary>A logger that fails on every error and warning.</summary>
   sealed class FailingLogger : IZoneTreeLogger
   {
     readonly ConsoleLogger console = new();
-    internal int Failures;
+    internal readonly ConcurrentQueue<string> Failed = [];
     public ZoneTreeLogLevel Level { get => console.Level; set => console.Level = value; }
     public bool IsEnabled(ZoneTreeLogLevel level) => console.IsEnabled(level);
 
     public void Log(ZoneTreeLogLevel level, string message, Exception exception = null)
     {
-      if (message.Contains("cannot be read after a write"))
+      if (level is ZoneTreeLogLevel.Error or ZoneTreeLogLevel.Warning)
       {
-        ++Failures;
+        Failed.Enqueue(message);
         throw new IOException("Injected log failure");
       }
       console.Log(level, message, exception);
@@ -87,7 +89,8 @@ public sealed class BlobUploadManyTests
     await files.UploadAsync("a", Bytes(10, 1));
     var store = host.Store("files");
     // The tree takes the intent before its write fails, so the store that opens next finds it.
-    await FailingTree.RunAsync(store, async () => await Assert.ThrowsAsync<IOException>(() => files.UploadAsync("a", Bytes(20, 2))),
+    IOException error = null;
+    await FailingTree.RunAsync(store, async () => error = await Assert.ThrowsAsync<IOException>(() => files.UploadAsync("a", Bytes(20, 2))),
         after: written =>
         {
           if (!BlobKeys.EveryIntent.Contains(written))
@@ -100,7 +103,10 @@ public sealed class BlobUploadManyTests
           if (failed && readAndLogFail)
             throw new IOException("Injected read failure");
         });
-    Assert.That(logger.Failures, Is.EqualTo(readAndLogFail ? 1 : 0));
+    Assert.That(logger.Failed.Count(message => message.Contains("cannot be read after a write")), Is.EqualTo(readAndLogFail ? 1 : 0));
+    // The client learns of the storage's failure, not of the logger's.
+    Assert.That(logger.Failed.Count(message => message.StartsWith("Failed blob operation")), Is.EqualTo(1));
+    Assert.That(error.Message, Is.EqualTo("Storage operation failed."));
     Assert.That(store.Core.HasUnfinishedChange, Is.True);
     await Assert.ThrowsAsync<InvalidOperationException>(() => files.UploadAsync("a", Bytes(30, 3)));
     await host.RestartAsync();
@@ -161,6 +167,53 @@ public sealed class BlobUploadManyTests
     using var holds = new BlobVolumeHolds();
     var header = BlobExtentFormat.CreateHeader(BlobKeys.OfBlob("copy"), Guid.NewGuid(), 0, Bytes(10, 1));
     await Assert.ThrowsAsync<InvalidOperationException>(() => core.Writer.AppendAsync(header, Bytes(10, 1), holds, default));
+  }
+
+  /// <summary>Content that counts how often it is read.</summary>
+  sealed class CountedContent(int length) : MemoryManager<byte>
+  {
+    readonly byte[] bytes = new byte[length];
+    internal int Reads;
+
+    public override Span<byte> GetSpan()
+    {
+      Interlocked.Increment(ref Reads);
+      return bytes;
+    }
+
+    public override MemoryHandle Pin(int elementIndex = 0) => throw new NotSupportedException();
+    public override void Unpin() { }
+    protected override void Dispose(bool disposing) { }
+  }
+
+  [Test]
+  public async Task AnUploadThatWaitedWhileItsContainerStoppedTakingChangesSendsNoContent()
+  {
+    await using var host = await TestServer.StartAsync(root.FullName);
+    var files = await host.Storage.CreateContainerAsync("files");
+    var upload = await files.BeginUploadAsync("parts");
+    var store = host.Store("files");
+    var users = (BlobUsers)typeof(ZoneTreeBlobServer).GetField("users", BindingFlags.Instance | BindingFlags.NonPublic).GetValue(host.Server);
+    var references = typeof(BlobContainerStore).GetField("references", BindingFlags.Instance | BindingFlags.NonPublic);
+    var slots = users.Connections.Values.Single().BodySlots;
+    var count = slots.CurrentCount;
+    for (var i = 0; i < count; ++i)
+      await slots.WaitAsync();
+    var idle = (int)references.GetValue(store);
+    var content = new CountedContent(1024 * 1024);
+    var part = upload.UploadPartAsync(1, content.Memory);
+    await TestServer.WaitUntilAsync(() => (int)references.GetValue(store) > idle);
+    // The request holds the store, and is at the slots shortly after.
+    await Task.Delay(200);
+    await FailingTree.RunAsync(store, async () => await Assert.ThrowsAsync<IOException>(() => files.UploadAsync("small", Bytes(10, 1))),
+        after: _ => throw new IOException("Injected"));
+    Assert.That(store.HasUnfinishedChange, Is.True);
+    Assert.That(part.IsCompleted, Is.False);
+    var reads = content.Reads;
+    slots.Release(count);
+    await Assert.ThrowsAsync<InvalidOperationException>(() => part);
+    Assert.That(content.Reads, Is.EqualTo(reads));
+    Assert.That(slots.CurrentCount, Is.EqualTo(count));
   }
 
   /// <summary>A write of 20 records that fails at one of them, before the tree takes it or after.</summary>

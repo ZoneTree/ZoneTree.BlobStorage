@@ -62,6 +62,7 @@ internal sealed partial class BlobDatabase : IAsyncDisposable
   {
     ArgumentNullException.ThrowIfNull(options);
     directory = Path.GetFullPath(directory);
+    logger = new GuardedLogger(logger ?? new ConsoleLogger());
     var metadata = await BlobMetadata.OpenAsync(directory, requireExisting, options, logger).ConfigureAwait(false);
     var database = new BlobDatabase(directory, options, logger, metadata);
     try
