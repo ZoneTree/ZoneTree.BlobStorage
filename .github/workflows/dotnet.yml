@@ -31,11 +31,12 @@ jobs:
         with:
           dotnet-version: 11.0.x
       - run: sudo apt-get update && sudo apt-get install -y clang zlib1g-dev
-      - run: dotnet build -c Release -warnaserror
-      - name: Check for newer stable packages
+      - name: Build and audit direct and transitive dependencies
+        run: dotnet build -c Release -warnaserror -p:NuGetAuditMode=all
+      - name: Check for newer stable versions of direct dependencies
         run: |
-          dotnet package list --outdated --include-transitive --no-restore --format json > "$RUNNER_TEMP/packages.json"
-          jq -e '[.projects[].frameworks[]? | .topLevelPackages[]?, .transitivePackages[]?] | if length == 0 then true else error(tostring) end' "$RUNNER_TEMP/packages.json"
+          dotnet package list --outdated --no-restore --format json > "$RUNNER_TEMP/packages.json"
+          jq -e '[.projects[].frameworks[]?.topLevelPackages[]?] | if length == 0 then true else error(tostring) end' "$RUNNER_TEMP/packages.json"
       - run: dotnet test tests/ZoneTree.BlobStorage.Tests -c Release --no-build --filter TestCategory!=Systemd
       - name: Install and test the native daemon and libraries from a local NuGet feed
         run: bash scripts/verify-packages.sh "$RUNNER_TEMP/packages"
