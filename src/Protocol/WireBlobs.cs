@@ -16,6 +16,9 @@ internal static class WireBlobs
   internal const int MaxMessageBytes = 128 * 1024 * 1024;
   internal const int MaxPayloadBytes = MaxMessageBytes - 4096;
 
+  // The client produces upload streams and the server produces download streams.
+  internal static readonly TimeSpan StreamIdleTimeout = TimeSpan.FromSeconds(120);
+
   // Both ends need the same map. The client reserves send credits and the server
   // reserves workers, so queued appends cannot block the writer holding the turn.
   internal static readonly IReadOnlyList<SocketHandlerLane> HandlerLanes =

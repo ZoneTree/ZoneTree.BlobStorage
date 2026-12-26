@@ -170,6 +170,7 @@ public sealed partial class ZoneTreeBlobServer : IAsyncDisposable
           MaxConcurrentHandlers = options.MaxConcurrentHandlers,
           MaxDecompressedPayloadSizeBytes = WireBlobs.MaxMessageBytes,
           HandlerLanes = WireBlobs.HandlerLanes,
+          StreamIdleTimeout = WireBlobs.StreamIdleTimeout,
           Authenticator = local ? unixAuth : auth,
           StreamFilter = local || tls == null ? NoSocketStreamFilter.Shared : tls
         };

@@ -79,6 +79,7 @@ public sealed partial class ZoneTreeBlobClient
       OptimizeLocalRequests = true,
       MaxDecompressedPayloadSizeBytes = WireBlobs.MaxMessageBytes,
       HandlerLanes = WireBlobs.HandlerLanes,
+      StreamIdleTimeout = WireBlobs.StreamIdleTimeout,
       RequestTimeout = Timeout.InfiniteTimeSpan,
       HandshakeTimeout = options.ConnectTimeout,
       Authenticator = string.IsNullOrEmpty(options.Password) ? NoSocketAuthenticator.Shared : new ScramClientAuthenticator(options.UserName, options.Password),

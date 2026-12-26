@@ -36,8 +36,8 @@ The client has no fixed request deadline. Pass a cancellation token to set one.
 Requests and replies allow 128 MiB each, with 4 KiB reserved for headers.
 If a listing with long names or content types exceeds the payload limit,
 retry with a smaller page. Large blobs use pieces of up to 4 MiB and
-streamed extents. The server allows 30 seconds between chunks of an active
-extent stream. A download can run longer while chunks keep arriving.
+streamed extents. Both uploads and downloads allow 120 seconds of inactivity
+on an open stream. Each chunk resets the timer, so transfers can run longer.
 
 For Unix sockets, set `UnixSocket` to the absolute path. Remote TCP connections
 use TLS and validate the certificate against `Host`. Set `UseTls = true` for
