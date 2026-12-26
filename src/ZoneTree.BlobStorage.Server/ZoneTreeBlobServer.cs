@@ -62,8 +62,11 @@ public sealed partial class ZoneTreeBlobServer : IAsyncDisposable
   {
     this.database = database;
     Maintenance = new(database.Maintenance.StatusAsync, database.Maintenance.ExecuteAsync);
-    var accounts = options.Users ?? database.Metadata.ReadUsers();
-    if (accounts.Count == 0)
+    List<string> damaged = [];
+    var accounts = options.Users ?? database.Metadata.ReadUsers(damaged.Add);
+    foreach (var name in damaged)
+      database.Logger.LogError($"The login '{name}' is damaged and cannot sign in. Create it again, or reset its password offline.");
+    if (accounts.Count == 0 && damaged.Count == 0)
       throw new InvalidDataException("No persisted accounts. Call ZoneTreeBlobServer.InitializeAsync or supply Users.");
     users = new BlobUsers(database, accounts, persist: options.Users is null);
     handler = new BlobHandler(database, users, options.MaxUploadsPerConnection);
@@ -108,7 +111,8 @@ public sealed partial class ZoneTreeBlobServer : IAsyncDisposable
       throw new ArgumentException("The first persisted account must be an enabled administrator.", nameof(administrator));
     cancellationToken.ThrowIfCancellationRequested();
     using var metadata = await BlobMetadata.OpenAsync(Path.GetFullPath(dataDirectory), storage: storage).ConfigureAwait(false);
-    if (metadata.ReadUsers().Length != 0)
+    var damaged = false;
+    if (metadata.ReadUsers(_ => damaged = true).Length != 0 || damaged)
       throw new InvalidOperationException("The storage directory already has persisted accounts.");
     cancellationToken.ThrowIfCancellationRequested();
     await metadata.SetUserAsync(administrator).ConfigureAwait(false);

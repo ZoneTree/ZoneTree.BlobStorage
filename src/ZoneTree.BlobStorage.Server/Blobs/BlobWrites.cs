@@ -228,15 +228,30 @@ internal sealed class BlobWrites(BlobStoreCore core, BlobVersions versions) : Bl
   /// </summary>
   internal async ValueTask<BlobRecord> CommitAsync(byte[] key, BlobConditions conditions, BlobRecordValues values, CancellationToken cancellationToken)
   {
-    BlobRecord stored;
+    var stored = await ReplaceAsync(key, conditions, values, cancellationToken).ConfigureAwait(false);
+    return await AcknowledgeAsync(stored).ConfigureAwait(false);
+  }
+
+  /// <summary>
+  /// Replaces the current blob if the conditions hold, without the WAL sync policy: the blob exists once this returns,
+  /// and the caller acknowledges it.
+  /// </summary>
+  internal async ValueTask<BlobRecord> ReplaceAsync(byte[] key, BlobConditions conditions, BlobRecordValues values, CancellationToken cancellationToken)
+  {
     using (await Records.LockAsync(key, cancellationToken).ConfigureAwait(false))
     {
       Core.ThrowIfDeleted();
       var existing = Core.FindReplaced(key, out _);
       BlobStoreCore.Check(conditions, existing, key);
-      stored = values.Build(existing);
+      var stored = values.Build(existing);
       Core.Apply(versions.Replace(new BlobChanges(), key, existing, stored, stored.ModifiedTicks));
+      return stored;
     }
+  }
+
+  /// <summary>Applies the WAL sync policy to a blob that was replaced, and counts its upload.</summary>
+  internal async ValueTask<BlobRecord> AcknowledgeAsync(BlobRecord stored)
+  {
     await SyncIfFullAsync().ConfigureAwait(false);
     Counts.Uploaded(stored.Size);
     return stored;
@@ -278,7 +293,10 @@ internal sealed class BlobWrites(BlobStoreCore core, BlobVersions versions) : Bl
     return true;
   }
 
-  /// <summary>Lists a page of blobs, and of prefixes up to a delimiter, in name order.</summary>
+  /// <summary>
+  /// Lists a page of blobs, and of prefixes up to a delimiter, in name order. Blobs whose records cannot be read are
+  /// logged and left out.
+  /// </summary>
   internal BlobListing List(string prefix, string delimiter, int pageSize, string token)
   {
     Core.ThrowIfDeleted();
@@ -312,7 +330,14 @@ internal sealed class BlobWrites(BlobStoreCore core, BlobVersions versions) : Bl
         var at = delimiter == null ? -1 : name.IndexOf(delimiter, prefix.Length, StringComparison.Ordinal);
         if (at < 0)
         {
-          items.Add(BlobRecord.DecodeItem(name, iterator.CurrentValue));
+          try
+          {
+            items.Add(BlobRecord.DecodeItem(name, iterator.CurrentValue));
+          }
+          catch (BlobCorruptionException)
+          {
+            Core.Damage.Report(iterator.CurrentKey);
+          }
           continue;
         }
         var group = name[..(at + delimiter.Length)];

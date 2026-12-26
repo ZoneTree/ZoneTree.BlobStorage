@@ -16,7 +16,7 @@ write-ahead log (WAL). The file names below are relative to the daemon root.
 | `storage/backups/<name>/` | Completed backup manifest, record snapshots and volume data |
 
 Keep the entire root on persistent local storage. Do not copy individual
-live files as a backup. Startup takes an exclusive lock, validates the catalog,
+live files as a backup. Startup takes an exclusive lock, reads the catalog,
 replays unfinished multi-record operations, loads usage counts, restores
 pending extents and discards temporary uploads left by closed connections.
 A clean shutdown saves the usage counts. After a crash, startup rebuilds
@@ -24,6 +24,7 @@ them by reading every record, so it takes longer the more blobs there are.
 Explicit multipart uploads can resume by ID. Checksums detect corruption
 while reading data.
 Recovery from lost or damaged data requires a separate backup.
+A [damaged record](#damaged-records) does not stop the server from starting.
 
 ### Key layout and recovery
 
@@ -44,6 +45,35 @@ If a metadata write fails and the server is certain that it stored nothing,
 the container continues to work. If the outcome is uncertain, the container
 refuses changes and reclaims no space until the server restarts. Blobs stay
 readable. The restart recovers the change or the state before it.
+
+### Damaged records
+
+The server logs a metadata record that it cannot read and continues without
+it. After a clean shutdown, startup does not read blob, version or part
+records, so the server logs damage there when a request or maintenance first
+reads the record. Startup still fails if the metadata directory or the container
+ID sequence is missing, or if ZoneTree cannot open its own files.
+
+| Damaged record | Effect | How to clear it |
+| --- | --- | --- |
+| Blob or older version | Reading it fails with `BlobCorruptionException`. Listings leave it out. Older versions of the blob stay readable. | Delete or overwrite the blob, or delete the version. |
+| Part of an unfinished upload | The upload does not list the part and cannot complete. | Upload the part again. |
+| Part of a completed or append blob | Reading that part fails. | Delete or overwrite the blob. |
+| Staged blob | Reading it fails. | It expires one `StageLifetime` after startup finds the damage. |
+| Unfinished upload | Listed without a name. Its parts stay. | Resume it by ID and abort it. |
+| Volume | Rebuilt from the volume file at startup. | Nothing to do. |
+| Temporary extent copy | Skipped. If the volume lost the bytes too, reading that blob reports corruption. | Restore the blob if its bytes are lost. |
+| Container catalog entry | The container is unavailable and backups leave it out. Its records and files stay on disk. | Restore a backup. |
+| Login | The user cannot sign in. | Create the user again, or [reset the password offline](ztblobd.md#offline-recovery). |
+
+If startup counts the records after a crash and finds a damaged blob, version,
+part or staged blob, it cannot tell which volume bytes that record owns. The
+container then deletes no volumes, so it frees no disk space until every such
+record is deleted, overwritten or expired. Reads and writes continue. A warning
+in the log gives the number of damaged records.
+
+If a record is damaged after it was counted, replacing it leaves its old size
+in the usage counts until startup next counts the records.
 
 ### Write durability
 

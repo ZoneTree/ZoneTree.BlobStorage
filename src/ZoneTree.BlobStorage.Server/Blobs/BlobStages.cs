@@ -28,6 +28,12 @@ internal sealed class BlobStages : BlobStorePart
     Expirations[id] = link;
   }
 
+  /// <summary>
+  /// Tracks a staged blob whose record cannot be read, nor when it expires. It gets a whole
+  /// lifetime from now.
+  /// </summary>
+  internal void TrackDamaged(ReadOnlySpan<byte> key) => Expirations[BlobKeys.ParseStage(key)] = NewLink(Options, DateTime.UtcNow.Ticks);
+
   /// <summary>Stages a blob from bytes the request carries.</summary>
   internal async Task<BlobStage> StageAsync(BlobUploadOptions options, string checksum, ReadOnlyMemory<byte> content,
       CancellationToken cancellationToken)
@@ -69,10 +75,10 @@ internal sealed class BlobStages : BlobStorePart
         Expirations.TryRemove(id, out _);
         return;
       }
-      // A record that cannot be read stays for whoever looks into it.
-      if (record?.Link is not { } link)
+      // One that cannot be read expires when the index says so.
+      if (record is { Link: null })
         return;
-      if (!link.HasExpired(now))
+      if (record?.Link?.HasExpired(now) == false)
       {
         Track(key, record);
         return;

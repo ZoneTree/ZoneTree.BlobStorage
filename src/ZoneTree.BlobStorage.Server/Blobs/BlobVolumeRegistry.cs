@@ -12,6 +12,8 @@ internal sealed class BlobVolumeRegistry(BlobRecords records, string container)
 
   sealed class Entry(BlobVolumeRecord record)
   {
+    // Startup sets it for a volume whose record it rebuilds, which nothing knows the end of but its file.
+    internal bool Rebuilt { get; init; }
     internal volatile BlobVolumeRecord Record = record;
 
     // Retirement competes with the first reference in the same atomic word.
@@ -70,17 +72,25 @@ internal sealed class BlobVolumeRegistry(BlobRecords records, string container)
   }
 
   /// <summary>
-  /// Counts in the bytes of the loaded volumes that records use. Returns the number of a volume that is missing or
-  /// takes no references, before it counts any; null for none.
+  /// Loads a volume whose record is damaged or gone, as one its writer left open. Startup then seals it at the end of
+  /// its file, which writes its record again.
   /// </summary>
-  internal long? LoadUse(BlobTotals.VolumeUse[] uses)
+  internal void Rebuild(long number, long size)
+  {
+    Volumes[number] = new Entry(new BlobVolumeRecord(number, BlobVolumeState.Open, size, -1, 0)) { Rebuilt = true };
+    last = Math.Max(last, number);
+  }
+
+  internal bool IsRebuilt(long number) => Volumes.TryGetValue(number, out var entry) && entry.Rebuilt;
+
+  /// <summary>Whether a loaded volume can hold bytes that records use.</summary>
+  internal bool CanHold(long number) => Find(number) is { State: not BlobVolumeState.Retired };
+
+  /// <summary>Counts in the bytes of the loaded volumes that records use.</summary>
+  internal void LoadUse(BlobTotals.VolumeUse[] uses)
   {
     foreach (var use in uses)
-      if (Find(use.Number) is not { State: not BlobVolumeState.Retired })
-        return use.Number;
-    foreach (var use in uses)
       Volumes[use.Number].TryAccount(use.Live, use.Reached);
-    return null;
   }
 
   internal BlobTotals.VolumeUse[] Uses()

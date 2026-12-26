@@ -57,7 +57,7 @@ public sealed record BlobPart(int Number, long Size, string Checksum);
 
 /// <summary>An upload in parts that has neither completed nor been aborted.</summary>
 /// <param name="Id">The upload's id.</param>
-/// <param name="Name">The name of the blob it creates; null for an upload that stages a blob, which has none.</param>
+/// <param name="Name">The name of the blob it creates; null for an upload that stages a blob, which has none, or whose record is damaged, which can only be aborted.</param>
 /// <param name="StartedAt">When it began.</param>
 public sealed record BlobUploadItem(string Id, string Name, DateTimeOffset StartedAt);
 

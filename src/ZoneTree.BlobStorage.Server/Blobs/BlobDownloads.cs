@@ -155,7 +155,7 @@ internal sealed class BlobDownloads(BlobStoreCore core, BlobVersions versions) :
     var key = BlobKeys.OfPart(writeId, number);
     if (!Records.TryGet(key, out var value))
       throw new BlobNotFoundException($"The version of a blob of container '{Name}' that a download reads was deleted.");
-    var part = BlobPartRecord.Decode(key, value);
+    var part = Core.Decode(key, value, BlobPartRecord.Decode);
     var volumes = part.Extents.Select(extent => extent.Volume).ToArray();
     TakeLease(lease, [writeId], volumes);
     return (part, volumes);

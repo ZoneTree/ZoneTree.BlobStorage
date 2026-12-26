@@ -53,7 +53,11 @@ internal sealed class BlobVersions(BlobStoreCore core) : BlobStorePart(core)
   }
 
   /// <summary>The earlier version of a blob with a version tag, with its key; null if none has it.</summary>
-  internal (byte[] Key, BlobRecord Record)? Find(string name, string versionTag)
+  /// <param name="name">The blob's name.</param>
+  /// <param name="versionTag">The tag.</param>
+  /// <param name="orDamaged">Whether a version whose record cannot be read comes back without a record, rather than fails.</param>
+  /// <exception cref="BlobCorruptionException">The version's record cannot be read.</exception>
+  internal (byte[] Key, BlobRecord Record)? Find(string name, string versionTag, bool orDamaged = false)
   {
     if (!BlobRecord.TryParseTag(versionTag, out var writeId))
       return null;
@@ -64,8 +68,10 @@ internal sealed class BlobVersions(BlobStoreCore core) : BlobStorePart(core)
     {
       if (BlobKeys.ParseVersion(iterator.CurrentKey).WriteId != writeId)
         continue;
-      var record = BlobRecord.Decode(iterator.CurrentKey, iterator.CurrentValue);
-      return record.VersionTag == versionTag ? (iterator.CurrentKey.ToArray(), record) : null;
+      var record = orDamaged
+          ? Core.TryDecode(iterator.CurrentKey, iterator.CurrentValue, BlobRecord.Decode)
+          : Core.Decode(iterator.CurrentKey, iterator.CurrentValue, BlobRecord.Decode);
+      return record == null || record.VersionTag == versionTag ? (iterator.CurrentKey.ToArray(), record) : null;
     }
     return null;
   }
@@ -76,7 +82,8 @@ internal sealed class BlobVersions(BlobStoreCore core) : BlobStorePart(core)
   {
     ArgumentNullException.ThrowIfNull(name);
     var key = BlobKeys.OfBlob(name);
-    if (versionTag == null || Core.Find(key)?.VersionTag == versionTag)
+    // An earlier version reads whatever became of the current one's record.
+    if (versionTag == null || Core.FindReplaced(key, out _)?.VersionTag == versionTag)
       return key;
     var found = Find(name, versionTag) ?? throw new BlobNotFoundException($"Blob '{name}' of container '{Name}' has no version '{versionTag}'.");
     return found.Record.IsDeleteMarker
@@ -134,9 +141,9 @@ internal sealed class BlobVersions(BlobStoreCore core) : BlobStorePart(core)
     using (await Records.LockAsync(key, cancellationToken).ConfigureAwait(false))
     {
       Core.ThrowIfDeleted();
-      if (Core.Find(key)?.VersionTag == versionTag)
+      if (Core.FindReplaced(key, out _)?.VersionTag == versionTag)
         throw new ArgumentException($"Version '{versionTag}' is the current version of blob '{name}': a delete of the blob removes it.", nameof(versionTag));
-      if (Find(name, versionTag) is not { } found)
+      if (Find(name, versionTag, orDamaged: true) is not { } found)
         return false;
       Core.Apply(new BlobChanges().Delete(found.Key));
     }
@@ -146,7 +153,8 @@ internal sealed class BlobVersions(BlobStoreCore core) : BlobStorePart(core)
 
   /// <summary>
   /// A page of the versions of the blobs whose names start with a prefix, in name order: each name's current version
-  /// first, then its earlier ones and delete markers, newest first. The token resumes after the last one listed.
+  /// first, then its earlier ones and delete markers, newest first. The token resumes after the last one listed. Versions
+  /// whose records cannot be read are logged and left out.
   /// </summary>
   internal (IReadOnlyList<BlobVersionItem> Items, string Token) List(string prefix, string token, int pageSize)
   {
@@ -178,7 +186,8 @@ internal sealed class BlobVersions(BlobStoreCore core) : BlobStorePart(core)
       if (hasCurrent && (!hasEarlier || BlobKeys.CompareNames(current.CurrentKey, earlier.CurrentKey) <= 0))
       {
         var name = BlobKeys.NameOf(current.CurrentKey);
-        items.Add(ItemOf(name, BlobRecord.Decode(current.CurrentKey, current.CurrentValue), isCurrent: true));
+        if (Core.TryDecode(current.CurrentKey, current.CurrentValue, BlobRecord.Decode) is { } record)
+          items.Add(ItemOf(name, record, isCurrent: true));
         if (items.Count == pageSize)
           last = WriteToken(name, null);
         hasCurrent = NextUnder(current, blobs);
@@ -186,7 +195,8 @@ internal sealed class BlobVersions(BlobStoreCore core) : BlobStorePart(core)
       else
       {
         var name = BlobKeys.ParseVersion(earlier.CurrentKey).Name;
-        items.Add(ItemOf(name, BlobRecord.Decode(earlier.CurrentKey, earlier.CurrentValue), isCurrent: false));
+        if (Core.TryDecode(earlier.CurrentKey, earlier.CurrentValue, BlobRecord.Decode) is { } record)
+          items.Add(ItemOf(name, record, isCurrent: false));
         if (items.Count == pageSize)
           last = WriteToken(name, earlier.CurrentKey.ToArray());
         hasEarlier = NextUnder(earlier, versions);

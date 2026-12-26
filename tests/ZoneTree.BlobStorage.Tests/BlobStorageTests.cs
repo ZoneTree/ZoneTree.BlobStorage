@@ -63,7 +63,7 @@ public sealed class BlobStorageTests
   }
 
   [Test]
-  public async Task CatalogDamageStopsStartupBeforeVolumeReclamation()
+  public async Task CatalogDamageKeepsTheVolumesOfItsContainer()
   {
     await using var host = await TestServer.StartAsync(DataDirectory);
     var container = await host.Storage.CreateContainerAsync("data");
@@ -82,7 +82,10 @@ public sealed class BlobStorageTests
       await tree.SyncWalAsync();
     }
     await ToggleDamageAsync();
-    await Assert.ThrowsAsync<InvalidDataException>(() => host.StartAgainAsync());
+    await host.StartAgainAsync();
+    await Assert.ThrowsAsync<BlobContainerNotFoundException>(() => host.Storage.GetContainerAsync("data"));
+    await host.RunRoundsAsync();
+    await host.StopAsync();
     await ToggleDamageAsync();
     await host.StartAgainAsync();
     container = await host.Storage.GetContainerAsync("data");

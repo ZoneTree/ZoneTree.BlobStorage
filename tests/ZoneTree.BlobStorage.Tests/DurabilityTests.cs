@@ -290,7 +290,7 @@ public sealed class DurabilityTests
   [TestCase(VolumeRecovery.MaxPayload, false, false)]
   [TestCase(200003, true, false)]
   [TestCase(200003, false, true)]
-  public async Task RecoveryRestoresAnUnflushedExtentOrRejectsDamagedBytes(int length, bool corrupt, bool partialCleanup)
+  public async Task RecoveryRestoresAnUnflushedExtentAndSkipsADamagedCopy(int length, bool corrupt, bool partialCleanup)
   {
     var payload = new byte[length];
     new Random(42).NextBytes(payload);
@@ -346,9 +346,14 @@ public sealed class DurabilityTests
     }
     if (corrupt)
     {
-      await Assert.ThrowsAsync<InvalidDataException>(async () =>
+      // The server opens without the lost bytes, and a read of them says so.
+      await using var opened = await TestServer.StartAsync(root.FullName);
+      Assert.That(opened.Store("replay").Core.Records.TryGet(key, out _), Is.False);
+      var damaged = await opened.Storage.GetContainerAsync("replay");
+      await Assert.ThrowsAsync<BlobCorruptionException>(async () =>
       {
-        await using var unexpected = await TestServer.StartAsync(root.FullName);
+        await using var download = await damaged.DownloadAsync("sample");
+        await download.Content.CopyToAsync(Stream.Null);
       });
       return;
     }

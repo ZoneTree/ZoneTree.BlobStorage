@@ -34,6 +34,9 @@ internal sealed record BlobRecord
   const byte Format = 1;
   const byte HasExtentKey = 1;
   const byte HasLink = 2;
+
+  /// <summary>Stands for a record that cannot be read where a change replaces it: one blob or version of no known bytes.</summary>
+  internal static readonly BlobRecord Unreadable = new() { Kind = BlobKind.Extents, Extents = [] };
   internal static readonly IReadOnlyDictionary<string, string> NoMetadata = ReadOnlyDictionary<string, string>.Empty;
 
   internal BlobKind Kind { get; init; }

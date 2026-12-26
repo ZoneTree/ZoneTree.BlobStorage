@@ -85,10 +85,10 @@ internal sealed class BlobMetadata : IDisposable
       storage.MaintainerOptions.Apply(metadata.Maintainer);
       if (!metadata.Tree.TryGet(Sequence, out var bytes))
         throw new InvalidDataException("Missing container sequence.");
-      var header = BlobDatabase.ReadCatalog(bytes);
-      if (header.Items.Count != 0)
-        throw new InvalidDataException("Invalid container sequence.");
-      metadata.Last = header.Last;
+      if (TryReadCatalog(bytes, out var last, out var items) && items.Count == 0)
+        metadata.Last = last;
+      else
+        metadata.RebuildSequence(logger);
       return metadata;
     }
     catch
@@ -123,17 +123,47 @@ internal sealed class BlobMetadata : IDisposable
     }
   }
 
-  internal void ReadContainers(Action<ContainerRecord> add, Action<long> dropped)
+  static bool TryReadCatalog(byte[] bytes, out long last, out List<ContainerRecord> items)
+  {
+    try
+    {
+      (last, items) = BlobDatabase.ReadCatalog(bytes);
+      return true;
+    }
+    catch (Exception error) when (error is InvalidDataException or ArgumentOutOfRangeException or OverflowException)
+    {
+      (last, items) = (0, null);
+      return false;
+    }
+  }
+
+  // Every container that has records or volumes has an entry, whose key alone gives its ID.
+  void RebuildSequence(IZoneTreeLogger logger)
+  {
+    using (var rows = Tree.CreateIterator(IteratorType.NoRefresh))
+    {
+      rows.Seek(Containers);
+      while (rows.Next() && rows.CurrentKey.AsSpan().StartsWith(Containers))
+        Last = Math.Max(Last, CompositeKey.Get<long>(rows.CurrentKey, 2));
+    }
+    Tree.Upsert(Sequence, BlobDatabase.EncodeCatalog(Last, []));
+    logger?.LogError($"The container sequence was damaged. It continues after container {Last}.");
+  }
+
+  /// <summary>Reads the catalog: the containers, the IDs of those dropped but not reclaimed yet, and those of damaged entries.</summary>
+  internal void ReadContainers(Action<ContainerRecord> add, Action<long> dropped, Action<long> damaged)
   {
     using var rows = Tree.CreateIterator(IteratorType.NoRefresh);
     rows.Seek(Containers);
     while (rows.Next() && rows.CurrentKey.AsSpan().StartsWith(Containers))
     {
-      var (id, items) = BlobDatabase.ReadCatalog(rows.CurrentValue);
-      if (id <= 0 || id > Last || !rows.CurrentKey.AsSpan().SequenceEqual(ContainerKey(id)) ||
+      var id = CompositeKey.Get<long>(rows.CurrentKey, 2);
+      // A new container never takes the ID of one there is.
+      Last = Math.Max(Last, id);
+      if (!TryReadCatalog(rows.CurrentValue, out var named, out var items) || named != id ||
           items.Count > 1 || items.Count == 1 && items[0].Id != id)
-        throw new InvalidDataException("Invalid container catalog entry.");
-      if (items.Count == 0)
+        damaged(id);
+      else if (items.Count == 0)
         dropped(id);
       else
         add(items[0]);
@@ -214,27 +244,42 @@ internal sealed class BlobMetadata : IDisposable
     return buffer.WrittenSpan.ToArray();
   }
 
-  internal ZoneTreeBlobUser[] ReadUsers()
+  /// <summary>Reads the persisted logins.</summary>
+  /// <param name="damaged">Takes the name of each login whose record cannot be read, which the result leaves out.</param>
+  internal ZoneTreeBlobUser[] ReadUsers(Action<string> damaged = null)
   {
     List<ZoneTreeBlobUser> users = [];
     using var rows = Tree.CreateIterator(IteratorType.NoRefresh);
     rows.Seek(Users);
     while (rows.Next() && rows.CurrentKey.AsSpan().StartsWith(Users))
     {
-      var position = 0;
-      if (!CheckedRecords.TryRead(rows.CurrentValue, ref position, out var payload) || position != rows.CurrentValue.Length)
-        throw new InvalidDataException("Damaged login record.");
-      var reader = new FormatReader(payload);
-      if (reader.ReadByte() != 2)
-        throw new InvalidDataException("Unknown login record version.");
-      var name = reader.ReadString();
-      if (!rows.CurrentKey.AsSpan().SequenceEqual(UserKey(name)))
-        throw new InvalidDataException("Login record does not match its key.");
-      users.Add(ZoneTreeBlobUser.FromCredential(name, reader.ReadBytes().Span, reader.ReadInt(),
-          reader.ReadBytes().Span, reader.ReadBytes().Span, reader.ReadBool(), reader.ReadBool(), reader.ReadBool()));
-      reader.EnsureEnd();
+      var name = CompositeKey.Get<string>(rows.CurrentKey, 2);
+      try
+      {
+        users.Add(DecodeUser(name, rows.CurrentValue));
+      }
+      catch (Exception error) when (error is InvalidDataException or ArgumentException or OverflowException)
+      {
+        damaged?.Invoke(name);
+      }
     }
     return [.. users];
+  }
+
+  static ZoneTreeBlobUser DecodeUser(string name, byte[] value)
+  {
+    var position = 0;
+    if (!CheckedRecords.TryRead(value, ref position, out var payload) || position != value.Length)
+      throw new InvalidDataException("Damaged login record.");
+    var reader = new FormatReader(payload);
+    if (reader.ReadByte() != 2)
+      throw new InvalidDataException("Unknown login record version.");
+    if (reader.ReadString() != name)
+      throw new InvalidDataException("Login record does not match its key.");
+    var user = ZoneTreeBlobUser.FromCredential(name, reader.ReadBytes().Span, reader.ReadInt(),
+        reader.ReadBytes().Span, reader.ReadBytes().Span, reader.ReadBool(), reader.ReadBool(), reader.ReadBool());
+    reader.EnsureEnd();
+    return user;
   }
 
   internal Task SetUserAsync(ZoneTreeBlobUser user)

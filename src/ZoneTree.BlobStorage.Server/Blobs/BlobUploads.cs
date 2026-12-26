@@ -41,19 +41,36 @@ internal sealed class BlobUploads(BlobStoreCore core, BlobVersions versions) : B
     Core.ThrowIfDeleted();
     var key = BlobKeys.OfUpload(writeId);
     return Records.TryGet(key, out var value)
-        ? BlobUploadRecord.Decode(key, value)
+        ? Core.Decode(key, value, BlobUploadRecord.Decode)
         : throw NotFound(writeId);
   }
+
+  /// <summary>
+  /// What an upload to resume holds. One whose record cannot be read comes back without a name, so its owner can abort
+  /// it, which is all it still takes.
+  /// </summary>
+  /// <exception cref="BlobUploadNotFoundException">No upload has the id.</exception>
+  internal BlobUploadRecord Resume(Guid writeId)
+  {
+    Core.ThrowIfDeleted();
+    var key = BlobKeys.OfUpload(writeId);
+    return Records.TryGet(key, out var value)
+        ? Core.TryDecode(key, value, BlobUploadRecord.Decode) ?? Damaged
+        : throw NotFound(writeId);
+  }
+
+  // Stands for an upload whose record cannot be read.
+  static readonly BlobUploadRecord Damaged = new(null, new BlobUploadOptions(), 0, false);
 
   BlobUploadNotFoundException NotFound(Guid writeId)
       => new($"Container '{Name}' has no upload '{BlobKeys.UploadId(writeId)}': it completed, was aborted, or never began.");
 
-  /// <summary>The parts an upload holds so far.</summary>
+  /// <summary>The parts an upload holds so far, without those whose records cannot be read, which its owner uploads again.</summary>
   /// <exception cref="BlobUploadNotFoundException">No upload has the id.</exception>
   internal IReadOnlyList<BlobPart> Parts(Guid writeId)
   {
     Find(writeId);
-    return Core.ReadParts(writeId).Select(part => part.Value.Part(part.Key)).ToArray();
+    return Core.FindParts(writeId).Where(entry => entry.Part != null).Select(entry => entry.Part.Part(entry.Number)).ToArray();
   }
 
   /// <summary>
@@ -159,7 +176,7 @@ internal sealed class BlobUploads(BlobStoreCore core, BlobVersions versions) : B
 
   /// <summary>
   /// A page of the uploads in parts of blobs whose names start with a prefix, in the order of their ids. Uploads that
-  /// stage a blob have no name, and are listed only without a prefix.
+  /// stage a blob have no name, nor do those whose records cannot be read, and are listed only without a prefix.
   /// </summary>
   internal (IReadOnlyList<BlobUploadItem> Items, string Token) List(string prefix, string token)
   {
@@ -186,7 +203,7 @@ internal sealed class BlobUploads(BlobStoreCore core, BlobVersions versions) : B
           next = id;
           break;
         }
-        var upload = BlobUploadRecord.Decode(key, iterator.CurrentValue);
+        var upload = Core.TryDecode(key, iterator.CurrentValue, BlobUploadRecord.Decode) ?? Damaged;
         if (prefix == null || upload.Name?.StartsWith(prefix, StringComparison.Ordinal) == true)
           items.Add(new BlobUploadItem(id, upload.Name, new DateTimeOffset(upload.StartedTicks, TimeSpan.Zero)));
       }
@@ -215,7 +232,7 @@ internal sealed class BlobUploads(BlobStoreCore core, BlobVersions versions) : B
         // An upload under the id began again: its parts are not orphans.
         if (!Records.TryGet(BlobKeys.OfUpload(writeId), out _))
         {
-          foreach (var number in Core.ReadParts(writeId).Keys)
+          foreach (var (number, _) in Core.FindParts(writeId))
             Core.Apply(new BlobChanges().Delete(BlobKeys.OfPart(writeId, number)));
         }
       }

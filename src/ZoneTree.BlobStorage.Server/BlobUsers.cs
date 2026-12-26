@@ -58,11 +58,14 @@ internal sealed class BlobUsers(BlobDatabase database, IEnumerable<ZoneTreeBlobU
   // Offline recovery runs under the same exclusive storage lock as initialization.
   internal static Task ResetOfflineAsync(BlobMetadata metadata, string name, string password, bool? canCreate)
   {
-    var accounts = metadata.ReadUsers();
-    if (!accounts.Any(u => u.IsAdmin && !u.IsDisabled))
+    var damaged = false;
+    var accounts = metadata.ReadUsers(_ => damaged = true);
+    // If the last administrator may be a damaged login, the one set here takes over.
+    var takesOver = !accounts.Any(u => u.IsAdmin && !u.IsDisabled);
+    if (takesOver && !damaged)
       throw new InvalidOperationException("Initialize the first administrator with ZoneTreeBlobServer.InitializeAsync.");
     var old = accounts.FirstOrDefault(u => u.Name == name);
-    var grants = new BlobUserPermissions { IsAdmin = old?.IsAdmin ?? false, CanCreate = canCreate ?? old?.CanCreate ?? false };
+    var grants = new BlobUserPermissions { IsAdmin = takesOver || (old?.IsAdmin ?? false), CanCreate = canCreate ?? old?.CanCreate ?? false };
     var change = UserChange.WithPassword(old == null ? UserAction.Create : UserAction.Password, name, password, grants);
     return metadata.SetUserAsync(Apply(change, old));
   }

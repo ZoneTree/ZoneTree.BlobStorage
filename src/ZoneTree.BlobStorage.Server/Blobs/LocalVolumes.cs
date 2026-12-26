@@ -20,6 +20,9 @@ internal sealed class LocalVolumes : IDisposable
 
   string PathOf(long container, long number) => Path.Combine(DirectoryOf(container), BlobVolume.FileName(number));
 
+  /// <summary>The bytes of a volume's file as they are on disk; zero for none.</summary>
+  internal long FileLength(long container, long number) => new FileInfo(PathOf(container, number)) is { Exists: true } file ? file.Length : 0;
+
   internal long BytesWritten => Interlocked.Read(ref bytesWritten);
 
   internal long BytesRead => Interlocked.Read(ref bytesRead);

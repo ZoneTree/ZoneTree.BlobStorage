@@ -142,11 +142,21 @@ internal sealed class VolumeRecovery(BlobDatabase database)
             block < 0 || block >= BlobExtentFormat.Blocks(extent.PayloadLength) ||
             bytes.Length != extent.Length + Math.Min(BlockSize, extent.PayloadLength - block * BlockSize) ||
             !BlobExtentFormat.BlockMatches(bytes, extent, block, bytes.AsSpan(extent.Length)))
-          throw new InvalidDataException($"Invalid recovery copy for volume {number} in '{store.Name}'.");
-
-        // A write can be abandoned before the blob record is published.
-        if (offset <= core.Volumes.ReachedOf(number) - extent.StoredLength)
         {
+          // The volume may still have the bytes. If not, a read of them fails its checksum.
+          database.Logger.LogError($"A recovery copy for volume {number} of container '{store.Name}' is damaged. It is skipped.");
+          completed.Add(key.ToArray());
+          continue;
+        }
+
+        // A write can be abandoned before the blob record is published. A damaged record may have published any.
+        if (core.Damage.HoldsVolumes || core.Volumes.IsRebuilt(number) || offset <= core.Volumes.ReachedOf(number) - extent.StoredLength)
+        {
+          if (database.Volumes.FileLength(store.Id, number) == 0)
+          {
+            database.Logger.LogError($"Volume {number} of container '{store.Name}' has no file to recover. Its recovery copy stays.");
+            continue;
+          }
           if (current != number)
           {
             file?.Flush();

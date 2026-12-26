@@ -59,6 +59,9 @@ internal sealed record BlobPartRecord(long Size, ulong Checksum, BlobExtentLocat
 {
   const byte Format = 1;
 
+  /// <summary>Stands for a part's record that cannot be read where a change replaces it.</summary>
+  internal static readonly BlobPartRecord Unreadable = new(0, 0, []);
+
   internal BlobPart Part(int number) => new(number, Size, WireBlobs.ChecksumText(Checksum));
 
   /// <summary>This part with one of its extents in another place.</summary>

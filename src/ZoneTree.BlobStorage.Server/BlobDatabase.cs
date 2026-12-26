@@ -36,6 +36,7 @@ internal sealed partial class BlobDatabase : IAsyncDisposable
   readonly AsyncGate reclaiming = new();
   readonly AsyncGate rounds = new();
   readonly List<Task> cleanups = [];
+  readonly List<long> unavailable = [];
   bool loaded;
 
   internal BlobMetadata Metadata { get; }
@@ -69,7 +70,7 @@ internal sealed partial class BlobDatabase : IAsyncDisposable
     try
     {
       List<long> dropped = [];
-      metadata.ReadContainers(item => database.catalog = database.catalog.Add(database.NewEntry(item)), dropped.Add);
+      metadata.ReadContainers(database.AddLoaded, dropped.Add, database.LeaveOut);
       Directory.CreateDirectory(database.Volumes.Directory);
       var totals = await metadata.TakeTotalsAsync().ConfigureAwait(false);
       foreach (var store in database.Snapshot())
@@ -137,19 +138,39 @@ internal sealed partial class BlobDatabase : IAsyncDisposable
     return (nextId, items);
   }
 
+  void AddLoaded(ContainerRecord item)
+  {
+    // Another container can take the name while the entry of this one is damaged.
+    if (catalog.Find(item.Name) == null)
+      catalog = catalog.Add(NewEntry(item));
+    else
+      LeaveOut(item.Id);
+  }
+
+  // Its records and volumes stay as they are, for a repair or a look at them.
+  void LeaveOut(long id)
+  {
+    unavailable.Add(id);
+    Logger.LogError($"Container {id} is unavailable: its catalog entry is damaged, or another container has its name. Its data stays on disk.");
+  }
+
   Entry NewEntry(ContainerRecord item) => new(item, new BlobContainerStore(this, item, new BlobRecords(Metadata.Tree, item.Id, Metadata.SyncAsync)));
 
   void RecoverVolumes(BlobContainerStore store)
   {
     var registry = store.Core.Volumes;
+    // A damaged record may use a volume without a record, or bytes past the last ones that the others use.
+    var held = store.Core.Damage.HoldsVolumes;
     foreach (var file in Volumes.Kept(store.Id))
-      if (!registry.Contains(file))
+      if (!held && !registry.Contains(file))
         Volumes.Delete(store.Id, [file]);
     foreach (var (volume, _) in registry.Snapshot())
     {
       if (volume.State != BlobVolumeState.Open)
         continue;
       var end = Math.Max(BlobVolume.HeaderSize, registry.ReachedOf(volume.Number));
+      if (held || registry.IsRebuilt(volume.Number))
+        end = Math.Max(end, Volumes.FileLength(store.Id, volume.Number));
       Volumes.Find(store.Id, volume.Number)?.Seal(end);
       registry.Seal(volume.Number, end);
     }
@@ -333,7 +354,11 @@ internal sealed partial class BlobDatabase : IAsyncDisposable
           await store.Stages.ExpireAsync(token).ConfigureAwait(false);
         if (!compact)
           continue;
-        await store.Uploads.DeleteOrphansAsync(token).ConfigureAwait(false);
+        // A damaged record may own what no other record does.
+        if (!store.Core.Damage.HoldsParts)
+          await store.Uploads.DeleteOrphansAsync(token).ConfigureAwait(false);
+        if (store.Core.Damage.HoldsVolumes)
+          continue;
         await store.Compaction.CompactAsync(Options.CompactionThreshold, token).ConfigureAwait(false);
         var core = store.Core;
         foreach (var (volume, _) in core.Volumes.Snapshot())

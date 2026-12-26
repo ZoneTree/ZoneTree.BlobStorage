@@ -5,10 +5,12 @@ namespace ZoneTree.BlobStorage.Server;
 
 /// <summary>
 /// What the records of a container add up to: its usage, the live bytes of its volumes, the bytes of the parts of
-/// uploads that have not ended, and the parts no record keeps. A clean shutdown saves it, so the next start need not
-/// read every record. Compaction deletes volumes by it, so a start that cannot trust it counts the records instead.
+/// uploads that have not ended, the parts no record keeps, and the keys of the damaged records whose bytes it leaves out.
+/// A clean shutdown saves it, so the next start need not read every record. Compaction deletes volumes by it, so a
+/// start that cannot trust it counts the records instead.
 /// </summary>
-internal sealed record BlobTotals(BlobTotals.Usage Used, BlobTotals.VolumeUse[] Volumes, (Guid WriteId, long Bytes)[] Uploads, Guid[] Orphans)
+internal sealed record BlobTotals(BlobTotals.Usage Used, BlobTotals.VolumeUse[] Volumes, (Guid WriteId, long Bytes)[] Uploads, Guid[] Orphans,
+    byte[][] Damaged)
 {
   const byte Format = 1;
 
@@ -27,9 +29,11 @@ internal sealed record BlobTotals(BlobTotals.Usage Used, BlobTotals.VolumeUse[] 
   /// <summary>The bytes of a volume that records use, and where the last of them ends.</summary>
   internal readonly record struct VolumeUse(long Number, long Live, long Reached);
 
-  /// <summary>Counts the records of a container.</summary>
-  /// <exception cref="InvalidDataException">A record is damaged.</exception>
-  internal static BlobTotals Count(BlobRecords records, string container)
+  /// <summary>
+  /// Counts the records of a container. A damaged one counts as a blob or a version of no bytes, and may own any bytes
+  /// and parts that no other record does.
+  /// </summary>
+  internal static BlobTotals Count(BlobRecords records)
   {
     var used = new Usage();
     var volumes = new Dictionary<long, (long Live, long Reached)>();
@@ -37,6 +41,7 @@ internal sealed record BlobTotals(BlobTotals.Usage Used, BlobTotals.VolumeUse[] 
     var pending = new HashSet<Guid>();
     // The bytes of the parts under each write, which count toward the quota for an upload that has not ended.
     var parts = new Dictionary<Guid, long>();
+    var damaged = new List<byte[]>();
     using var iterator = records.CreateIterator();
     while (iterator.Next())
     {
@@ -66,16 +71,20 @@ internal sealed record BlobTotals(BlobTotals.Usage Used, BlobTotals.VolumeUse[] 
             break;
         }
       }
-      catch (BlobCorruptionException error)
+      catch (BlobCorruptionException)
       {
-        // Skipping a record would let compaction reclaim extents it still owns.
-        throw new InvalidDataException($"Cannot load a damaged record of container '{container}'.", error);
+        damaged.Add(key.ToArray());
+        if (BlobKeys.KindOf(key) == BlobKeys.Part)
+          parts.TryAdd(BlobKeys.ParsePart(key).WriteId, 0);
+        else
+          used = used.With(key, BlobRecord.Unreadable);
       }
     }
     return new BlobTotals(used,
         volumes.Select(volume => new VolumeUse(volume.Key, volume.Value.Live, volume.Value.Reached)).ToArray(),
         parts.Where(part => pending.Contains(part.Key)).Select(part => (part.Key, part.Value)).ToArray(),
-        parts.Keys.Where(writeId => !multipart.Contains(writeId) && !pending.Contains(writeId)).ToArray());
+        parts.Keys.Where(writeId => !multipart.Contains(writeId) && !pending.Contains(writeId)).ToArray(),
+        [.. damaged]);
 
     void Use(IEnumerable<BlobExtentLocation> extents)
     {
@@ -112,6 +121,9 @@ internal sealed record BlobTotals(BlobTotals.Usage Used, BlobTotals.VolumeUse[] 
         writer.WriteLong(bytes);
       }
       writer.WriteGuids(totals.Orphans);
+      writer.WriteVarUInt((ulong)totals.Damaged.Length);
+      foreach (var key in totals.Damaged)
+        writer.WriteBytes(key);
     });
     return output.WrittenSpan.ToArray();
   }
@@ -135,8 +147,11 @@ internal sealed record BlobTotals(BlobTotals.Usage Used, BlobTotals.VolumeUse[] 
       for (var i = 0; i < uploads.Length; ++i)
         uploads[i] = (reader.ReadGuid(), reader.ReadLong());
       var orphans = reader.ReadGuids();
+      var damaged = new byte[reader.ReadCount()][];
+      for (var i = 0; i < damaged.Length; ++i)
+        damaged[i] = reader.ReadBytes().ToArray();
       reader.EnsureEnd();
-      return new BlobTotals(used, volumes, uploads, orphans);
+      return new BlobTotals(used, volumes, uploads, orphans, damaged);
     }
     catch (InvalidDataException)
     {

@@ -50,6 +50,7 @@ internal sealed class BlobCopies(BlobStoreCore core, BlobVersions versions, Blob
         return (await writes.CommitAsync(key, copied.Conditions, values with { Extents = extents }, cancellationToken).ConfigureAwait(false))
             .Properties(Name, key);
       }
+      BlobRecord stored;
       var parts = record.IsAppendBlob ? store.Downloads.AppendsOf(record) : record.Parts;
       try
       {
@@ -66,7 +67,7 @@ internal sealed class BlobCopies(BlobStoreCore core, BlobVersions versions, Blob
           Core.Apply(new BlobChanges().Put(BlobKeys.OfPart(writeId, summary.Number), part with { Extents = extents }));
         }
         values = record.IsAppendBlob ? values with { Appends = record.Appends } : values with { Parts = parts };
-        return (await writes.CommitAsync(key, copied.Conditions, values, cancellationToken).ConfigureAwait(false)).Properties(Name, key);
+        stored = await writes.ReplaceAsync(key, copied.Conditions, values, cancellationToken).ConfigureAwait(false);
       }
       catch
       {
@@ -74,6 +75,8 @@ internal sealed class BlobCopies(BlobStoreCore core, BlobVersions versions, Blob
         Core.QueueOrphan(writeId);
         throw;
       }
+      // From here on the parts are the blob's, even if the sync that acknowledges it fails.
+      return (await writes.AcknowledgeAsync(stored).ConfigureAwait(false)).Properties(Name, key);
     }
     finally
     {

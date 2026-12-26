@@ -110,7 +110,7 @@ internal sealed class BlobService
     ServeNow(GetUpload, BlobTarget.Store, BlobPermissions.Write, (request, id) =>
     {
       var writeId = UploadIdOf(id);
-      return UploadInfo(writeId, request.Store.Uploads.Find(writeId));
+      return UploadInfo(writeId, request.Store.Uploads.Resume(writeId));
     });
     ServeNow(UploadParts, BlobTarget.Store, BlobPermissions.Write, (request, id) => request.Store.Uploads.Parts(UploadIdOf(id)));
     Serve(CompleteUpload, BlobTarget.Store, BlobPermissions.Write, CompleteUploadAsync);

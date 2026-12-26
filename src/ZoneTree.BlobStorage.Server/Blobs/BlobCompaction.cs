@@ -114,7 +114,7 @@ internal sealed class BlobCompaction(BlobStoreCore core) : BlobStorePart(core)
           var kind = BlobKeys.KindOf(key);
           if (kind is BlobKeys.Blob or BlobKeys.Stage or BlobKeys.Version)
           {
-            var record = BlobRecord.Decode(key, iterator.CurrentValue);
+            var record = Core.Decode(key, iterator.CurrentValue, BlobRecord.Decode);
             if (record.HasPartRecords)
               names[record.WriteId] = record.ExtentKey ?? key.ToArray();
             for (var index = 0; index < (record.Extents?.Length ?? 0); ++index)
@@ -126,7 +126,7 @@ internal sealed class BlobCompaction(BlobStoreCore core) : BlobStorePart(core)
           else if (kind == BlobKeys.Part)
           {
             var (writeId, number) = BlobKeys.ParsePart(key);
-            var part = BlobPartRecord.Decode(key, iterator.CurrentValue);
+            var part = Core.Decode(key, iterator.CurrentValue, BlobPartRecord.Decode);
             for (var index = 0; index < part.Extents.Length; ++index)
             {
               if (part.Extents[index].Volume == volume.Number)
@@ -136,12 +136,12 @@ internal sealed class BlobCompaction(BlobStoreCore core) : BlobStorePart(core)
           else if (kind == BlobKeys.Upload)
           {
             var writeId = BlobKeys.ParseUpload(key);
-            names[writeId] = BlobUploadRecord.Decode(key, iterator.CurrentValue).TargetOf(writeId);
+            names[writeId] = Core.Decode(key, iterator.CurrentValue, BlobUploadRecord.Decode).TargetOf(writeId);
           }
         }
         catch (BlobCorruptionException)
         {
-          // A record that cannot be read names no upload; the store's load reported it.
+          // A record that cannot be read names no extent. Its bytes stay counted, or hold every volume, so none goes.
         }
       }
     }
@@ -196,7 +196,7 @@ internal sealed class BlobCompaction(BlobStoreCore core) : BlobStorePart(core)
         var partKey = BlobKeys.OfPart(header.WriteId, part);
         if (!Records.TryGet(partKey, out var value))
           return null;
-        var record = BlobPartRecord.Decode(partKey, value);
+        var record = Core.Decode(partKey, value, BlobPartRecord.Decode);
         return extent < record.Extents.Length && record.Extents[extent] == location ? key : null;
       }
       if (!BlobKeys.IsBlobKey(key))
@@ -227,7 +227,7 @@ internal sealed class BlobCompaction(BlobStoreCore core) : BlobStorePart(core)
       if (!versions.Contains(key))
         break;
       if (BlobKeys.ParseVersion(key).WriteId == header.WriteId)
-        return Uses(BlobRecord.Decode(key, iterator.CurrentValue), header, location) ? key.ToArray() : null;
+        return Uses(Core.Decode(key, iterator.CurrentValue, BlobRecord.Decode), header, location) ? key.ToArray() : null;
     }
     return null;
   }
@@ -300,8 +300,7 @@ internal sealed class BlobCompaction(BlobStoreCore core) : BlobStorePart(core)
       Core.ThrowIfDeleted();
       if (!Records.TryGet(key, out var value))
         return;
-      var part = BlobPartRecord.Decode(key, value);
-      if (index >= part.Extents.Length || part.Extents[index] != move.From)
+      if (Core.TryDecode(key, value, BlobPartRecord.Decode) is not { } part || index >= part.Extents.Length || part.Extents[index] != move.From)
         return;
       Core.Apply(new BlobChanges().Put(key, part.WithExtent(index, move.To)));
     }

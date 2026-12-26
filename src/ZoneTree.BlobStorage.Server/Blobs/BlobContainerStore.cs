@@ -101,7 +101,8 @@ internal sealed class BlobContainerStore
   /// <summary>
   /// Finishes the intents a store that stopped left, and reads the volumes, the uploads and the links of staged blobs.
   /// Starts from the totals a clean shutdown saved, or counts every record without them. Then it discards the uploads
-  /// that ended with their connections.
+  /// that ended with their connections. A damaged record keeps no store from opening: it is logged, and what it may own
+  /// stays.
   /// </summary>
   /// <param name="saved">The saved totals; null for none that can be used.</param>
   internal async Task LoadAsync(BlobTotals saved)
@@ -110,29 +111,41 @@ internal sealed class BlobContainerStore
     if (Core.FinishIntents())
       saved = null;
     var ephemeral = new List<Guid>();
-    try
+    Read(BlobKeys.EveryVolume, (key, value) =>
     {
-      Read(BlobKeys.EveryVolume, (key, value) => Core.Volumes.Load(BlobVolumeRecord.Decode(BlobKeys.ParseVolume(key), value)));
-      Read(BlobKeys.EveryStage, (key, value) => Stages.Track(key, BlobRecord.Decode(key, value)));
-      Read(BlobKeys.EveryUpload, (key, value) =>
-      {
-        if (BlobUploadRecord.Decode(key, value).Ephemeral)
-          ephemeral.Add(BlobKeys.ParseUpload(key));
-      });
-    }
-    catch (BlobCorruptionException error)
+      if (Core.TryDecode(key, value, static (key, value) => BlobVolumeRecord.Decode(BlobKeys.ParseVolume(key), value)) is { } volume)
+        Core.Volumes.Load(volume);
+      else
+        Core.Volumes.Rebuild(BlobKeys.ParseVolume(key), Core.Options.VolumeSize);
+    });
+    Read(BlobKeys.EveryStage, (key, value) =>
     {
-      throw new InvalidDataException($"Cannot load a damaged record of container '{Name}'.", error);
-    }
+      if (Core.TryDecode(key, value, BlobRecord.Decode) is { } stage)
+        Stages.Track(key, stage);
+      else
+        Stages.TrackDamaged(key);
+    });
+    Read(BlobKeys.EveryUpload, (key, value) =>
+    {
+      if (Core.TryDecode(key, value, BlobUploadRecord.Decode)?.Ephemeral == true)
+        ephemeral.Add(BlobKeys.ParseUpload(key));
+    });
     var totals = saved;
-    if (totals == null || Core.Volumes.LoadUse(totals.Volumes) != null)
+    if (totals == null || !totals.Volumes.All(use => Core.Volumes.CanHold(use.Number)))
     {
       CountedRecords = true;
-      totals = BlobTotals.Count(Core.Records, Name);
-      if (Core.Volumes.LoadUse(totals.Volumes) is { } missing)
-        throw new BlobCorruptionException($"A record in container '{Name}' references unavailable volume {missing}.");
+      totals = BlobTotals.Count(Core.Records);
+      foreach (var use in totals.Volumes)
+      {
+        if (Core.Volumes.CanHold(use.Number))
+          continue;
+        Core.Blobs.Logger.LogError($"Blobs of container '{Name}' use volume {use.Number}, which has no usable record. It is rebuilt from its file.");
+        Core.Volumes.Rebuild(use.Number, Core.Options.VolumeSize);
+      }
     }
+    Core.Volumes.LoadUse(totals.Volumes);
     Core.Counts.Load(totals);
+    Core.Damage.Load(totals.Damaged);
     foreach (var writeId in totals.Orphans)
       Core.QueueOrphan(writeId);
     foreach (var writeId in ephemeral)
@@ -149,14 +162,14 @@ internal sealed class BlobContainerStore
 
   /// <summary>
   /// Ends the store as the server shuts down, and returns what its records add up to; null if an operation still holds
-  /// it, or if its counts may differ from its records. The next start counts them then.
+  /// it, or if a change is unfinished. The next start counts them then.
   /// </summary>
   internal BlobTotals Close()
   {
     // Without the catalog's reference no operation can start, so nothing changes the records after this.
-    if (Interlocked.CompareExchange(ref references, 0, 1) != 1 || Core.NeedsRecount)
+    if (Interlocked.CompareExchange(ref references, 0, 1) != 1 || Core.HasUnfinishedChange)
       return null;
-    return Core.Counts.Save(Core.Volumes.Uses(), [.. Core.Orphans]);
+    return Core.Counts.Save(Core.Volumes.Uses(), [.. Core.Orphans], Core.Damage.Uncounted);
   }
 
   internal BlobContainerStatistics Statistics() => Core.Counts.Statistics(Name, Core.Volumes.StoredBytes());

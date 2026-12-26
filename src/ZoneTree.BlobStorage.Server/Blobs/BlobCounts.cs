@@ -45,9 +45,9 @@ internal sealed class BlobCounts(BlobStoreCore core)
     charged = new(bytes + versionBytes + uploadBytes, blobs);
   }
 
-  /// <summary>What the records add up to while no operation changes them, for the volumes' use and the orphans the store gives.</summary>
-  internal BlobTotals Save(BlobTotals.VolumeUse[] volumes, Guid[] orphans)
-      => new(new(blobs, bytes, versions, versionBytes, inlineBytes), volumes, PendingParts.Select(part => (part.Key, part.Value)).ToArray(), orphans);
+  /// <summary>What the records add up to while no operation changes them, for the volumes' use, the orphans and the damaged records the store gives.</summary>
+  internal BlobTotals Save(BlobTotals.VolumeUse[] volumes, Guid[] orphans, byte[][] damaged)
+      => new(new(blobs, bytes, versions, versionBytes, inlineBytes), volumes, PendingParts.Select(part => (part.Key, part.Value)).ToArray(), orphans, damaged);
 
   /// <summary>Counts a version in under a key: a blob for a blob's or a staged blob's key, an earlier version for one's.</summary>
   internal void Add(ReadOnlySpan<byte> key, BlobRecord record) => Count(key, record, 1);

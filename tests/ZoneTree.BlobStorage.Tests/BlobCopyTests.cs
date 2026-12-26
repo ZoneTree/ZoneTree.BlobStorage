@@ -236,4 +236,43 @@ public sealed class BlobCopyTests
     await host.RunRoundsAsync();
     Assert.That(await ReadAsync(files, "after"), Is.EqualTo(content));
   }
+
+  [Test]
+  public async Task ACopyWhoseSyncFailsKeepsItsParts([Values] bool appended)
+  {
+    await using var host = await TestServer.StartAsync(DataDirectory, new() { Synchronous = SynchronousMode.Full, DownloadLease = TestServer.TestLease });
+    var files = await host.Storage.CreateContainerAsync("files");
+    var content = Bytes(600_000, 80);
+    if (appended)
+      await files.AppendAsync("source", content);
+    else
+    {
+      var upload = await files.BeginUploadAsync("source");
+      await upload.UploadPartAsync(1, content);
+      await upload.CompleteAsync();
+    }
+
+    // The sync that would acknowledge the copy fails once the copy's record is stored.
+    var records = host.Store("files").Core.Records;
+    var metadata = host.Database.Metadata;
+    var syncs = metadata.Syncs;
+    metadata.Syncs = new FlushCoalescer(() =>
+    {
+      if (records.TryGet(BlobKeys.OfBlob("copy"), out _))
+        throw new IOException("Injected sync failure");
+      metadata.Tree.SyncWalAsync().GetAwaiter().GetResult();
+    });
+    await Assert.ThrowsAsync<IOException>(() => files.CopyAsync("source", "copy"));
+    metadata.Syncs = syncs;
+    Assert.That(host.Store("files").Core.Orphans, Is.Empty);
+
+    await Task.Delay(TestServer.TestLease * 2);
+    await host.RunRoundsAsync();
+    Assert.That(await ReadAsync(files, "copy"), Is.EqualTo(content));
+    await host.RestartAsync();
+    await Task.Delay(TestServer.TestLease * 2);
+    await host.RunRoundsAsync();
+    files = await host.Storage.GetContainerAsync("files");
+    Assert.That(await ReadAsync(files, "copy"), Is.EqualTo(content));
+  }
 }

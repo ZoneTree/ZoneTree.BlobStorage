@@ -1,5 +1,6 @@
 using System.Globalization;
 using ZoneTree.AbstractFileStream;
+using ZoneTree.Logging;
 
 namespace ZoneTree.BlobStorage.Server;
 
@@ -13,6 +14,8 @@ internal sealed partial class BlobDatabase
         name.Any(c => !char.IsAsciiLetterOrDigit(c) && c is not '-' and not '_' and not '.'))
       throw new ArgumentException("Expected a simple backup name.", nameof(name));
     using var held = await backups.EnterAsync(token).ConfigureAwait(false);
+    if (unavailable.Count != 0)
+      Logger.LogWarning($"Backup '{name}' leaves out the unavailable containers {string.Join(", ", unavailable)}.");
     var root = Path.Combine(DataDirectory, "backups");
     Directory.CreateDirectory(root);
     var target = Path.Combine(root, name);

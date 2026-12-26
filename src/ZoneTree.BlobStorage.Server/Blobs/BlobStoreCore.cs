@@ -18,7 +18,6 @@ internal sealed class BlobStoreCore
   long lastIntent;
   volatile bool deleted;
   volatile bool unfinished;
-  volatile bool miscounted;
 
   internal BlobStoreCore(BlobDatabase blobs, ContainerRecord record, BlobRecords records)
   {
@@ -28,6 +27,7 @@ internal sealed class BlobStoreCore
     Name = record.Name;
     Records = records;
     Counts = new BlobCounts(this);
+    Damage = new BlobDamage(record.Name, blobs.Logger);
     Volumes = new BlobVolumeRegistry(records, record.Name);
     Writer = new BlobVolumeWriter(blobs, Id, Volumes, ThrowIfUnfinished);
     Leases = new BlobDownloadLeases(Options.DownloadLease, Volumes);
@@ -52,6 +52,9 @@ internal sealed class BlobStoreCore
 
   internal BlobCounts Counts { get; }
 
+  /// <summary>The records that cannot be read, and what the container may not reclaim because of them.</summary>
+  internal BlobDamage Damage { get; }
+
   /// <summary>When the store opened, as <see cref="Environment.TickCount64"/> counts.</summary>
   internal long OpenedTicks { get; } = Environment.TickCount64;
 
@@ -66,12 +69,6 @@ internal sealed class BlobStoreCore
   /// over, and reclaims nothing.
   /// </summary>
   internal bool HasUnfinishedChange => unfinished;
-
-  /// <summary>
-  /// Whether the counts may differ from the records: after an unfinished change, or once a change replaced a record
-  /// that cannot be read, whose part of the counts is unknown.
-  /// </summary>
-  internal bool NeedsRecount => unfinished || miscounted;
 
   /// <summary>The versions whose parts no record holds any more.</summary>
   internal ICollection<Guid> Orphans => OrphanWrites.Keys;
@@ -110,38 +107,68 @@ internal sealed class BlobStoreCore
 
   /// <summary>Reads the record of the blob under a key; null if none is there.</summary>
   /// <exception cref="BlobCorruptionException">The record cannot be read.</exception>
-  internal BlobRecord Find(byte[] key) => Records.TryGet(key, out var value) ? BlobRecord.Decode(key, value) : null;
+  internal BlobRecord Find(byte[] key) => Records.TryGet(key, out var value) ? Decode(key, value, BlobRecord.Decode) : null;
 
-  /// <summary>
-  /// Reads the record a write replaces; null if no blob is under the key, or for a record that cannot be read, which
-  /// the write replaces as well. The next start counts the records again then.
-  /// </summary>
-  internal BlobRecord FindReplaced(byte[] key, out bool exists)
+  internal delegate T Decoder<T>(ReadOnlySpan<byte> key, byte[] value);
+
+  /// <summary>Decodes a record, and logs one that cannot be read before it throws.</summary>
+  /// <exception cref="BlobCorruptionException">The record cannot be read.</exception>
+  internal T Decode<T>(ReadOnlySpan<byte> key, byte[] value, Decoder<T> decode)
   {
-    exists = Records.TryGet(key, out var value);
-    if (!exists)
-      return null;
     try
     {
-      return BlobRecord.Decode(key, value);
+      return decode(key, value);
     }
-    catch (BlobCorruptionException error)
+    catch (BlobCorruptionException)
     {
-      miscounted = true;
-      Blobs.Logger.LogError($"The record that a write replaces in container '{Name}' is corrupt. The write replaces it.", error);
+      Damage.Report(key);
+      throw;
+    }
+  }
+
+  /// <summary>Decodes a record; null for one that cannot be read, which it logs.</summary>
+  internal T TryDecode<T>(ReadOnlySpan<byte> key, byte[] value, Decoder<T> decode) where T : class
+  {
+    try
+    {
+      return decode(key, value);
+    }
+    catch (BlobCorruptionException)
+    {
+      Damage.Report(key);
       return null;
     }
   }
 
+  /// <summary>
+  /// Reads the record a write replaces; null if no blob is under the key, or for a record that cannot be read, which
+  /// the write replaces as well.
+  /// </summary>
+  internal BlobRecord FindReplaced(byte[] key, out bool exists)
+  {
+    exists = Records.TryGet(key, out var value);
+    return exists ? TryDecode(key, value, BlobRecord.Decode) : null;
+  }
+
   /// <summary>The parts of a version, in the order of their numbers.</summary>
+  /// <exception cref="BlobCorruptionException">The record of a part cannot be read.</exception>
   internal SortedDictionary<int, BlobPartRecord> ReadParts(Guid writeId)
   {
     var parts = new SortedDictionary<int, BlobPartRecord>();
+    foreach (var (number, part) in FindParts(writeId))
+      parts[number] = part ?? throw new BlobCorruptionException($"The record of {BlobKeys.Describe(BlobKeys.OfPart(writeId, number))} is malformed.");
+    return parts;
+  }
+
+  /// <summary>The parts of a version, in the order of their numbers, with null for a record that cannot be read.</summary>
+  internal List<(int Number, BlobPartRecord Part)> FindParts(Guid writeId)
+  {
+    var parts = new List<(int, BlobPartRecord)>();
     var range = BlobKeys.PartsOf(writeId);
     using var iterator = Records.CreateIterator();
     iterator.Seek(range.Lower);
     while (iterator.Next() && range.Contains(iterator.CurrentKey))
-      parts[BlobKeys.ParsePart(iterator.CurrentKey).Number] = BlobPartRecord.Decode(iterator.CurrentKey, iterator.CurrentValue);
+      parts.Add((BlobKeys.ParsePart(iterator.CurrentKey).Number, TryDecode(iterator.CurrentKey, iterator.CurrentValue, BlobPartRecord.Decode)));
     return parts;
   }
 
@@ -422,28 +449,21 @@ internal sealed class BlobStoreCore
   }
 
   /// <summary>
-  /// What a key holds before a change, as the counts hold it: a blob's or a part's record; null for none, for a key
-  /// that counts nothing, and for a record that cannot be read, after which the next start counts the records again.
+  /// What a key holds before a change, as the counts hold it: a blob's or a part's record; null for none and for a key
+  /// that counts nothing. A record that cannot be read counts out as a blob or a part of no bytes. If the counts hold
+  /// its bytes, as they do for one damaged since, they stay until a start counts the records: too many bytes keep a
+  /// volume that nothing uses, too few would delete one in use.
   /// </summary>
   object ReadOld(byte[] key)
   {
     if (!Records.TryGet(key, out var value))
       return null;
-    try
+    return BlobKeys.KindOf(key) switch
     {
-      return BlobKeys.KindOf(key) switch
-      {
-        BlobKeys.Blob or BlobKeys.Version or BlobKeys.Stage => BlobRecord.Decode(key, value),
-        BlobKeys.Part => BlobPartRecord.Decode(key, value),
-        _ => null
-      };
-    }
-    catch (BlobCorruptionException error)
-    {
-      miscounted = true;
-      Blobs.Logger.LogError($"The record that a change replaces in container '{Name}' is corrupt. The change replaces it.", error);
-      return null;
-    }
+      BlobKeys.Blob or BlobKeys.Version or BlobKeys.Stage => TryDecode(key, value, BlobRecord.Decode) ?? BlobRecord.Unreadable,
+      BlobKeys.Part => TryDecode(key, value, BlobPartRecord.Decode) ?? BlobPartRecord.Unreadable,
+      _ => null
+    };
   }
 
   /// <summary>What a change adds to what the quota bounds, with what it changes of the parts of uploads that have not ended.</summary>
@@ -528,6 +548,8 @@ internal sealed class BlobStoreCore
     for (var index = 0; index < items.Count; ++index)
     {
       var item = items[index];
+      if (ReferenceEquals(olds[index], BlobRecord.Unreadable) || ReferenceEquals(olds[index], BlobPartRecord.Unreadable))
+        Damage.Clear(item.Key);
       switch (olds[index])
       {
         case BlobRecord old:

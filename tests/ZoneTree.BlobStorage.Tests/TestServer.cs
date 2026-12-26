@@ -14,6 +14,11 @@ internal sealed class TestServer(ZoneTreeBlobServerOptions options, string user)
   /// that writes records behind the server's back.
   /// </summary>
   internal bool DropsTotals { get; set; }
+  /// <summary>
+  /// Whether the saved totals may hold more bytes than the records, as they do once a record that was counted is
+  /// damaged; never fewer, which would let compaction delete bytes in use.
+  /// </summary>
+  internal bool DamagesRecords { get; set; }
   internal ZoneTreeBlobServer Server { get; private set; }
   internal BlobDatabase Database => Server.Database;
   internal ZoneTreeBlobClient Storage { get; private set; }
@@ -73,7 +78,7 @@ internal sealed class TestServer(ZoneTreeBlobServerOptions options, string user)
       return;
     }
     var containers = new List<ContainerRecord>();
-    metadata.ReadContainers(containers.Add, _ => { });
+    metadata.ReadContainers(containers.Add, _ => { }, _ => { });
     foreach (var container in containers)
     {
       if (!metadata.Tree.TryGet(BlobMetadata.TotalsKey(container.Id), out var bytes))
@@ -87,7 +92,15 @@ internal sealed class TestServer(ZoneTreeBlobServerOptions options, string user)
           continue;
       }
       var saved = BlobTotals.Decode(bytes);
-      var counted = BlobTotals.Count(records, container.Name);
+      var counted = BlobTotals.Count(records);
+      if (DamagesRecords)
+      {
+        Assert.That((saved.Used.Blobs, saved.Used.Versions), Is.EqualTo((counted.Used.Blobs, counted.Used.Versions)), container.Name);
+        Assert.That(saved.Used.Bytes, Is.GreaterThanOrEqualTo(counted.Used.Bytes), container.Name);
+        foreach (var volume in counted.Volumes)
+          Assert.That(saved.Volumes.Single(other => other.Number == volume.Number).Live, Is.GreaterThanOrEqualTo(volume.Live), container.Name);
+        continue;
+      }
       Assert.That(saved.Used, Is.EqualTo(counted.Used), container.Name);
       Assert.That(saved.Volumes.Select(volume => (volume.Number, volume.Live)),
           Is.EquivalentTo(counted.Volumes.Select(volume => (volume.Number, volume.Live))), container.Name);
@@ -95,8 +108,18 @@ internal sealed class TestServer(ZoneTreeBlobServerOptions options, string user)
       foreach (var volume in counted.Volumes)
         Assert.That(saved.Volumes.Single(other => other.Number == volume.Number).Reached, Is.GreaterThanOrEqualTo(volume.Reached), container.Name);
       Assert.That(saved.Uploads.Where(upload => upload.Bytes != 0), Is.EquivalentTo(counted.Uploads.Where(upload => upload.Bytes != 0)), container.Name);
-      Assert.That(saved.Orphans, Is.SupersetOf(counted.Orphans), container.Name);
+      // An upload that was aborted before its first part is an orphan of no parts.
+      Assert.That(saved.Orphans.Where(writeId => HasParts(records, writeId)), Is.EquivalentTo(counted.Orphans), container.Name);
+      Assert.That(saved.Damaged, Is.EquivalentTo(counted.Damaged), container.Name);
     }
+  }
+
+  static bool HasParts(BlobRecords records, Guid writeId)
+  {
+    var range = BlobKeys.PartsOf(writeId);
+    using var parts = records.CreateIterator();
+    parts.Seek(range.Lower);
+    return parts.Next() && range.Contains(parts.CurrentKey);
   }
 
   internal async Task RestartAsync()
