@@ -10,6 +10,58 @@ public sealed class DurabilityTests
   [TearDown]
   public void Delete() => root.Delete(true);
 
+  [Test]
+  public async Task WritesDuringAFlushShareTheNextFlushAndItsFailure()
+  {
+    var timeout = TimeSpan.FromSeconds(10);
+    var started = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+    using var release = new ManualResetEventSlim();
+    var calls = 0;
+    var flusher = new FlushCoalescer(() =>
+    {
+      switch (Interlocked.Increment(ref calls))
+      {
+        case 1:
+          started.SetResult();
+          if (!release.Wait(timeout))
+            throw new TimeoutException();
+          break;
+        case 2:
+          throw new IOException("Flush failed");
+      }
+    });
+
+    var first = flusher.FlushAsync(1024);
+    await started.Task.WaitAsync(timeout);
+    var second = flusher.FlushAsync(1024);
+    var third = flusher.FlushAsync(1024 * 1024);
+    release.Set();
+
+    await first.WaitAsync(timeout);
+    Assert.That(second, Is.SameAs(third));
+    await Assert.ThrowsAsync<IOException>(() => second.WaitAsync(timeout));
+    await flusher.FlushAsync(1024).WaitAsync(timeout);
+    Assert.That(calls, Is.EqualTo(3));
+  }
+
+  [Test]
+  public async Task ConcurrentWritersOnlyCompleteAfterAFlushCoversTheirWrite()
+  {
+    var written = 0;
+    var durable = 0;
+    var flusher = new FlushCoalescer(() => Volatile.Write(ref durable, Volatile.Read(ref written)));
+    var writers = Enumerable.Range(1, 16).Select(async writer =>
+    {
+      for (var i = 0; i < 100; ++i)
+      {
+        var write = Interlocked.Increment(ref written);
+        await flusher.FlushAsync(writer * 1024);
+        Assert.That(Volatile.Read(ref durable), Is.GreaterThanOrEqualTo(write));
+      }
+    });
+    await Task.WhenAll(writers).WaitAsync(TimeSpan.FromSeconds(10));
+  }
+
   [TestCase(SynchronousMode.Normal)]
   [TestCase(SynchronousMode.Full)]
   public async Task ClientsAndHostCanSyncCompletedWritesAcrossContainersWithoutCheckpointing(SynchronousMode mode)

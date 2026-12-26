@@ -56,7 +56,6 @@ static async Task CheckVolumeAsync(string directory)
   try
   {
     await volume.WriteAsync(BlobVolume.HeaderSize, header, payload, default);
-    await volume.FlushAsync();
     volume.Seal(-1);
   }
   finally

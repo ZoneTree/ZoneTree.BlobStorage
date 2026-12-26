@@ -91,8 +91,6 @@ internal sealed class LocalVolumes : IDisposable
     Interlocked.Add(ref bytesWritten, payload.Length);
   }
 
-  internal Task FlushAsync(long container, long number) => Required(container, number).FlushAsync();
-
   internal long Seal(long container, long number, long end) => Required(container, number).Seal(end);
 
   BlobVolume Required(long container, long number)

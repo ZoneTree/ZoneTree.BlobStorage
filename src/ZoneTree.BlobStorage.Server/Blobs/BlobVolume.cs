@@ -160,7 +160,7 @@ internal sealed class BlobVolume
       Delete();
   }
 
-  /// <summary>Writes an extent at the place its writer reserved.</summary>
+  /// <summary>Writes and flushes an extent at the place its writer reserved.</summary>
   /// <exception cref="InvalidOperationException">The volume is sealed, or being deleted.</exception>
   internal async ValueTask WriteAsync(long offset, ReadOnlyMemory<byte> header, ReadOnlyMemory<byte> payload, CancellationToken cancellationToken)
   {
@@ -192,6 +192,7 @@ internal sealed class BlobVolume
     try
     {
       await File.WriteAsync(offset, header, payload, cancellationToken).ConfigureAwait(false);
+      await Flusher.FlushAsync(header.Length + payload.Length).ConfigureAwait(false);
       long current;
       while ((current = Interlocked.Read(ref written)) < end && Interlocked.CompareExchange(ref written, end, current) != current)
       {
@@ -215,9 +216,6 @@ internal sealed class BlobVolume
     }
     Truncate(truncate);
   }
-
-  /// <summary>Makes the writes that completed before the call durable.</summary>
-  internal Task FlushAsync() => Flusher.FlushAsync();
 
   internal int Read(long offset, Span<byte> buffer) => File.Read(offset, buffer);
 

@@ -50,9 +50,14 @@ It leaves the mutable segment open and does not start a checkpoint.
 The policy covers uploads, multipart operations, appends, copies, renames,
 staging, version changes and deletes. Inline bytes use the WAL with their
 metadata. For volume-backed writes, both modes flush each new extent before
-publishing its reference. Concurrent writes to the same volume can share a
-flush. A power failure in `normal` mode can still lose the metadata pointing
-to those bytes.
+publishing its reference. A power failure in `normal` mode can still lose
+the metadata pointing to those bytes.
+
+Concurrent writers to one volume share a flush. After a flush takes at
+least 2 ms, the worker can wait once with a 1 ms timeout for the previous
+number of writers to return. It starts sooner when the group fills or
+1 MiB is ready. This can add a short wait when a burst ends. Writes that
+finish during a flush always wait for the next one.
 
 Catalog changes, including permissions and container deletion, and changes to
 stored accounts always wait for a sync. Compaction syncs replacement references
