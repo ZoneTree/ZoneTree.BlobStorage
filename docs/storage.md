@@ -36,9 +36,10 @@ has identical blob names.
 segments. A multi-key change records an intent first. Recovery finishes
 any remaining intents before rebuilding usage and quota counts.
 
-If a metadata write fails, it may or may not have been stored. The container
-then refuses changes and reclaims no space until the server restarts. Blobs
-stay readable. The restart recovers the change or the state before it.
+If a metadata write fails and the server is certain that it stored nothing,
+the container continues to work. If the outcome is uncertain, the container
+refuses changes and reclaims no space until the server restarts. Blobs stay
+readable. The restart recovers the change or the state before it.
 
 ### Write durability
 

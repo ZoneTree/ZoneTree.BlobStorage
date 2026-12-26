@@ -1,5 +1,6 @@
 using System.Net;
 using ZoneTree.BlobStorage.Client;
+using ZoneTree.Logging;
 
 namespace ZoneTree.BlobStorage.Server.Tests;
 
@@ -12,11 +13,12 @@ internal sealed class TestServer(ZoneTreeBlobServerOptions options, string user)
   internal ZoneTreeBlobClient Storage { get; private set; }
 
   internal static async Task<TestServer> StartAsync(string path, BlobStorageOptions settings = null, int maxUploads = 128, string user = "ops",
-      int maxHandlers = ZoneTreeBlobServerOptions.DefaultMaxConcurrentHandlers)
+      int maxHandlers = ZoneTreeBlobServerOptions.DefaultMaxConcurrentHandlers, IZoneTreeLogger logger = null)
   {
     var host = new TestServer(new ZoneTreeBlobServerOptions
     {
       DataDirectory = path,
+      Logger = logger ?? new ConsoleLogger(),
       EndPoints = [new IPEndPoint(IPAddress.Loopback, 0)],
       Storage = settings ?? new BlobStorageOptions { CompactionInterval = TimeSpan.FromHours(1), DownloadLease = TestLease },
       MaxUploadsPerConnection = maxUploads,

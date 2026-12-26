@@ -28,7 +28,7 @@ internal sealed class BlobStoreCore
     Records = records;
     Counts = new BlobCounts(this);
     Volumes = new BlobVolumeRegistry(records, record.Name);
-    Writer = new BlobVolumeWriter(blobs, Id, Volumes);
+    Writer = new BlobVolumeWriter(blobs, Id, Volumes, ThrowIfUnfinished);
     Leases = new BlobDownloadLeases(Options.DownloadLease, Volumes);
   }
 
@@ -367,7 +367,16 @@ internal sealed class BlobStoreCore
     }
     catch (Exception error)
     {
-      Blobs.Logger.LogError($"The {BlobKeys.Describe(key)} of container '{Name}' cannot be read after a write of it failed.", error);
+      // The store ends its changes before anything else can fail, as the host's logger can.
+      unfinished = true;
+      try
+      {
+        Blobs.Logger.LogError($"The {BlobKeys.Describe(key)} of container '{Name}' cannot be read after a write of it failed.", error);
+      }
+      catch (Exception)
+      {
+        // The caller reports the write's own error.
+      }
       return true;
     }
   }

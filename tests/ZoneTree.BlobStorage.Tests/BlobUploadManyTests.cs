@@ -1,6 +1,7 @@
 using System.Reflection;
 using ZoneTree.BlobStorage.Client;
 using ZoneTree.BlobStorage.Protocol;
+using ZoneTree.Logging;
 
 namespace ZoneTree.BlobStorage.Server.Tests;
 
@@ -57,10 +58,31 @@ public sealed class BlobUploadManyTests
     Assert.That((await ReadAsync(files, "a")).AsSpan().SequenceEqual(Bytes(size, 2)), Is.True);
   }
 
-  [Test]
-  public async Task AnIntentWhoseWriteFailedIsNotReplayedOverALaterWrite()
+  /// <summary>A logger that fails to report that a record cannot be read.</summary>
+  sealed class FailingLogger : IZoneTreeLogger
   {
-    await using var host = await TestServer.StartAsync(root.FullName, new() { Synchronous = SynchronousMode.Full });
+    readonly ConsoleLogger console = new();
+    internal int Failures;
+    public ZoneTreeLogLevel Level { get => console.Level; set => console.Level = value; }
+    public bool IsEnabled(ZoneTreeLogLevel level) => console.IsEnabled(level);
+
+    public void Log(ZoneTreeLogLevel level, string message, Exception exception = null)
+    {
+      if (message.Contains("cannot be read after a write"))
+      {
+        ++Failures;
+        throw new IOException("Injected log failure");
+      }
+      console.Log(level, message, exception);
+    }
+  }
+
+  [Test]
+  public async Task AnIntentWhoseWriteFailedIsNotReplayedOverALaterWrite([Values] bool readAndLogFail)
+  {
+    var logger = new FailingLogger();
+    await using var host = await TestServer.StartAsync(root.FullName, new() { Synchronous = SynchronousMode.Full }, logger: logger);
+    var failed = false;
     var files = await host.Storage.CreateContainerAsync("files", new() { Versioning = true });
     await files.UploadAsync("a", Bytes(10, 1));
     var store = host.Store("files");
@@ -68,15 +90,77 @@ public sealed class BlobUploadManyTests
     await FailingTree.RunAsync(store, async () => await Assert.ThrowsAsync<IOException>(() => files.UploadAsync("a", Bytes(20, 2))),
         after: written =>
         {
-          if (BlobKeys.EveryIntent.Contains(written))
-            throw new IOException("Injected");
+          if (!BlobKeys.EveryIntent.Contains(written))
+            return;
+          failed = true;
+          throw new IOException("Injected");
+        },
+        beforeRead: () =>
+        {
+          if (failed && readAndLogFail)
+            throw new IOException("Injected read failure");
         });
+    Assert.That(logger.Failures, Is.EqualTo(readAndLogFail ? 1 : 0));
     Assert.That(store.Core.HasUnfinishedChange, Is.True);
     await Assert.ThrowsAsync<InvalidOperationException>(() => files.UploadAsync("a", Bytes(30, 3)));
     await host.RestartAsync();
     files = await host.Storage.GetContainerAsync("files");
     Assert.That(await ReadAsync(files, "a"), Is.EqualTo(Bytes(20, 2)));
     Assert.That(await files.UploadManyAsync([new("a", Bytes(30, 3))]), Has.Count.EqualTo(1));
+  }
+
+  /// <summary>The bytes written to a container's volumes, those no record points at included.</summary>
+  static long WrittenBytes(TestServer host, BlobContainerStore store)
+      => store.Core.Volumes.Snapshot().Sum(volume => host.Database.Volumes.Find(store.Id, volume.Record.Number)?.Length ?? 0);
+
+  /// <summary>Gives zeros, and runs an action once it gave the first half of them.</summary>
+  sealed class InterruptedStream(int length, Func<Task> halfway) : MemoryStream(new byte[length])
+  {
+    bool interrupted;
+
+    public override async ValueTask<int> ReadAsync(Memory<byte> buffer, CancellationToken cancellationToken = default)
+    {
+      if (Position < Length / 2)
+        return Read(buffer.Span[..(int)Math.Min(buffer.Length, Length / 2 - Position)]);
+      if (!interrupted)
+      {
+        interrupted = true;
+        await halfway();
+      }
+      return Read(buffer.Span);
+    }
+  }
+
+  [Test]
+  public async Task AWriteUnderWayStoresNoMoreBytesOnceItsContainerTakesNoChanges([Values] bool append)
+  {
+    await using var host = await TestServer.StartAsync(root.FullName);
+    var files = await host.Storage.CreateContainerAsync("files");
+    var core = host.Store("files").Core;
+    var bytes = 0L;
+    using var content = new InterruptedStream(48 * 1024 * 1024, async () =>
+    {
+      // The pieces sent before go to their end first.
+      for (var before = -1L; before != (bytes = WrittenBytes(host, host.Store("files"))); await Task.Delay(300))
+        before = bytes;
+      await FailingTree.RunAsync(host.Store("files"), async () => await Assert.ThrowsAsync<IOException>(() => files.UploadAsync("small", Bytes(10, 1))),
+          after: _ => throw new IOException("Injected"));
+      Assert.That(core.HasUnfinishedChange, Is.True);
+    });
+    if (append)
+      await Assert.ThrowsAsync<InvalidOperationException>(() => files.AppendAsync("log", content));
+    else
+    {
+      var upload = await files.BeginUploadAsync("parts");
+      await Assert.ThrowsAsync<InvalidOperationException>(() => upload.UploadPartAsync(1, content));
+    }
+    Assert.That(bytes, Is.GreaterThan(8 * 1024 * 1024));
+    Assert.That(WrittenBytes(host, host.Store("files")), Is.EqualTo(bytes));
+
+    // Copies and compaction write extents one by one through the same writer.
+    using var holds = new BlobVolumeHolds();
+    var header = BlobExtentFormat.CreateHeader(BlobKeys.OfBlob("copy"), Guid.NewGuid(), 0, Bytes(10, 1));
+    await Assert.ThrowsAsync<InvalidOperationException>(() => core.Writer.AppendAsync(header, Bytes(10, 1), holds, default));
   }
 
   /// <summary>A write of 20 records that fails at one of them, before the tree takes it or after.</summary>
@@ -105,12 +189,12 @@ public sealed class BlobUploadManyTests
     await VerifyAsync(counted: stored == 0);
     if (stored != 0)
     {
-      var bytes = host.Store("files").Core.Volumes.StoredBytes();
+      var bytes = WrittenBytes(host, host.Store("files"));
       await Assert.ThrowsAsync<InvalidOperationException>(() => files.UploadManyAsync(blobs));
       await Assert.ThrowsAsync<InvalidOperationException>(() => files.UploadAsync("20", Bytes(10_000, 1)));
       await Assert.ThrowsAsync<InvalidOperationException>(() => upload.UploadPartAsync(1, Bytes(10_000, 1)));
       await Assert.ThrowsAsync<InvalidOperationException>(() => upload.UploadPartAsync(1, Bytes(5_000_000, 1)));
-      Assert.That(host.Store("files").Core.Volumes.StoredBytes(), Is.EqualTo(bytes), "A write that is refused stores no bytes.");
+      Assert.That(WrittenBytes(host, host.Store("files")), Is.EqualTo(bytes), "A write that is refused stores no bytes.");
       await host.RestartAsync();
       files = await host.Storage.GetContainerAsync("files");
       await VerifyAsync(counted: true);

@@ -214,6 +214,9 @@ internal sealed class BlobService
         store = entry.Store;
       }
       using var lease = store?.Acquire();
+      // Content is refused before it is received.
+      if (call.Content != null)
+        store.Core.ThrowUnlessWritable();
       var fields = call.Request.Read(ref reader);
       reader.EnsureEnd();
       var context = new BlobRequest(session, name, store, (id, writer));

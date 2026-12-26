@@ -3,7 +3,11 @@ using ZoneTree.Logging;
 
 namespace ZoneTree.BlobStorage.Server;
 
-internal sealed class BlobVolumeWriter(BlobDatabase blobs, long container, BlobVolumeRegistry registry)
+/// <summary>
+/// Writes the extents of a container's blobs, parts and copies to its volumes. It refuses them once the container takes
+/// no more changes, as no record would point at them.
+/// </summary>
+internal sealed class BlobVolumeWriter(BlobDatabase blobs, long container, BlobVolumeRegistry registry, Action throwIfUnfinished)
 {
   // A race with another writer filling a volume costs no I/O attempt.
   const int Attempts = 3;
@@ -21,6 +25,7 @@ internal sealed class BlobVolumeWriter(BlobDatabase blobs, long container, BlobV
     while (true)
     {
       cancellationToken.ThrowIfCancellationRequested();
+      throwIfUnfinished();
       var volume = Current();
       if (!volume.TryReserve(length, out var offset))
       {
