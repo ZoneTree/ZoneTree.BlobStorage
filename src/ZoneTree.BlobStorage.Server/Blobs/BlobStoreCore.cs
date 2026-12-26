@@ -310,11 +310,13 @@ internal sealed class BlobStoreCore
   void ApplyWithIntent(AdmittedChange change)
   {
     var intended = false;
+    byte[] intent = null, intentValue = null;
     try
     {
       var encoded = change.Items.Select((item, index) => (item.Key, change.Encoded[index])).ToArray();
-      var intent = BlobKeys.OfIntent(Interlocked.Increment(ref lastIntent));
-      Records.Upsert(intent, BlobChanges.EncodeIntent(encoded));
+      intent = BlobKeys.OfIntent(Interlocked.Increment(ref lastIntent));
+      intentValue = BlobChanges.EncodeIntent(encoded);
+      Records.Upsert(intent, intentValue);
       // The intent holds the whole change from here on: a store that opens on it finishes it.
       intended = true;
       foreach (var (key, value) in encoded)
@@ -323,7 +325,9 @@ internal sealed class BlobStoreCore
     }
     catch
     {
-      // The intent holds the change: the store that opens next finishes it, and this one takes no other.
+      // The intent holds the change: the store that opens next finishes it, and this one takes no other, which that
+      // would write over. The records can hold an intent whose write failed as well.
+      intended = intended || intentValue != null && Holds(intent, intentValue);
       if (intended)
         unfinished = true;
       Settle(change, intended);

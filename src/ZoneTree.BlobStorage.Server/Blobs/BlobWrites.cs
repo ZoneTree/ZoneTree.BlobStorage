@@ -35,6 +35,12 @@ internal sealed class BlobWrites(BlobStoreCore core, BlobVersions versions) : Bl
   /// <summary>The most records of a batch that go in one write. It holds the locks of all of them, which other blobs share.</summary>
   const int CommitGroup = 64;
 
+  /// <summary>The most entries a group of a batch passes over because their locks are held, before it goes without them.</summary>
+  const int MostPassedOver = 16;
+
+  /// <summary>A blob of a batch whose bytes are stored and whose record is not yet.</summary>
+  readonly record struct PreparedWrite(byte[] Key, BlobConditions Conditions, BlobRecordValues Values);
+
   /// <summary>Stores a blob from bytes the request carries: in its record when small, else in volume extents.</summary>
   internal async Task<BlobProperties> PutAsync(string name, BlobUploadOptions options, string checksum, ReadOnlyMemory<byte> content,
       CancellationToken cancellationToken)
@@ -53,7 +59,7 @@ internal sealed class BlobWrites(BlobStoreCore core, BlobVersions versions) : Bl
   internal async Task<WireUploadOutcome[]> PutManyAsync(WireUploadEntry[] entries, CancellationToken cancellationToken)
   {
     var outcomes = new WireUploadOutcome[entries.Length];
-    var values = new BlobRecordValues[entries.Length];
+    var writes = new PreparedWrite[entries.Length];
     // The volumes stay open until the records point at the extents, so compaction cannot retire them first.
     var holds = new BlobVolumeHolds[entries.Length];
 
@@ -63,7 +69,8 @@ internal sealed class BlobWrites(BlobStoreCore core, BlobVersions versions) : Bl
       try
       {
         var key = CheckPut(name, options);
-        values[index] = await PrepareAsync(key, options, checksum, content, link: null, holds[index] = new(), cancellationToken).ConfigureAwait(false);
+        writes[index] = new(key, options?.Conditions,
+            await PrepareAsync(key, options, checksum, content, link: null, holds[index] = new(), cancellationToken).ConfigureAwait(false));
       }
       catch (Exception error) when (WireErrors.IsRefusal(error))
       {
@@ -88,7 +95,13 @@ internal sealed class BlobWrites(BlobStoreCore core, BlobVersions versions) : Bl
         if (outcomes[index].ErrorCode == null)
           pending.Add(index);
       while (pending.Count != 0)
-        await CommitSomeAsync(entries, values, pending, outcomes, cancellationToken).ConfigureAwait(false);
+      {
+        // The entries a group passes over wait until the others are done.
+        var passed = new List<int>();
+        for (var next = 0; next < pending.Count;)
+          next = await CommitGroupAsync(writes, pending, next, passed, outcomes, cancellationToken).ConfigureAwait(false);
+        pending = passed;
+      }
     }
     finally { BlobVolumeHolds.DisposeAll(holds); }
     await SyncIfFullAsync(cancellationToken).ConfigureAwait(false);
@@ -96,42 +109,41 @@ internal sealed class BlobWrites(BlobStoreCore core, BlobVersions versions) : Bl
   }
 
   /// <summary>
-  /// Replaces some of the blobs of the pending entries, where their conditions hold, in one write, and takes them from
-  /// the list. It waits for the lock of the first alone, and adds others whose locks are free: waiting for one lock while
-  /// it holds many would hold up every other writer. A name given twice is left for a later write.
+  /// Replaces the blobs of a group of the pending entries, from the next one on, where their conditions hold, in one
+  /// write. Returns where the group after it begins. It waits for the lock of the first alone, and passes over those
+  /// whose locks are held: waiting for one lock while it holds many would hold up every other writer. A name given
+  /// twice is passed over as well, so it is written twice.
   /// </summary>
-  async Task CommitSomeAsync(WireUploadEntry[] entries, BlobRecordValues[] values, List<int> pending, WireUploadOutcome[] outcomes,
+  async Task<int> CommitGroupAsync(PreparedWrite[] writes, List<int> pending, int next, List<int> passed, WireUploadOutcome[] outcomes,
       CancellationToken cancellationToken)
   {
-    var group = new List<(int Index, byte[] Key, BlobRecord Stored)>(CommitGroup);
-    var firstKey = BlobKeys.OfBlob(entries[pending[0]].Name);
-    using (await Records.LockAsync(firstKey, cancellationToken).ConfigureAwait(false))
+    var group = new List<(int Index, BlobRecord Stored)>(CommitGroup);
+    using (await Records.LockAsync(writes[pending[next]].Key, cancellationToken).ConfigureAwait(false))
     {
       // From here on nothing awaits, so the thread that takes the other locks releases them.
       var locks = new List<HybridLockScope>(CommitGroup);
       try
       {
-        group.Add((pending[0], firstKey, null));
-        var left = 0;
-        for (var i = 1; i < pending.Count; ++i)
+        group.Add((pending[next++], null));
+        for (var most = passed.Count + MostPassedOver; next < pending.Count && group.Count < CommitGroup && passed.Count < most; ++next)
         {
-          if (group.Count < CommitGroup && BlobKeys.OfBlob(entries[pending[i]].Name) is var key && Records.TryLock(key, out var held))
+          if (Records.TryLock(writes[pending[next]].Key, out var held))
           {
             locks.Add(held);
-            group.Add((pending[i], key, null));
+            group.Add((pending[next], null));
           }
           else
-            pending[left++] = pending[i];
+            passed.Add(pending[next]);
         }
-        pending.RemoveRange(left, pending.Count - left);
         Core.ThrowIfDeleted();
         Core.ApplyMany(group.Count, i =>
         {
-          var (index, key, _) = group[i];
+          var index = group[i].Index;
+          var (key, conditions, values) = writes[index];
           var existing = Core.FindReplaced(key, out _);
-          BlobStoreCore.Check(entries[index].Options?.Conditions, existing, key);
-          var stored = values[index].Build(existing);
-          group[i] = (index, key, stored);
+          BlobStoreCore.Check(conditions, existing, key);
+          var stored = values.Build(existing);
+          group[i] = (index, stored);
           return versions.Replace(new BlobChanges(), key, existing, stored, stored.ModifiedTicks);
         }, (i, error) =>
         {
@@ -145,13 +157,14 @@ internal sealed class BlobWrites(BlobStoreCore core, BlobVersions versions) : Bl
           held.Dispose();
       }
     }
-    foreach (var (index, _, stored) in group)
+    foreach (var (index, stored) in group)
     {
       if (stored == null)
         continue;
       Counts.Uploaded(stored.Size);
       outcomes[index] = new(stored.Properties(null, null, null), null, null);
     }
+    return next;
   }
 
   /// <summary>Checks a request to store a blob before any of its bytes are, and returns the blob's key.</summary>

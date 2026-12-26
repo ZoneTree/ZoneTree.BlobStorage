@@ -121,10 +121,20 @@ internal sealed class WireCall<TRequest, TReply>(string service, string name, Wi
       });
 
   /// <summary>Reads the reply of the call.</summary>
+  /// <exception cref="InvalidDataException">The reply is malformed. The server did what the call asks for.</exception>
   internal TReply ReadReply(ReadOnlyMemory<byte> reply)
   {
     var reader = new FormatReader(reply);
-    var value = Reply.Read(ref reader);
+    TReply value;
+    try
+    {
+      value = Reply.Read(ref reader);
+    }
+    catch (ArgumentException error)
+    {
+      // As for a time out of range, which is no fault of the call's arguments.
+      throw new InvalidDataException("A reply holds a value out of range.", error);
+    }
     reader.EnsureEnd();
     return value;
   }

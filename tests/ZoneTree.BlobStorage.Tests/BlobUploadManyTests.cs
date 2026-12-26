@@ -33,40 +33,9 @@ public sealed class BlobUploadManyTests
   static SemaphoreSlim BudgetOf(ZoneTreeBlobClient client)
       => (SemaphoreSlim)typeof(ZoneTreeBlobClient).GetProperty("BatchesAhead", BindingFlags.Instance | BindingFlags.NonPublic).GetValue(client);
 
-  /// <summary>Fails chosen writes of a container's metadata, before they reach the tree. Writes of many records always fail.</summary>
-  class FailingTree : DispatchProxy
-  {
-    IZoneTree<byte[], byte[]> tree;
-    Func<byte[], bool> fails;
-
-    internal static IDisposable Install(BlobContainerStore store, Func<byte[], bool> fails)
-    {
-      var field = typeof(BlobRecords).GetField("tree", BindingFlags.Instance | BindingFlags.NonPublic);
-      var records = store.Core.Records;
-      var tree = (IZoneTree<byte[], byte[]>)field.GetValue(records);
-      var proxy = Create<IZoneTree<byte[], byte[]>, FailingTree>();
-      ((FailingTree)(object)proxy).tree = tree;
-      ((FailingTree)(object)proxy).fails = fails;
-      field.SetValue(records, proxy);
-      return new Restore(() => field.SetValue(records, tree));
-    }
-
-    sealed class Restore(Action action) : IDisposable
-    {
-      public void Dispose() => action();
-    }
-
-    protected override object Invoke(MethodInfo method, object[] args)
-    {
-      if (method.Name == "Upsert" && fails((byte[])args[0]))
-        throw new IOException("Injected write failure");
-      return method.Invoke(tree, BindingFlags.DoNotWrapExceptions, null, args, null);
-    }
-  }
-
-  [TestCase(10)]
-  [TestCase(300_000)]
-  public async Task AFailureAfterAnOverwriteIsCommittedDoesNotReportItsBlobAsNotStored(int size)
+  [Test]
+  public async Task AFailureAfterAnOverwriteIsCommittedDoesNotReportItsBlobAsNotStored(
+      [Values(10, 300_000, 5_000_000)] int size, [Values] bool storageErrorIsAnArgumentException)
   {
     await using var host = await TestServer.StartAsync(root.FullName, new() { Synchronous = SynchronousMode.Full });
     var files = await host.Storage.CreateContainerAsync("files", new() { Versioning = true });
@@ -74,31 +43,110 @@ public sealed class BlobUploadManyTests
     var store = host.Store("files");
     var key = BlobKeys.OfBlob("a");
     // An overwrite that keeps the version before writes an intent, which commits it, and then its records.
-    using (FailingTree.Install(store, written => written.AsSpan().EndsWith(key)))
-      await Assert.ThrowsAsync<IOException>(() => files.UploadManyAsync([new("a", Bytes(size, 2))]));
+    await FailingTree.RunAsync(store, async () => await Assert.ThrowsAsync<IOException>(() => files.UploadManyAsync([new("a", Bytes(size, 2))])),
+        before: written =>
+        {
+          if (written.AsSpan().SequenceEqual(key))
+            throw storageErrorIsAnArgumentException ? new ArgumentException("Injected") : new IOException("Injected");
+        });
     Assert.That(store.Core.HasUnfinishedChange, Is.True);
     // The container takes no more writes until it recovers, which says nothing about the blobs either.
-    await Assert.ThrowsAsync<InvalidOperationException>(() => files.UploadManyAsync([new("b", Bytes(size, 3))]));
+    await Assert.ThrowsAsync<InvalidOperationException>(() => files.UploadManyAsync([new("b", Bytes(10, 3))]));
     await host.RestartAsync();
     files = await host.Storage.GetContainerAsync("files");
-    Assert.That(await ReadAsync(files, "a"), Is.EqualTo(Bytes(size, 2)));
+    Assert.That((await ReadAsync(files, "a")).AsSpan().SequenceEqual(Bytes(size, 2)), Is.True);
   }
 
   [Test]
-  public async Task AFailedWriteOfManyRecordsFailsTheUploadAndLeavesTheCountsRight()
+  public async Task AnIntentWhoseWriteFailedIsNotReplayedOverALaterWrite()
+  {
+    await using var host = await TestServer.StartAsync(root.FullName, new() { Synchronous = SynchronousMode.Full });
+    var files = await host.Storage.CreateContainerAsync("files", new() { Versioning = true });
+    await files.UploadAsync("a", Bytes(10, 1));
+    var store = host.Store("files");
+    // The tree takes the intent before its write fails, so the store that opens next finds it.
+    await FailingTree.RunAsync(store, async () => await Assert.ThrowsAsync<IOException>(() => files.UploadAsync("a", Bytes(20, 2))),
+        after: written =>
+        {
+          if (BlobKeys.EveryIntent.Contains(written))
+            throw new IOException("Injected");
+        });
+    Assert.That(store.Core.HasUnfinishedChange, Is.True);
+    await Assert.ThrowsAsync<InvalidOperationException>(() => files.UploadAsync("a", Bytes(30, 3)));
+    await host.RestartAsync();
+    files = await host.Storage.GetContainerAsync("files");
+    Assert.That(await ReadAsync(files, "a"), Is.EqualTo(Bytes(20, 2)));
+    Assert.That(await files.UploadManyAsync([new("a", Bytes(30, 3))]), Has.Count.EqualTo(1));
+  }
+
+  [Test]
+  public async Task AWriteOfManyRecordsThatFailsPartwayCountsThoseItStored([Values] bool afterTheTreeTookIt)
   {
     await using var host = await TestServer.StartAsync(root.FullName);
     var files = await host.Storage.CreateContainerAsync("files");
     await host.Storage.SetContainerQuotaAsync("files", new BlobContainerQuota { MaximumBlobs = 20 });
     var blobs = Enumerable.Range(0, 20).Select(i => new BlobUploadContent($"{i}", Bytes(i % 2 == 0 ? 10 : 10_000, i))).ToArray();
     var store = host.Store("files");
-    using (FailingTree.Install(store, _ => false))
-      Assert.That(await Assert.CatchAsync(() => files.UploadManyAsync(blobs)), Is.Not.InstanceOf<BlobUploadManyException>());
-    Assert.That((await files.GetStatisticsAsync()).Blobs, Is.Zero);
-    Assert.That(store.Core.Volumes.Snapshot().Sum(volume => volume.Live), Is.Zero);
-    // The room the quota reserved is free again.
+    var written = 0;
+    void FailTheEleventh(byte[] key)
+    {
+      if (BlobKeys.KindOf(key) == BlobKeys.Blob && ++written == 11)
+        throw new IOException("Injected");
+    }
+    await FailingTree.RunAsync(store, async () => await Assert.ThrowsAsync<IOException>(() => files.UploadManyAsync(blobs)),
+        before: afterTheTreeTookIt ? null : FailTheEleventh, after: afterTheTreeTookIt ? FailTheEleventh : null);
+
+    var stored = afterTheTreeTookIt ? 11 : 10;
+    var listed = new List<BlobItem>();
+    await foreach (var item in files.EnumerateAsync())
+      listed.Add(item);
+    Assert.That(listed, Has.Count.EqualTo(stored));
+    var statistics = await files.GetStatisticsAsync();
+    Assert.That((statistics.Blobs, statistics.Bytes), Is.EqualTo(((long)stored, listed.Sum(item => item.Size))));
+    var extents = listed.Select(item => store.Core.Find(BlobKeys.OfBlob(item.Name)).Extents ?? []).Sum(all => all.Sum(extent => (long)extent.StoredLength));
+    Assert.That(store.Core.Volumes.Snapshot().Sum(volume => volume.Live), Is.EqualTo(extents));
+
+    // The room reserved for the others is free again.
     Assert.That(await files.UploadManyAsync(blobs), Has.Count.EqualTo(20));
+    await host.RestartAsync();
+    files = await host.Storage.GetContainerAsync("files");
     Assert.That((await files.GetStatisticsAsync()).Blobs, Is.EqualTo(20));
+    foreach (var blob in blobs)
+      Assert.That(await ReadAsync(files, blob.Name), Is.EqualTo(blob.Content.ToArray()));
+  }
+
+  [Test]
+  public async Task ANameGivenManyTimesTakesAFewLockAttemptsForEach()
+  {
+    await using var host = await TestServer.StartAsync(root.FullName);
+    var files = await host.Storage.CreateContainerAsync("files");
+    var content = Bytes(10, 1);
+    var checksum = WireBlobs.ChecksumText(System.IO.Hashing.XxHash3.HashToUInt64(content));
+    var store = host.Store("files");
+    var tree = await FailingTree.RunAsync(store, async () =>
+    {
+      var outcomes = await store.Writes.PutManyAsync(Enumerable.Repeat(new WireUploadEntry("same", null, checksum, content), 4000).ToArray(), default);
+      Assert.That(outcomes.All(outcome => outcome.ErrorCode == null), Is.True);
+    });
+    Assert.That((await files.GetStatisticsAsync()).Uploads, Is.EqualTo(4000));
+    Assert.That(tree.LocksTried, Is.LessThan(20 * 4000));
+  }
+
+  [Test]
+  public void AReplyWithATimeOutOfRangeIsMalformedAndRefusesNothing()
+  {
+    using var output = WireOutput.Take();
+    var writer = new FormatWriter(output);
+    for (var i = 0; i < 3; ++i)
+      writer.WriteString(null);
+    writer.WriteLong(10);
+    for (var i = 0; i < 3; ++i)
+      writer.WriteString("x");
+    writer.WriteLong(long.MaxValue);
+    writer.WriteLong(0);
+    writer.WriteStringMap(null);
+    writer.WriteBool(false);
+    Assert.Throws<InvalidDataException>(() => WireBlobCalls.Put.ReadReply(output.Written));
   }
 
   [Test]

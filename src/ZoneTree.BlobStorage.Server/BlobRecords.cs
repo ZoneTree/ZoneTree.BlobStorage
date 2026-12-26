@@ -1,3 +1,4 @@
+using ZoneTree.BlobStorage.Protocol;
 using ZoneTree.Composite;
 using ZoneTree.Threading;
 
@@ -7,6 +8,10 @@ namespace ZoneTree.BlobStorage.Server;
 /// A container's view of the shared metadata tree. Only the tree sees the leading ID.
 /// Intents, continuation tokens and extent headers keep their original, container-local keys.
 /// </summary>
+/// <remarks>
+/// A write that fails may have been stored, as the tree takes it before its journal does. So its error is never one that
+/// <see cref="WireErrors.IsRefusal"/> takes for a refusal, which says that nothing was.
+/// </remarks>
 internal sealed class BlobRecords
 {
   readonly IZoneTree<byte[], byte[]> tree;
@@ -23,14 +28,31 @@ internal sealed class BlobRecords
 
   internal bool TryGet(byte[] key, out byte[] value) => tree.TryGet(Key(key), out value);
 
-  internal void Upsert(byte[] key, byte[] value) => tree.Upsert(Key(key), value);
+  internal void Upsert(byte[] key, byte[] value)
+  {
+    try { tree.Upsert(Key(key), value); }
+    catch (Exception error) when (WireErrors.IsRefusal(error)) { throw Failed(error); }
+  }
 
   internal void UpsertMany(byte[][] keys, byte[][] values)
-      => tree.UpsertMany(Array.ConvertAll(keys, Key), values);
+  {
+    try { tree.UpsertMany(Array.ConvertAll(keys, Key), values); }
+    catch (Exception error) when (WireErrors.IsRefusal(error)) { throw Failed(error); }
+  }
 
-  internal void DeleteMany(byte[][] keys) => tree.ForceDeleteMany(Array.ConvertAll(keys, Key));
+  internal void DeleteMany(byte[][] keys)
+  {
+    try { tree.ForceDeleteMany(Array.ConvertAll(keys, Key)); }
+    catch (Exception error) when (WireErrors.IsRefusal(error)) { throw Failed(error); }
+  }
 
-  internal void Delete(byte[] key) => tree.ForceDelete(Key(key));
+  internal void Delete(byte[] key)
+  {
+    try { tree.ForceDelete(Key(key)); }
+    catch (Exception error) when (WireErrors.IsRefusal(error)) { throw Failed(error); }
+  }
+
+  static IOException Failed(Exception error) => new("A write of the metadata failed.", error);
 
   // Compaction of an archived version must coordinate with writes to its live name.
   internal ValueTask<HybridLockScope> LockAsync(byte[] key, CancellationToken token = default)
