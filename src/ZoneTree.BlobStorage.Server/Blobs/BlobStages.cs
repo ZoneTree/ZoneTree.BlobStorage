@@ -9,13 +9,13 @@ internal sealed class BlobStages : BlobStorePart
   internal BlobStages(BlobStoreCore core, BlobWrites writes) : base(core)
   {
     Writes = writes;
-    core.BlobChanged += Track;
+    core.BlobChanged += (key, record) => Track(key, record);
   }
 
   internal static BlobLink NewLink(BlobStorageOptions options, long now) => new(now + options.StageLifetime.Ticks);
 
   /// <summary>Rebuilds the expiration index on startup and updates it after each change.</summary>
-  internal void Track(byte[] key, BlobRecord record)
+  internal void Track(ReadOnlySpan<byte> key, BlobRecord record)
   {
     if (BlobKeys.KindOf(key) != BlobKeys.Stage)
       return;

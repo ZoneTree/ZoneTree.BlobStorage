@@ -738,7 +738,7 @@ public sealed class BlobStorageTests
       {
         rows.Seek(BlobKeys.EveryUpload.Lower);
         Assert.That(rows.Next() && BlobKeys.EveryUpload.Contains(rows.CurrentKey), Is.True);
-        key = rows.CurrentKey;
+        key = rows.CurrentKey.ToArray();
       }
       using (await records.LockAsync(key))
       {

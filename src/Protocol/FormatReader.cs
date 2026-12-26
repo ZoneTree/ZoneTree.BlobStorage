@@ -1,3 +1,4 @@
+using System.Collections.ObjectModel;
 using System.Text;
 
 namespace ZoneTree.BlobStorage.Protocol;
@@ -186,9 +187,11 @@ internal struct FormatReader(ReadOnlyMemory<byte> data)
   /// Reads a map of strings, as <see cref="FormatWriter.WriteStringMap"/> wrote it: its keys are in their ordinal order,
   /// each once, and none is null.
   /// </summary>
-  public Dictionary<string, string> ReadStringMap()
+  public IReadOnlyDictionary<string, string> ReadStringMap()
   {
     var count = ReadCount();
+    if (count == 0)
+      return ReadOnlyDictionary<string, string>.Empty;
     var map = new Dictionary<string, string>(count, StringComparer.Ordinal);
     string previous = null;
     for (var i = 0; i < count; ++i)

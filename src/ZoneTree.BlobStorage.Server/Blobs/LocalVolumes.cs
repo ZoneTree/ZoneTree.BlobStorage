@@ -29,14 +29,8 @@ internal sealed class LocalVolumes : IDisposable
   internal BlobVolume Find(long container, long number)
   {
     ObjectDisposedException.ThrowIf(closed, this);
-    if (!OpenVolumes.TryGetValue((container, number), out var opening))
-    {
-      var path = PathOf(container, number);
-      if (!Database.FileStreamProvider.FileExists(path))
-        return null;
-      opening = OpenVolumes.GetOrAdd((container, number), new Lazy<BlobVolume>(
-          () => BlobVolume.Open(Database.FileStreamProvider, path, container, number, Database.Logger, OnDeleted)));
-    }
+    if (!OpenVolumes.TryGetValue((container, number), out var opening) && (opening = Opening(container, number)) == null)
+      return null;
     try
     {
       return Resolve(container, number, opening);
@@ -46,6 +40,20 @@ internal sealed class LocalVolumes : IDisposable
       return null;
     }
   }
+
+  // The lambdas of these two stay out of the methods every read and write calls, which would allocate their closures.
+  Lazy<BlobVolume> Opening(long container, long number)
+  {
+    var path = PathOf(container, number);
+    return Database.FileStreamProvider.FileExists(path)
+        ? OpenVolumes.GetOrAdd((container, number), new Lazy<BlobVolume>(
+            () => BlobVolume.Open(Database.FileStreamProvider, path, container, number, Database.Logger, OnDeleted)))
+        : null;
+  }
+
+  BlobVolume Create(long container, long number, long size)
+      => Resolve(container, number, OpenVolumes.GetOrAdd((container, number), new Lazy<BlobVolume>(
+          () => BlobVolume.Create(Database.FileStreamProvider, DirectoryOf(container), container, number, size, OnDeleted))));
 
   // Open and create compete for the same entry. Only its winning factory runs.
   BlobVolume Resolve(long container, long number, Lazy<BlobVolume> opening)
@@ -73,20 +81,11 @@ internal sealed class LocalVolumes : IDisposable
     files.SyncDirectory(Path.GetDirectoryName(Directory));
   }
 
-  BlobVolume GetOrCreate(long container, long number, long size)
-  {
-    if (Find(container, number) is { } existing)
-      return existing;
-    var opening = OpenVolumes.GetOrAdd((container, number), new Lazy<BlobVolume>(
-        () => BlobVolume.Create(Database.FileStreamProvider, DirectoryOf(container), container, number, size, OnDeleted)));
-    return Resolve(container, number, opening);
-  }
-
   /// <summary>Writes an extent of a volume at the place its writer reserved, creating the copy first.</summary>
   internal async Task WriteAsync(long container, long number, long size, long offset, ReadOnlyMemory<byte> header, ReadOnlyMemory<byte> payload,
       CancellationToken cancellationToken)
   {
-    var volume = GetOrCreate(container, number, size);
+    var volume = Find(container, number) ?? Create(container, number, size);
     await volume.WriteAsync(offset, header, payload, cancellationToken, Database.Recovery).ConfigureAwait(false);
     Interlocked.Add(ref bytesWritten, payload.Length);
   }

@@ -8,7 +8,6 @@ internal abstract class BlobPieceWriter : IDisposable
   readonly XxHash3 Checksum = new();
   readonly List<BlobExtentLocation> Extents = [];
   readonly BlobVolumeHolds Holds = new();
-  readonly byte[] ExtentKey;
   readonly Guid ExtentWrite;
   readonly int ExtentPart;
   long length;
@@ -18,17 +17,18 @@ internal abstract class BlobPieceWriter : IDisposable
   /// <param name="key">The key of the blob the part is of, which its extents name.</param>
   /// <param name="writeId">The write the part is under.</param>
   /// <param name="number">The part's number.</param>
-  /// <param name="what">How messages name the write.</param>
-  protected BlobPieceWriter(byte[] key, Guid writeId, int number, string what)
+  protected BlobPieceWriter(byte[] key, Guid writeId, int number)
   {
-    ExtentKey = key;
+    Key = key;
     ExtentWrite = writeId;
     ExtentPart = number;
-    What = what;
   }
 
+  /// <summary>The key of the blob the part is of, which its extents name.</summary>
+  internal byte[] Key { get; }
+
   /// <summary>How messages name the write.</summary>
-  protected string What { get; }
+  protected abstract string What { get; }
 
   /// <summary>The writer of the volume the part's extents go to.</summary>
   protected abstract BlobVolumeWriter Writer { get; }
@@ -56,7 +56,7 @@ internal abstract class BlobPieceWriter : IDisposable
       for (var index = 0; index < BlobExtentFormat.Extents(bytes.Length); ++index)
       {
         var payload = BlobExtentFormat.PayloadOf(bytes, index);
-        var header = BlobExtentFormat.CreateHeader(ExtentKey, ExtentWrite, BlobExtentFormat.PartIndex(ExtentPart, Extents.Count), payload.Span);
+        var header = BlobExtentFormat.CreateHeader(Key, ExtentWrite, BlobExtentFormat.PartIndex(ExtentPart, Extents.Count), payload.Span);
         BlobExtentLocation location;
         try
         {
@@ -92,7 +92,7 @@ internal abstract class BlobPieceWriter : IDisposable
       if (expectedLength != length)
         throw new BlobCorruptionException($"{What} received {length} bytes, not {expectedLength}.");
       var checksum = Checksum.GetCurrentHashAsUInt64();
-      WireBlobs.ExpectChecksum(BlobKeys.TextOf(ExtentKey), expectedChecksum, checksum);
+      WireBlobs.ExpectChecksum(BlobKeys.TextOf(Key), expectedChecksum, checksum);
       return await record(new BlobPartRecord(length, checksum, [.. Extents])).ConfigureAwait(false);
     }
     finally
@@ -144,7 +144,6 @@ internal sealed class BlobPartWriter : BlobPieceWriter
   readonly BlobDatabase Blobs;
   readonly long ContainerId;
   readonly Guid Upload;
-  readonly byte[] Target;
   readonly int PartNumber;
 
   /// <param name="blobs">Local database.</param>
@@ -156,15 +155,16 @@ internal sealed class BlobPartWriter : BlobPieceWriter
   /// <exception cref="ArgumentException">The key is not a blob's.</exception>
   /// <exception cref="BlobUploadNotFoundException">The upload's id is not one.</exception>
   internal BlobPartWriter(BlobDatabase blobs, long container, string upload, byte[] target, int number)
-      : base(Validate(target), Parse(upload), Validate(number), $"Part {number} of the {BlobKeys.Describe(target)}")
+      : base(Validate(target), Parse(upload), Validate(number))
   {
     Blobs = blobs;
     ContainerId = container;
     Upload = Parse(upload);
-    Target = target;
     PartNumber = number;
     blobs.Store(container).Core.ThrowUnlessWritable();
   }
+
+  protected override string What => $"Part {PartNumber} of the {BlobKeys.Describe(Key)}";
 
   static byte[] Validate(byte[] target)
       => BlobKeys.IsBlobKey(target) ? target : throw new ArgumentException("A part names the key of the blob its upload creates, as the upload gave it.", nameof(target));
@@ -200,7 +200,7 @@ internal sealed class BlobPartWriter : BlobPieceWriter
   internal Task<BlobPart> CommitAsync(long expectedLength, string expectedChecksum, CancellationToken cancellationToken)
       => CommitAsync(expectedLength, expectedChecksum, async part =>
       {
-        await Blobs.Store(ContainerId).Uploads.RecordPartAsync(Upload, Target, PartNumber, part, cancellationToken).ConfigureAwait(false);
+        await Blobs.Store(ContainerId).Uploads.RecordPartAsync(Upload, Key, PartNumber, part, cancellationToken).ConfigureAwait(false);
         return part.Part(PartNumber);
       });
 }
@@ -211,9 +211,9 @@ internal sealed class BlobAppendWriter : BlobPieceWriter
   readonly BlobVolumeWriter VolumeWriter;
   readonly IDisposable Turn;
 
-  internal BlobAppendWriter(BlobAppends appends, BlobVolumeWriter writer, string name, Guid writeId, int number, BlobRecord existing,
+  internal BlobAppendWriter(BlobAppends appends, BlobVolumeWriter writer, byte[] key, string name, Guid writeId, int number, BlobRecord existing,
       BlobUploadOptions creation, IDisposable turn)
-      : base(BlobKeys.OfBlob(name), writeId, number, $"The append to blob '{name}'")
+      : base(key, writeId, number)
   {
     Appends = appends;
     VolumeWriter = writer;
@@ -227,9 +227,9 @@ internal sealed class BlobAppendWriter : BlobPieceWriter
 
   protected override BlobVolumeWriter Writer => VolumeWriter;
 
-  internal string Name { get; }
+  protected override string What => $"The append to blob '{Name}'";
 
-  internal byte[] Key => BlobKeys.OfBlob(Name);
+  internal string Name { get; }
 
   /// <summary>The append blob's write, which its appends' parts are under.</summary>
   internal Guid WriteId { get; }

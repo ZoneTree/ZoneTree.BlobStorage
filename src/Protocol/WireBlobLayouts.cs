@@ -72,6 +72,26 @@ internal static class WireBlobLayouts
   internal static BlobExtentLocation ReadExtent(ref FormatReader reader)
       => new(reader.ReadLong(), reader.ReadLong(), reader.ReadInt(), reader.ReadLong());
 
+  /// <summary>The bytes of a blob its extents hold.</summary>
+  /// <exception cref="OverflowException">The lengths are more than a long holds.</exception>
+  internal static long PayloadBytes(BlobExtentLocation[] extents)
+  {
+    var bytes = 0L;
+    foreach (var extent in extents)
+      bytes = checked(bytes + extent.PayloadLength);
+    return bytes;
+  }
+
+  /// <summary>The bytes of a blob its parts hold.</summary>
+  /// <exception cref="OverflowException">The sizes are more than a long holds.</exception>
+  internal static long PayloadBytes(BlobPartSummary[] parts)
+  {
+    var bytes = 0L;
+    foreach (var part in parts)
+      bytes = checked(bytes + part.Size);
+    return bytes;
+  }
+
   internal static void WriteExtents(FormatWriter writer, IReadOnlyList<BlobExtentLocation> extents)
   {
     writer.WriteVarUInt((ulong)extents.Count);

@@ -35,7 +35,8 @@ internal sealed class WireCodec : ISocketMessageCodec
   }
 }
 
-internal readonly struct WireMessage<TState>(TState state, Action<FormatWriter, TState> write) : IWireMessage
+/// <remarks>A class, as the codec takes it as an <see cref="IWireMessage"/>, and each call it goes through would copy a struct.</remarks>
+internal sealed class WireMessage<TState>(TState state, Action<FormatWriter, TState> write) : IWireMessage
 {
   public void Write(FormatWriter writer) => write(writer, state);
 }

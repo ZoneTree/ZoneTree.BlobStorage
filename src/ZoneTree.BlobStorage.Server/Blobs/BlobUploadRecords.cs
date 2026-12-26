@@ -32,7 +32,7 @@ internal sealed record BlobUploadRecord(string Name, BlobUploadOptions Options, 
   internal long MostBytes() => 1 + FormatBytes.MostBytes(Name) + WireBlobs.MostBytes(Options) + FormatBytes.MostLongBytes + 1;
 
   /// <exception cref="BlobCorruptionException">The record cannot be read.</exception>
-  internal static BlobUploadRecord Decode(byte[] key, byte[] value)
+  internal static BlobUploadRecord Decode(ReadOnlySpan<byte> key, byte[] value)
   {
     try
     {
@@ -83,7 +83,7 @@ internal sealed record BlobPartRecord(long Size, ulong Checksum, BlobExtentLocat
   internal long MostBytes() => 1 + FormatBytes.MostLongBytes + sizeof(ulong) + WireBlobLayouts.MostBytes(Extents);
 
   /// <exception cref="BlobCorruptionException">The record cannot be read.</exception>
-  internal static BlobPartRecord Decode(byte[] key, byte[] value)
+  internal static BlobPartRecord Decode(ReadOnlySpan<byte> key, byte[] value)
   {
     try
     {
@@ -92,7 +92,7 @@ internal sealed record BlobPartRecord(long Size, ulong Checksum, BlobExtentLocat
         throw new InvalidDataException();
       var record = new BlobPartRecord(reader.ReadLong(), WireBlobLayouts.ReadChecksum(ref reader), WireBlobLayouts.ReadExtents(ref reader));
       reader.EnsureEnd();
-      if (record.Extents.Sum(extent => extent.PayloadLength) != record.Size)
+      if (WireBlobLayouts.PayloadBytes(record.Extents) != record.Size)
         throw new InvalidDataException();
       return record;
     }

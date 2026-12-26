@@ -143,17 +143,16 @@ internal sealed class BlobStoreCore
   {
     if (conditions == null)
       return;
-    var blob = BlobKeys.Describe(key);
     if (conditions.IfMatch != null && (existing == null ||
         conditions.IfMatch != BlobConditions.AnyVersion && conditions.IfMatch != existing.VersionTag))
       throw new BlobConditionFailedException(existing == null
-          ? $"The {blob} does not exist."
-          : $"The {blob} has the version tag '{existing.VersionTag}', not '{conditions.IfMatch}'.");
+          ? $"The {BlobKeys.Describe(key)} does not exist."
+          : $"The {BlobKeys.Describe(key)} has the version tag '{existing.VersionTag}', not '{conditions.IfMatch}'.");
     if (conditions.IfNoneMatch != null && existing != null &&
         (conditions.IfNoneMatch == BlobConditions.AnyVersion || conditions.IfNoneMatch == existing.VersionTag))
       throw new BlobConditionFailedException(conditions.IfNoneMatch == BlobConditions.AnyVersion
-          ? $"The {blob} exists."
-          : $"The {blob} has the version tag '{existing.VersionTag}'.");
+          ? $"The {BlobKeys.Describe(key)} exists."
+          : $"The {BlobKeys.Describe(key)} has the version tag '{existing.VersionTag}'.");
   }
 
   internal BlobNotFoundException NotFound(byte[] key) => new($"The {BlobKeys.Describe(key)} does not exist in container '{Name}'.");
@@ -238,13 +237,13 @@ internal sealed class BlobStoreCore
   }
 
   /// <summary>A change the quota has reserved room for and whose new extents are counted in, with what its keys held and what they get.</summary>
-  readonly record struct AdmittedChange(IReadOnlyList<BlobChanges.Change> Items, object[] Olds, byte[][] Encoded, ChangeUsage Usage);
+  readonly record struct AdmittedChange(List<BlobChanges.Change> Items, object[] Olds, byte[][] Encoded, ChangeUsage Usage);
 
   AdmittedChange Admit(BlobChanges changes)
   {
     ThrowIfUnfinished();
     var items = changes.Items;
-    var olds = items.Select(item => ReadOld(item.Key)).ToArray();
+    var olds = ReadOlds(items);
     var usage = UsageOf(items, olds);
     Counts.Reserve(usage.Change);
     var counted = 0;
@@ -253,7 +252,10 @@ internal sealed class BlobStoreCore
       for (; counted < items.Count; ++counted)
         if (items[counted].Extents is { } extents)
           Volumes.Account(extents);
-      return new AdmittedChange(items, olds, items.Select(item => item.Encoded).ToArray(), usage);
+      var encoded = new byte[items.Count][];
+      for (var i = 0; i < encoded.Length; ++i)
+        encoded[i] = items[i].Encoded;
+      return new AdmittedChange(items, olds, encoded, usage);
     }
     catch
     {
@@ -263,7 +265,7 @@ internal sealed class BlobStoreCore
     }
   }
 
-  void Unaccount(IReadOnlyList<BlobChanges.Change> items, int count)
+  void Unaccount(List<BlobChanges.Change> items, int count)
   {
     for (var i = 0; i < count; ++i)
       if (items[i].Extents is { } extents)
@@ -315,8 +317,10 @@ internal sealed class BlobStoreCore
   {
     // Neighbouring keys share work in the tree.
     changes.Sort(static (a, b) => a.Items[0].Key.AsSpan().SequenceCompareTo(b.Items[0].Key));
-    var keys = changes.Select(change => change.Items[0].Key).ToArray();
-    var values = changes.Select(change => change.Encoded[0]).ToArray();
+    var keys = new byte[changes.Count][];
+    var values = new byte[changes.Count][];
+    for (var i = 0; i < keys.Length; ++i)
+      (keys[i], values[i]) = (changes[i].Items[0].Key, changes[i].Encoded[0]);
     try
     {
       Records.UpsertMany(keys, values);
@@ -337,7 +341,9 @@ internal sealed class BlobStoreCore
     byte[] intent = null, intentValue = null;
     try
     {
-      var encoded = change.Items.Select((item, index) => (item.Key, change.Encoded[index])).ToArray();
+      var encoded = new (byte[] Key, byte[] Value)[change.Items.Count];
+      for (var i = 0; i < encoded.Length; ++i)
+        encoded[i] = (change.Items[i].Key, change.Encoded[i]);
       intent = BlobKeys.OfIntent(Interlocked.Increment(ref lastIntent));
       intentValue = BlobChanges.EncodeIntent(encoded);
       Records.Upsert(intent, intentValue);
@@ -379,15 +385,17 @@ internal sealed class BlobStoreCore
   /// apply, as the records and the counts hold them now, so a write whose plan does not fit stores none. The change's
   /// admission as it applies decides: writes that run at once may fill the room meanwhile.
   /// </summary>
-  /// <param name="plan">Makes the change the write plans, which it judges as <see cref="Apply"/> would; null for none. It runs only for a container with a quota.</param>
+  /// <remarks>Callers make the plan only for a container that <see cref="HasQuota"/>.</remarks>
+  /// <param name="plan">The change the write plans, which it judges as <see cref="Apply"/> would.</param>
   /// <exception cref="BlobQuotaExceededException">The change would take the container past a bound of its quota.</exception>
-  internal void ThrowUnlessRoomFor(Func<BlobChanges> plan)
+  internal void ThrowUnlessRoomFor(BlobChanges plan)
   {
-    if (Settings.Quota is not { } quota || plan() is not { } changes)
-      return;
-    var items = changes.Items;
-    Counts.ThrowUnlessRoom(UsageOf(items, items.Select(item => ReadOld(item.Key)).ToArray()).Change, quota);
+    if (Settings.Quota is { } quota)
+      Counts.ThrowUnlessRoom(UsageOf(plan.Items, ReadOlds(plan.Items)).Change, quota);
   }
+
+  /// <summary>Whether a quota bounds what the container holds.</summary>
+  internal bool HasQuota => Settings.Quota != null;
 
   void Write(byte[] key, byte[] value)
   {
@@ -395,6 +403,14 @@ internal sealed class BlobStoreCore
       Records.Delete(key);
     else
       Records.Upsert(key, value);
+  }
+
+  object[] ReadOlds(List<BlobChanges.Change> items)
+  {
+    var olds = new object[items.Count];
+    for (var i = 0; i < olds.Length; ++i)
+      olds[i] = ReadOld(items[i].Key);
+    return olds;
   }
 
   /// <summary>
@@ -432,12 +448,14 @@ internal sealed class BlobStoreCore
   /// blobs of its blobs and staged blobs, the bytes of their earlier versions, and the bytes of the parts of uploads
   /// that have not ended, which an upload's end takes out, as its parts become its blob's or go.
   /// </summary>
-  ChangeUsage UsageOf(IReadOnlyList<BlobChanges.Change> items, object[] olds)
+  ChangeUsage UsageOf(List<BlobChanges.Change> items, object[] olds)
   {
     HashSet<Guid> beginning = null;
     HashSet<Guid> ending = null;
-    foreach (var item in items.Where(item => BlobKeys.KindOf(item.Key) == BlobKeys.Upload))
+    foreach (var item in items)
     {
+      if (BlobKeys.KindOf(item.Key) != BlobKeys.Upload)
+        continue;
       if (item.Value == null)
         (ending ??= []).Add(BlobKeys.ParseUpload(item.Key));
       else
@@ -483,12 +501,14 @@ internal sealed class BlobStoreCore
   /// Counts an applied change: the old records out, the new ones in, the parts no record holds any more out, and the
   /// parts of uploads that have not ended as the change changes them.
   /// </summary>
-  void Count(IReadOnlyList<BlobChanges.Change> items, object[] olds, ChangeUsage usage)
+  void Count(List<BlobChanges.Change> items, object[] olds, ChangeUsage usage)
   {
-    foreach (var (writeId, bytes) in usage.Pending ?? [])
-      Counts.AddPending(writeId, bytes);
-    foreach (var writeId in usage.Ended ?? [])
-      Counts.EndPending(writeId);
+    if (usage.Pending != null)
+      foreach (var (writeId, bytes) in usage.Pending)
+        Counts.AddPending(writeId, bytes);
+    if (usage.Ended != null)
+      foreach (var writeId in usage.Ended)
+        Counts.EndPending(writeId);
     for (var index = 0; index < items.Count; ++index)
     {
       if (olds[index] is BlobRecord old)
@@ -496,8 +516,6 @@ internal sealed class BlobStoreCore
       if (items[index].Value is BlobRecord record)
         Counts.Add(items[index].Key, record);
     }
-    var holding = items.Select(item => item.Value).OfType<BlobRecord>().Where(record => record.HasPartRecords)
-        .Select(record => record.WriteId).ToHashSet();
     for (var index = 0; index < items.Count; ++index)
     {
       var item = items[index];
@@ -507,7 +525,7 @@ internal sealed class BlobStoreCore
           if (old.Extents != null)
             Volumes.Unaccount(old.Extents);
           // A version a change moved, as to an earlier version's key or another name, keeps its parts.
-          if (old.HasPartRecords && !holding.Contains(old.WriteId))
+          if (old.HasPartRecords && !KeepsParts(items, old.WriteId))
             QueueOrphan(old.WriteId);
           break;
         case BlobPartRecord part:
@@ -517,6 +535,15 @@ internal sealed class BlobStoreCore
       if (BlobKeys.KindOf(item.Key) is BlobKeys.Blob or BlobKeys.Stage or BlobKeys.Version)
         BlobChanged?.Invoke(item.Key, item.Value as BlobRecord);
     }
+  }
+
+  /// <summary>Whether a change leaves a record that holds the parts of a version.</summary>
+  static bool KeepsParts(List<BlobChanges.Change> items, Guid writeId)
+  {
+    foreach (var item in items)
+      if (item.Value is BlobRecord { HasPartRecords: true } record && record.WriteId == writeId)
+        return true;
+    return false;
   }
 
   /// <summary>
@@ -531,7 +558,7 @@ internal sealed class BlobStoreCore
     {
       iterator.Seek(BlobKeys.EveryIntent.Lower);
       while (iterator.Next() && BlobKeys.EveryIntent.Contains(iterator.CurrentKey))
-        intents.Add((iterator.CurrentKey, iterator.CurrentValue));
+        intents.Add((iterator.CurrentKey.ToArray(), iterator.CurrentValue));
     }
     foreach (var (key, value) in intents)
     {

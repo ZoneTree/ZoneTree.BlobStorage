@@ -40,12 +40,12 @@ internal sealed class BlobCounts(BlobStoreCore core)
   internal void EndLoad() => charged = new(bytes + versionBytes + uploadBytes, blobs);
 
   /// <summary>Counts a version in under a key: a blob for a blob's or a staged blob's key, an earlier version for one's.</summary>
-  internal void Add(byte[] key, BlobRecord record) => Count(key, record, 1);
+  internal void Add(ReadOnlySpan<byte> key, BlobRecord record) => Count(key, record, 1);
 
   /// <summary>Counts a version out under a key.</summary>
-  internal void Remove(byte[] key, BlobRecord record) => Count(key, record, -1);
+  internal void Remove(ReadOnlySpan<byte> key, BlobRecord record) => Count(key, record, -1);
 
-  void Count(byte[] key, BlobRecord record, int sign)
+  void Count(ReadOnlySpan<byte> key, BlobRecord record, int sign)
   {
     if (BlobKeys.KindOf(key) == BlobKeys.Version)
     {
@@ -67,7 +67,7 @@ internal sealed class BlobCounts(BlobStoreCore core)
   /// <summary>Counts bytes of an upload's parts in or out, as parts of it are recorded, replaced or deleted.</summary>
   internal void AddPending(Guid writeId, long size)
   {
-    PendingParts.AddOrUpdate(writeId, size, (_, held) => held + size);
+    PendingParts.AddOrUpdate(writeId, static (_, added) => added, static (_, held, added) => held + added, size);
     Interlocked.Add(ref uploadBytes, size);
   }
 

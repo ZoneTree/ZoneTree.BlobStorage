@@ -17,7 +17,7 @@ internal sealed class BlobVolumeWriter(BlobDatabase blobs, long container, BlobV
 
   internal long Container => container;
 
-  internal async Task<BlobExtentLocation> AppendAsync(byte[] header, ReadOnlyMemory<byte> payload, BlobVolumeHolds holds,
+  internal async Task<BlobExtentLocation> AppendAsync(ReadOnlyMemory<byte> header, ReadOnlyMemory<byte> payload, BlobVolumeHolds holds,
       CancellationToken cancellationToken)
   {
     var length = header.Length + payload.Length;
@@ -102,7 +102,7 @@ internal sealed class BlobWriterVolume(BlobDatabase blobs, long container, long 
     return false;
   }
 
-  internal Task WriteAsync(long offset, byte[] header, ReadOnlyMemory<byte> payload, CancellationToken cancellationToken)
+  internal Task WriteAsync(long offset, ReadOnlyMemory<byte> header, ReadOnlyMemory<byte> payload, CancellationToken cancellationToken)
       => blobs.Volumes.WriteAsync(container, number, size, offset, header, payload, cancellationToken);
 
   // The writer adds a hold while it still owns the reservation.

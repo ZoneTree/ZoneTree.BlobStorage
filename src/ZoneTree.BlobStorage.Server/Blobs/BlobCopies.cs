@@ -1,3 +1,4 @@
+using System.Buffers;
 using ZoneTree.BlobStorage.Protocol;
 
 namespace ZoneTree.BlobStorage.Server;
@@ -37,7 +38,8 @@ internal sealed class BlobCopies(BlobStoreCore core, BlobVersions versions, Blob
       var writeId = Guid.NewGuid();
       var values = new BlobRecordValues(copied, writeId, record.Size, record.Checksum, DateTime.UtcNow.Ticks);
       // The quota is checked before any byte is copied; the admission of the copy's record decides.
-      Core.ThrowUnlessRoomFor(() => versions.PlanReplacing(key, values));
+      if (Core.HasQuota)
+        Core.ThrowUnlessRoomFor(versions.PlanReplacing(key, values));
       using var holds = new BlobVolumeHolds();
       if (record.Extents != null)
       {
@@ -82,13 +84,22 @@ internal sealed class BlobCopies(BlobStoreCore core, BlobVersions versions, Blob
   async Task<BlobExtentLocation> CopyExtentAsync(long sourceContainer, BlobExtentLocation location,
       Guid sourceWriteId, int sourceIndex, byte[] key, Guid writeId, int index, BlobVolumeHolds holds, CancellationToken cancellationToken)
   {
-    var extent = new byte[location.HeaderLength + checked((int)location.PayloadLength)];
-    if (await Blobs.Volumes.ReadAsync(sourceContainer, location.Volume, location.Offset, extent, cancellationToken).ConfigureAwait(false) != extent.Length ||
-        !IsWhole(extent, location, sourceWriteId, sourceIndex))
-      throw new BlobCorruptionException($"Invalid source extent in volume {location.Volume}.");
-    var payload = extent.AsMemory(location.HeaderLength);
-    var header = BlobExtentFormat.CreateHeader(key, writeId, index, payload.Span);
-    return await Core.Writer.AppendAsync(header, payload, holds, cancellationToken).ConfigureAwait(false);
+    var length = location.HeaderLength + checked((int)location.PayloadLength);
+    var buffer = ArrayPool<byte>.Shared.Rent(length);
+    try
+    {
+      var extent = buffer.AsMemory(0, length);
+      if (await Blobs.Volumes.ReadAsync(sourceContainer, location.Volume, location.Offset, extent, cancellationToken).ConfigureAwait(false) != length ||
+          !IsWhole(extent.Span, location, sourceWriteId, sourceIndex))
+        throw new BlobCorruptionException($"Invalid source extent in volume {location.Volume}.");
+      var payload = extent[location.HeaderLength..];
+      var header = BlobExtentFormat.CreateHeader(key, writeId, index, payload.Span);
+      return await Core.Writer.AppendAsync(header, payload, holds, cancellationToken).ConfigureAwait(false);
+    }
+    finally
+    {
+      ArrayPool<byte>.Shared.Return(buffer);
+    }
   }
 
   static bool IsWhole(ReadOnlySpan<byte> extent, BlobExtentLocation location, Guid writeId, int index)

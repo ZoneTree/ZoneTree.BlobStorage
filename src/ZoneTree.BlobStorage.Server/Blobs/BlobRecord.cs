@@ -1,4 +1,5 @@
 using System.Buffers.Binary;
+using System.Collections.ObjectModel;
 using System.Globalization;
 using ZoneTree.BlobStorage.Protocol;
 
@@ -33,7 +34,7 @@ internal sealed record BlobRecord
   const byte Format = 1;
   const byte HasExtentKey = 1;
   const byte HasLink = 2;
-  static readonly IReadOnlyDictionary<string, string> NoMetadata = new Dictionary<string, string>(0, StringComparer.Ordinal);
+  internal static readonly IReadOnlyDictionary<string, string> NoMetadata = ReadOnlyDictionary<string, string>.Empty;
 
   internal BlobKind Kind { get; init; }
 
@@ -218,7 +219,7 @@ internal sealed record BlobRecord
           };
 
   /// <exception cref="BlobCorruptionException">The record cannot be read.</exception>
-  internal static BlobRecord Decode(byte[] key, byte[] value)
+  internal static BlobRecord Decode(ReadOnlySpan<byte> key, byte[] value)
   {
     try
     {
@@ -245,7 +246,7 @@ internal sealed record BlobRecord
       var record = new BlobRecord
       {
         Kind = kind, Size = size, WriteId = writeId, ContentType = contentType, Checksum = checksum, CreatedTicks = created,
-        ModifiedTicks = modified, Metadata = metadata.Count == 0 ? NoMetadata : metadata, ExtentKey = extentKey, Link = link,
+        ModifiedTicks = modified, Metadata = metadata, ExtentKey = extentKey, Link = link,
         Bytes = kind == BlobKind.Inline ? reader.ReadBytes() : default,
         Extents = kind == BlobKind.Extents ? WireBlobLayouts.ReadExtents(ref reader) : null,
         Parts = kind == BlobKind.Parts ? WireBlobLayouts.ReadPartSummaries(ref reader) : null,
@@ -256,8 +257,8 @@ internal sealed record BlobRecord
       var stored = kind switch
       {
         BlobKind.Inline => record.Bytes.Length,
-        BlobKind.Extents => record.Extents.Sum(extent => extent.PayloadLength),
-        BlobKind.Parts => record.Parts.Sum(part => part.Size),
+        BlobKind.Extents => WireBlobLayouts.PayloadBytes(record.Extents),
+        BlobKind.Parts => WireBlobLayouts.PayloadBytes(record.Parts),
         _ => size
       };
       if (stored != size || kind == BlobKind.DeleteMarker && size != 0)
@@ -272,7 +273,7 @@ internal sealed record BlobRecord
 
   /// <summary>Reads what a listing names of a blob, without the rest of its record for every kind but an append blob's.</summary>
   /// <exception cref="BlobCorruptionException">The record cannot be read.</exception>
-  internal static BlobItem DecodeItem(byte[] key, byte[] value)
+  internal static BlobItem DecodeItem(string name, byte[] value)
   {
     try
     {
@@ -283,8 +284,8 @@ internal sealed record BlobRecord
       // An append blob's version tag counts its appends, which its record holds at its end.
       if (kind == BlobKind.Appends)
       {
-        var record = Decode(key, value);
-        return new BlobItem(BlobKeys.NameOf(key), record.Size, record.VersionTag, record.ContentType,
+        var record = Decode(BlobKeys.OfBlob(name), value);
+        return new BlobItem(name, record.Size, record.VersionTag, record.ContentType,
             new DateTimeOffset(record.ModifiedTicks, TimeSpan.Zero));
       }
       if (!Enum.IsDefined(kind))
@@ -296,11 +297,11 @@ internal sealed record BlobRecord
       WireBlobLayouts.ReadChecksum(ref reader);
       reader.ReadLong();
       var modified = reader.ReadLong();
-      return new BlobItem(BlobKeys.NameOf(key), size, TagOf(writeId), contentType, new DateTimeOffset(modified, TimeSpan.Zero));
+      return new BlobItem(name, size, TagOf(writeId), contentType, new DateTimeOffset(modified, TimeSpan.Zero));
     }
     catch (Exception error) when (error is InvalidDataException or ArgumentOutOfRangeException or OverflowException)
     {
-      throw new BlobCorruptionException($"The record of {BlobKeys.Describe(key)} is malformed.");
+      throw new BlobCorruptionException($"The record of blob '{name}' is malformed.");
     }
   }
 

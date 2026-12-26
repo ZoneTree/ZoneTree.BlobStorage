@@ -21,7 +21,7 @@ internal readonly record struct BlobRecordValues(BlobUploadOptions Options, Guid
     Kind = Appends != null ? BlobKind.Appends : Parts != null ? BlobKind.Parts : Extents != null ? BlobKind.Extents : BlobKind.Inline,
     Size = Size, WriteId = WriteId, ContentType = Options?.ContentType, Checksum = Checksum,
     CreatedTicks = existing?.CreatedTicks ?? Now, ModifiedTicks = Now,
-    Metadata = Options?.Metadata ?? new Dictionary<string, string>(0, StringComparer.Ordinal),
+    Metadata = Options?.Metadata ?? BlobRecord.NoMetadata,
     Link = Link, Bytes = Bytes, Extents = Extents, Parts = Parts, Appends = Appends ?? 0
   };
 }
@@ -70,7 +70,7 @@ internal sealed class BlobWrites(BlobStoreCore core, BlobVersions versions) : Bl
       {
         var key = CheckPut(name, options);
         writes[index] = new(key, options?.Conditions,
-            await PrepareAsync(key, options, checksum, content, link: null, holds[index] = new(), cancellationToken).ConfigureAwait(false));
+            await PrepareAsync(key, options, checksum, content, link: null, holds[index] = NewHolds(content), cancellationToken).ConfigureAwait(false));
       }
       catch (Exception error) when (WireErrors.IsRefusal(error))
       {
@@ -180,17 +180,25 @@ internal sealed class BlobWrites(BlobStoreCore core, BlobVersions versions) : Bl
   }
 
   /// <summary>Stores a blob and returns its record.</summary>
-  internal async Task<BlobRecord> StoreAsync(byte[] key, BlobUploadOptions options, string checksum, ReadOnlyMemory<byte> content, BlobLink? link,
+  internal async ValueTask<BlobRecord> StoreAsync(byte[] key, BlobUploadOptions options, string checksum, ReadOnlyMemory<byte> content, BlobLink? link,
       CancellationToken cancellationToken)
   {
     // The volumes stay open until the record points at the extents, so compaction cannot retire them first.
-    using var holds = new BlobVolumeHolds();
+    using var holds = NewHolds(content);
     var values = await PrepareAsync(key, options, checksum, content, link, holds, cancellationToken).ConfigureAwait(false);
     return await CommitAsync(key, options?.Conditions, values, cancellationToken).ConfigureAwait(false);
   }
 
-  /// <summary>Checks a blob's bytes and stores those too large for its record in volumes, which the holds keep open. No record points at them yet.</summary>
-  async Task<BlobRecordValues> PrepareAsync(byte[] key, BlobUploadOptions options, string checksum, ReadOnlyMemory<byte> content, BlobLink? link,
+  bool IsInline(ReadOnlyMemory<byte> content) => content.Length <= Options.InlineSize;
+
+  /// <summary>The holds of a blob's volumes; null for one whose bytes go in its record.</summary>
+  BlobVolumeHolds NewHolds(ReadOnlyMemory<byte> content) => IsInline(content) ? null : new();
+
+  /// <summary>
+  /// Checks a blob's bytes and stores those too large for its record in volumes, which the holds keep open. No record
+  /// points at them yet. The values of a small blob point at the request's bytes, which its record's encoding copies.
+  /// </summary>
+  async ValueTask<BlobRecordValues> PrepareAsync(byte[] key, BlobUploadOptions options, string checksum, ReadOnlyMemory<byte> content, BlobLink? link,
       BlobVolumeHolds holds, CancellationToken cancellationToken)
   {
     if (content.Length > WireBlobs.MaximumPieceBytes)
@@ -200,9 +208,10 @@ internal sealed class BlobWrites(BlobStoreCore core, BlobVersions versions) : Bl
     var writeId = BlobKeys.KindOf(key) == BlobKeys.Stage ? BlobKeys.ParseStage(key) : Guid.NewGuid();
     var values = new BlobRecordValues(options, writeId, content.Length, actual, DateTime.UtcNow.Ticks) { Link = link };
     // The quota is checked before the bytes are stored; the admission of the record decides.
-    Core.ThrowUnlessRoomFor(() => versions.PlanReplacing(key, values));
-    if (content.Length <= Options.InlineSize)
-      return values with { Bytes = content.ToArray() };
+    if (Core.HasQuota)
+      Core.ThrowUnlessRoomFor(versions.PlanReplacing(key, values));
+    if (IsInline(content))
+      return values with { Bytes = content };
     var extents = new BlobExtentLocation[BlobExtentFormat.Extents(content.Length)];
     var writer = Core.Writer;
     for (var index = 0; index < extents.Length; ++index)
@@ -217,7 +226,7 @@ internal sealed class BlobWrites(BlobStoreCore core, BlobVersions versions) : Bl
   /// <summary>
   /// Replaces the current blob if the conditions hold and returns the new record.
   /// </summary>
-  internal async Task<BlobRecord> CommitAsync(byte[] key, BlobConditions conditions, BlobRecordValues values, CancellationToken cancellationToken)
+  internal async ValueTask<BlobRecord> CommitAsync(byte[] key, BlobConditions conditions, BlobRecordValues values, CancellationToken cancellationToken)
   {
     BlobRecord stored;
     using (await Records.LockAsync(key, cancellationToken).ConfigureAwait(false))
@@ -292,10 +301,9 @@ internal sealed class BlobWrites(BlobStoreCore core, BlobVersions versions) : Bl
       iterator.Seek(start);
       while (iterator.Next())
       {
-        var key = iterator.CurrentKey;
-        if (!blobs.Contains(key))
+        if (!blobs.Contains(iterator.CurrentKey))
           break;
-        var name = BlobKeys.NameOf(key);
+        var name = BlobKeys.NameOf(iterator.CurrentKey);
         if (items.Count + prefixes.Count == pageSize)
         {
           next = name;
@@ -304,7 +312,7 @@ internal sealed class BlobWrites(BlobStoreCore core, BlobVersions versions) : Bl
         var at = delimiter == null ? -1 : name.IndexOf(delimiter, prefix.Length, StringComparison.Ordinal);
         if (at < 0)
         {
-          items.Add(BlobRecord.DecodeItem(key, iterator.CurrentValue));
+          items.Add(BlobRecord.DecodeItem(name, iterator.CurrentValue));
           continue;
         }
         var group = name[..(at + delimiter.Length)];

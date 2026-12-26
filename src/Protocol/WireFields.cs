@@ -142,7 +142,6 @@ internal sealed class WireCall<TRequest, TReply>(string service, string name, Wi
 
 /// <summary>
 /// The targets of calls, which a request writes before its fields: what the call acts on, as the object's kind names it.
-/// A target is a value with a static writer, so naming one allocates nothing.
 /// </summary>
 internal static class WireTarget
 {

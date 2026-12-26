@@ -65,7 +65,7 @@ internal sealed class BlobVersions(BlobStoreCore core) : BlobStorePart(core)
       if (BlobKeys.ParseVersion(iterator.CurrentKey).WriteId != writeId)
         continue;
       var record = BlobRecord.Decode(iterator.CurrentKey, iterator.CurrentValue);
-      return record.VersionTag == versionTag ? (iterator.CurrentKey, record) : null;
+      return record.VersionTag == versionTag ? (iterator.CurrentKey.ToArray(), record) : null;
     }
     return null;
   }
@@ -168,8 +168,9 @@ internal sealed class BlobVersions(BlobStoreCore core) : BlobStorePart(core)
     var hasEarlier = NextUnder(earlier, versions);
     if (after != null && hasCurrent && BlobKeys.NameOf(current.CurrentKey) == after)
       hasCurrent = NextUnder(current, blobs);
-    if (afterVersion != null && hasEarlier && earlier.CurrentKey.AsSpan().SequenceEqual(afterVersion))
+    if (afterVersion != null && hasEarlier && earlier.CurrentKey.SequenceEqual(afterVersion))
       hasEarlier = NextUnder(earlier, versions);
+    // The token of the item that fills the page, which no other item needs.
     string last = null;
     while ((hasCurrent || hasEarlier) && items.Count < pageSize)
     {
@@ -178,14 +179,16 @@ internal sealed class BlobVersions(BlobStoreCore core) : BlobStorePart(core)
       {
         var name = BlobKeys.NameOf(current.CurrentKey);
         items.Add(ItemOf(name, BlobRecord.Decode(current.CurrentKey, current.CurrentValue), isCurrent: true));
-        last = WriteToken(name, null);
+        if (items.Count == pageSize)
+          last = WriteToken(name, null);
         hasCurrent = NextUnder(current, blobs);
       }
       else
       {
         var name = BlobKeys.ParseVersion(earlier.CurrentKey).Name;
         items.Add(ItemOf(name, BlobRecord.Decode(earlier.CurrentKey, earlier.CurrentValue), isCurrent: false));
-        last = WriteToken(name, earlier.CurrentKey);
+        if (items.Count == pageSize)
+          last = WriteToken(name, earlier.CurrentKey.ToArray());
         hasEarlier = NextUnder(earlier, versions);
       }
     }

@@ -158,9 +158,10 @@ internal static class WireBlobs
   /// <exception cref="BlobCorruptionException">The checksums differ.</exception>
   internal static void ExpectChecksum(string name, string expected, ulong actual)
   {
-    var text = ChecksumText(actual);
-    if (expected != text)
-      throw new BlobCorruptionException($"The bytes of blob '{name}' have the checksum {text}, not {expected ?? "none"}.");
+    Span<char> text = stackalloc char[16];
+    actual.TryFormat(text, out var length, "x16", CultureInfo.InvariantCulture);
+    if (!text[..length].SequenceEqual(expected))
+      throw new BlobCorruptionException($"The bytes of blob '{name}' have the checksum {text[..length]}, not {expected ?? "none"}.");
   }
 
   internal static void WriteContainer(FormatWriter writer, (long Id, string Name) container)

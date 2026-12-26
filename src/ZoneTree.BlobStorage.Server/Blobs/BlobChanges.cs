@@ -10,7 +10,8 @@ namespace ZoneTree.BlobStorage.Server;
 /// </summary>
 internal sealed class BlobChanges
 {
-  readonly List<Change> Entries = [];
+  // Most changes are of one key, or of two.
+  readonly List<Change> Entries = new(2);
 
   /// <summary>A key and what it holds after the change: a blob's or a part's record, other bytes, or null for none.</summary>
   internal readonly record struct Change(byte[] Key, object Value)
@@ -32,7 +33,7 @@ internal sealed class BlobChanges
     };
   }
 
-  internal IReadOnlyList<Change> Items => Entries;
+  internal List<Change> Items => Entries;
 
   internal int Count => Entries.Count;
 
@@ -49,8 +50,9 @@ internal sealed class BlobChanges
 
   BlobChanges Add(byte[] key, object value)
   {
-    if (Entries.Any(entry => entry.Key.AsSpan().SequenceEqual(key)))
-      throw new InvalidOperationException($"A change of a container's records changes the {BlobKeys.Describe(key)} once.");
+    foreach (var entry in Entries)
+      if (entry.Key.AsSpan().SequenceEqual(key))
+        throw new InvalidOperationException($"A change of a container's records changes the {BlobKeys.Describe(key)} once.");
     Entries.Add(new Change(key, value));
     return this;
   }

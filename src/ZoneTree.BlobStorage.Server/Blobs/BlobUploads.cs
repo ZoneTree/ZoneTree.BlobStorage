@@ -26,7 +26,8 @@ internal sealed class BlobUploads(BlobStoreCore core, BlobVersions versions) : B
     }
     // A container as full as its quota allows begins no upload: a blob of one byte in place of the target must fit.
     var target = name == null ? BlobKeys.OfStage(writeId) : BlobKeys.OfBlob(name);
-    Core.ThrowUnlessRoomFor(() => versions.PlanReplacing(target, new BlobRecordValues(options, writeId, 1, 0, DateTime.UtcNow.Ticks)));
+    if (Core.HasQuota)
+      Core.ThrowUnlessRoomFor(versions.PlanReplacing(target, new BlobRecordValues(options, writeId, 1, 0, DateTime.UtcNow.Ticks)));
     var record = new BlobUploadRecord(name, options ?? new BlobUploadOptions(), DateTime.UtcNow.Ticks, ephemeral);
     Core.Apply(new BlobChanges().Put(BlobKeys.OfUpload(writeId), record.Encode()));
     await SyncIfFullAsync(cancellationToken).ConfigureAwait(false);

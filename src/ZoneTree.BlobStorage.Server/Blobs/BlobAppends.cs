@@ -48,8 +48,9 @@ internal sealed class BlobAppends(BlobStoreCore core) : BlobStorePart(core)
       var number = (existing?.Appends ?? 0) + 1;
       var creation = existing == null ? options ?? new BlobUploadOptions() : null;
       // The quota is checked for the change the append plans, before its bytes are stored; the commit's admission decides.
-      Core.ThrowUnlessRoomFor(() => ChangeOf(key, writeId, number, existing, creation, new BlobPartRecord(size, 0, []), DateTime.UtcNow.Ticks)?.Changes);
-      return new BlobAppendWriter(this, Core.Writer, name, writeId, number, existing, creation, turn);
+      if (Core.HasQuota && ChangeOf(key, writeId, number, existing, creation, new BlobPartRecord(size, 0, []), DateTime.UtcNow.Ticks) is { } plan)
+        Core.ThrowUnlessRoomFor(plan.Changes);
+      return new BlobAppendWriter(this, Core.Writer, key, name, writeId, number, existing, creation, turn);
     }
     catch
     {

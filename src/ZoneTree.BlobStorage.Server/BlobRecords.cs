@@ -26,6 +26,14 @@ internal sealed class BlobRecords
 
   byte[] Key(byte[] local) => [.. prefix, .. local];
 
+  byte[][] Keys(byte[][] locals)
+  {
+    var keys = new byte[locals.Length][];
+    for (var i = 0; i < keys.Length; ++i)
+      keys[i] = Key(locals[i]);
+    return keys;
+  }
+
   internal bool TryGet(byte[] key, out byte[] value) => tree.TryGet(Key(key), out value);
 
   internal void Upsert(byte[] key, byte[] value)
@@ -36,13 +44,13 @@ internal sealed class BlobRecords
 
   internal void UpsertMany(byte[][] keys, byte[][] values)
   {
-    try { tree.UpsertMany(Array.ConvertAll(keys, Key), values); }
+    try { tree.UpsertMany(Keys(keys), values); }
     catch (Exception error) when (WireErrors.IsRefusal(error)) { throw Failed(error); }
   }
 
   internal void DeleteMany(byte[][] keys)
   {
-    try { tree.ForceDeleteMany(Array.ConvertAll(keys, Key)); }
+    try { tree.ForceDeleteMany(Keys(keys)); }
     catch (Exception error) when (WireErrors.IsRefusal(error)) { throw Failed(error); }
   }
 
@@ -72,7 +80,10 @@ internal sealed class BlobRecords
   internal sealed class Cursor(BlobRecords records, IZoneTreeIterator<byte[], byte[]> iterator) : IDisposable
   {
     bool positioned;
-    internal byte[] CurrentKey { get; private set; }
+
+    /// <summary>The key at the cursor, without a copy of its own: who keeps it past the next move copies it.</summary>
+    internal ReadOnlySpan<byte> CurrentKey => iterator.CurrentKey.AsSpan(records.prefix.Length);
+
     internal byte[] CurrentValue => iterator.CurrentValue;
 
     internal void Seek(byte[] key)
@@ -88,10 +99,7 @@ internal sealed class BlobRecords
         iterator.Seek(records.prefix);
         positioned = true;
       }
-      if (!iterator.Next() || !iterator.CurrentKey.AsSpan().StartsWith(records.prefix))
-        return false;
-      CurrentKey = iterator.CurrentKey[records.prefix.Length..];
-      return true;
+      return iterator.Next() && iterator.CurrentKey.AsSpan().StartsWith(records.prefix);
     }
 
     public void Dispose() => iterator.Dispose();

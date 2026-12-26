@@ -116,11 +116,11 @@ internal sealed class BlobCompaction(BlobStoreCore core) : BlobStorePart(core)
           {
             var record = BlobRecord.Decode(key, iterator.CurrentValue);
             if (record.HasPartRecords)
-              names[record.WriteId] = record.ExtentKeyUnder(key);
+              names[record.WriteId] = record.ExtentKey ?? key.ToArray();
             for (var index = 0; index < (record.Extents?.Length ?? 0); ++index)
             {
               if (record.Extents[index].Volume == volume.Number)
-                used.Add((key, index, record.Extents[index], record.WriteId));
+                used.Add((key.ToArray(), index, record.Extents[index], record.WriteId));
             }
           }
           else if (kind == BlobKeys.Part)
@@ -227,7 +227,7 @@ internal sealed class BlobCompaction(BlobStoreCore core) : BlobStorePart(core)
       if (!versions.Contains(key))
         break;
       if (BlobKeys.ParseVersion(key).WriteId == header.WriteId)
-        return Uses(BlobRecord.Decode(key, iterator.CurrentValue), header, location) ? key : null;
+        return Uses(BlobRecord.Decode(key, iterator.CurrentValue), header, location) ? key.ToArray() : null;
     }
     return null;
   }
@@ -236,22 +236,29 @@ internal sealed class BlobCompaction(BlobStoreCore core) : BlobStorePart(core)
       CancellationToken cancellationToken)
   {
     var length = header.Length + (int)header.PayloadLength;
-    var extent = new byte[length];
-    var read = await ReadVolumeAsync(volume, location.Offset, extent, cancellationToken).ConfigureAwait(false);
-    if (read != length)
-      throw new BlobCorruptionException($"Volume {volume.Number} of container '{Name}' ends inside an extent of the {BlobKeys.Describe(key)}.");
-    for (var block = 0; block < BlobExtentFormat.Blocks(header.PayloadLength); ++block)
+    var buffer = ArrayPool<byte>.Shared.Rent(length);
+    try
     {
-      var start = header.Length + block * BlobExtentFormat.BlockSize;
-      if (!BlobExtentFormat.BlockMatches(extent, header, block, extent.AsSpan(start, Math.Min(BlobExtentFormat.BlockSize, length - start))))
+      var extent = buffer.AsMemory(0, length);
+      var read = await ReadVolumeAsync(volume, location.Offset, extent, cancellationToken).ConfigureAwait(false);
+      if (read != length)
+        throw new BlobCorruptionException($"Volume {volume.Number} of container '{Name}' ends inside an extent of the {BlobKeys.Describe(key)}.");
+      for (var block = 0; block < BlobExtentFormat.Blocks(header.PayloadLength); ++block)
       {
-        Blobs.Logger.LogError($"Block {block} of extent {header.Index} of the {BlobKeys.Describe(key)} in container '{Name}' fails its checksum.");
-        break;
+        var start = header.Length + block * BlobExtentFormat.BlockSize;
+        if (!BlobExtentFormat.BlockMatches(extent.Span, header, block, extent.Span.Slice(start, Math.Min(BlobExtentFormat.BlockSize, length - start))))
+        {
+          Blobs.Logger.LogError($"Block {block} of extent {header.Index} of the {BlobKeys.Describe(key)} in container '{Name}' fails its checksum.");
+          break;
+        }
       }
+      var copy = await Core.Writer.AppendAsync(extent[..header.Length], extent[header.Length..], batch.Holds, cancellationToken).ConfigureAwait(false);
+      return new Move(key, header.WriteId, header.Index, location, copy);
     }
-    var copy = await Core.Writer.AppendAsync(extent[..header.Length], extent.AsMemory(header.Length), batch.Holds,
-        cancellationToken).ConfigureAwait(false);
-    return new Move(key, header.WriteId, header.Index, location, copy);
+    finally
+    {
+      ArrayPool<byte>.Shared.Return(buffer);
+    }
   }
 
   /// <summary>Points the records that still use the extents at their copies, protected by a flush or a recovery copy.</summary>

@@ -21,11 +21,15 @@ internal sealed class RemoteBlobWriter(RemoteBlobContainer container)
   /// Writes a blob from bytes, or a staged blob for a null name: in one request when it fits, else as an upload in
   /// parts, several at once, which the client's connection ends if it closes first.
   /// </summary>
-  internal async Task<(BlobProperties Properties, long ExpiresTicks)> WriteAsync(string name, ReadOnlyMemory<byte> content, BlobUploadOptions options,
+  internal Task<(BlobProperties Properties, long ExpiresTicks)> WriteAsync(string name, ReadOnlyMemory<byte> content, BlobUploadOptions options,
+      CancellationToken cancellationToken)
+      => content.Length <= PieceBytes
+          ? PutAsync(name, content, options, cancellationToken)
+          : WriteInPartsAsync(name, content, options, cancellationToken);
+
+  async Task<(BlobProperties Properties, long ExpiresTicks)> WriteInPartsAsync(string name, ReadOnlyMemory<byte> content, BlobUploadOptions options,
       CancellationToken cancellationToken)
   {
-    if (content.Length <= PieceBytes)
-      return await PutAsync(name, content, options, cancellationToken).ConfigureAwait(false);
     var partBytes = (int)Math.Max(PartBytes, (content.Length + BlobLimits.MaximumParts - 1) / BlobLimits.MaximumParts);
     var upload = await BeginUploadAsync(name, options, ephemeral: true, cancellationToken).ConfigureAwait(false);
     try
@@ -53,11 +57,14 @@ internal sealed class RemoteBlobWriter(RemoteBlobContainer container)
   internal async Task<(BlobProperties Properties, long ExpiresTicks)> WriteAsync(string name, Stream content, BlobUploadOptions options,
       CancellationToken cancellationToken)
   {
+    using var piece = new RentedBuffer(PieceBytes);
+    var length = await BlobStreams.FillAsync(content, piece.Array.AsMemory(0, PieceBytes), cancellationToken).ConfigureAwait(false);
+    if (length < PieceBytes)
+      return await PutAsync(name, piece.Array.AsMemory(0, length), options, cancellationToken).ConfigureAwait(false);
     // The first part's buffer, which the upload hands to the part that sends it; the last of them to end with it returns it.
     using var first = new RentedBuffer(PartBytes);
-    var length = await BlobStreams.FillAsync(content, first.Array.AsMemory(0, PieceBytes), cancellationToken).ConfigureAwait(false);
-    if (length < PieceBytes)
-      return await PutAsync(name, first.Array.AsMemory(0, length), options, cancellationToken).ConfigureAwait(false);
+    piece.Array.AsSpan(0, length).CopyTo(first.Array);
+    piece.Dispose();
     var upload = await BeginUploadAsync(name, options, ephemeral: true, cancellationToken).ConfigureAwait(false);
     try
     {

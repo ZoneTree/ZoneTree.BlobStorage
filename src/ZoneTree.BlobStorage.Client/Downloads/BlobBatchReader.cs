@@ -98,10 +98,11 @@ internal sealed class BlobBatchReader(RemoteBlobContainer container)
 
   static ArraySegment<string> Take(IEnumerator<string> source, int count)
   {
-    var names = new List<string>(count);
-    while (names.Count < count && source.MoveNext())
-      names.Add(source.Current ?? throw new ArgumentNullException(nameof(names), "A batch download names no blob."));
-    return names.ToArray();
+    var names = new string[count];
+    var taken = 0;
+    while (taken < count && source.MoveNext())
+      names[taken++] = source.Current ?? throw new ArgumentNullException(nameof(names), "A batch download names no blob.");
+    return new ArraySegment<string>(names, 0, taken);
   }
 
   static void Dispose(List<Entry> entries, int from)

@@ -153,7 +153,7 @@ internal sealed class VolumeRecovery(BlobDatabase database)
           else
             file.WriteAt(offset + extent.Length + block * BlockSize, bytes.AsSpan(extent.Length));
         }
-        completed.Add(key);
+        completed.Add(key.ToArray());
       }
       file?.Flush();
     }
