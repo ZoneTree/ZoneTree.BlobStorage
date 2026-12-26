@@ -27,7 +27,7 @@ data directory. Clients connect over TCP or a Unix socket.
 | Manage accounts online | Create, list, disable and delete logins, rotate passwords, change server grants and disconnect sessions from the CLI, client or embedded host. |
 | Control durability | Sync the shared write-ahead log after a batch, or enable automatic sync on every blob write. |
 | Maintain metadata | Configure ZoneTree disk segments, caches and automatic checkpoints. Inspect and control merges from the CLI, client or embedded host. |
-| Reclaim space | Inline small objects, verify checksums on reads, and compact sealed volumes while readers hold leases. |
+| Reclaim space | Inline small objects, verify checksums on reads, and compact volumes automatically or [on demand](docs/storage.md#storage-maintenance) while readers hold leases. |
 | Operate a server | Named systemd services, installation previews, startup controls, logs, socket activation and executable upgrades with rollback. |
 | Back up online | Capture one metadata snapshot, exclude disposable data, and restore into a fresh root. |
 

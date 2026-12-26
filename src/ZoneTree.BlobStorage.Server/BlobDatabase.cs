@@ -40,7 +40,7 @@ internal sealed partial class BlobDatabase : IAsyncDisposable
   bool loaded;
 
   internal BlobMetadata Metadata { get; }
-  internal BlobMetadataMaintenance Maintenance { get; }
+  internal BlobDatabaseMaintenance Maintenance { get; }
   internal string DataDirectory { get; }
   internal LocalFileStreamProvider FileStreamProvider { get; } = new();
   internal IZoneTreeLogger Logger { get; }
@@ -54,7 +54,7 @@ internal sealed partial class BlobDatabase : IAsyncDisposable
     Options = options;
     Logger = logger;
     Metadata = metadata;
-    Maintenance = new(metadata);
+    Maintenance = new(this);
     Volumes = new LocalVolumes(this);
     Recovery = new VolumeRecovery(this);
   }
@@ -326,7 +326,7 @@ internal sealed partial class BlobDatabase : IAsyncDisposable
       var compact = now >= nextCompact;
       var sweep = now >= nextSweep;
       if (compact || sweep)
-        await RunRoundAsync(token, compact, sweep).ConfigureAwait(false);
+        await RunRoundAsync(token, compact ? VolumeCompaction.Automatic : VolumeCompaction.None, sweep).ConfigureAwait(false);
       if (compact)
         nextCompact = Environment.TickCount64 + compactInterval;
       if (sweep)
@@ -334,7 +334,9 @@ internal sealed partial class BlobDatabase : IAsyncDisposable
     }
   }
 
-  internal async Task RunRoundAsync(CancellationToken token, bool compact = true, bool sweep = true)
+  internal enum VolumeCompaction { None, Automatic, Manual }
+
+  internal async Task RunRoundAsync(CancellationToken token, VolumeCompaction compaction = VolumeCompaction.Automatic, bool sweep = true)
   {
     // Manual rounds and the background loop share the entire sweep, including
     // orphan and volume removal. Each store lease keeps its files alive.
@@ -356,14 +358,14 @@ internal sealed partial class BlobDatabase : IAsyncDisposable
           await store.Stages.ExpireAsync(token).ConfigureAwait(false);
           await store.Retention.ApplyAsync(DateTime.UtcNow.Ticks, token).ConfigureAwait(false);
         }
-        if (!compact)
+        if (compaction == VolumeCompaction.None)
           continue;
         // A damaged record may own what no other record does.
         if (!store.Core.Damage.HoldsParts)
           await store.Uploads.DeleteOrphansAsync(token).ConfigureAwait(false);
         if (store.Core.Damage.HoldsVolumes)
           continue;
-        await store.Compaction.CompactAsync(Options.CompactionThreshold, token).ConfigureAwait(false);
+        await store.Compaction.CompactAsync(compaction == VolumeCompaction.Manual, token).ConfigureAwait(false);
         var core = store.Core;
         foreach (var (volume, _) in core.Volumes.Snapshot())
         {
@@ -384,12 +386,12 @@ internal sealed partial class BlobDatabase : IAsyncDisposable
         }
       }
       catch (BlobContainerNotFoundException) when (store.IsDeleted) { }
-      catch (Exception error) when (!token.IsCancellationRequested)
+      catch (Exception error) when (compaction != VolumeCompaction.Manual && !token.IsCancellationRequested)
       {
         Logger.LogError($"Maintenance of '{store.Name}' failed.", error);
       }
     }
-    if (compact || sweep)
+    if (compaction != VolumeCompaction.None || sweep)
       await Metadata.SyncAsync().ConfigureAwait(false);
   }
 

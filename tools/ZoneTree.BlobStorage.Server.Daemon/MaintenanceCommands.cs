@@ -25,9 +25,6 @@ internal static partial class Cli
       case "checkpoint":
         await maintenance.CheckpointAsync(token);
         break;
-      case "compact":
-        await maintenance.CompactAsync(token);
-        break;
       case "merge":
         await maintenance.StartMergeAsync(token);
         ui.Done("Metadata merge requested");

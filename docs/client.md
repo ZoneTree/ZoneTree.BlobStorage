@@ -376,7 +376,7 @@ access. It returns the number of busy connections interrupted at the deadline.
 Omit the timeout to use the server default. The command closes this connection
 too. Cancelling the wait leaves the [drain](ztblobd.md#graceful-drain) running.
 
-## Inspect and checkpoint metadata
+## Inspect and compact storage
 
 An administrator can inspect the shared metadata tree and wait for a checkpoint
 while clients continue to read and write blobs.
@@ -387,7 +387,12 @@ Console.WriteLine($"Records in memory = {status.InMemoryRecordCount}");
 await client.Maintenance.CheckpointAsync();
 ```
 
-The embedded host exposes the same [maintenance operations](storage.md#metadata-maintenance)
+After bulk deletes, use `await client.Maintenance.CompactAsync();` to compact
+fragmented volumes and then checkpoint and merge the shared metadata.
+Use `CompactVolumesAsync()` or `CompactMetadataAsync()` for just one step.
+Active readers keep their files until they finish.
+
+The embedded host exposes the same [maintenance operations](storage.md#storage-maintenance)
 through `server.Maintenance`. Cancelling a wait leaves active merges running.
 
 ## Limits

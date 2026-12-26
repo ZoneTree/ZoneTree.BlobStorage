@@ -136,7 +136,7 @@ The following table shows which operations can make one another wait.
 | Accounts and connections | Account changes and session registration share a gate so registration rechecks the login after authentication. Each connection protects its own list of pending transfers. | Credential lookups read a snapshot. Blob requests read their session's current grants. |
 | Volume writer | Opening a new volume takes a container writer lock. Reserving an offset takes a short lock on the current volume. File handles and flush batches have their own synchronization. | Writers reserve disjoint ranges and release the reservation lock before writing or flushing data. |
 | Reader leases | Each container protects its lease expiry queue and reference counts. Maintenance claims an unused volume or multipart version before removing it. | Storage I/O runs outside the lease lock. Inline reads, inline copies and volume ranges of up to 256 KiB skip leases. |
-| Metadata administration | A short lock tracks active maintenance calls during shutdown. | Normal requests and background merges run independently of this lock. |
+| Maintenance calls | A short lock tracks active maintenance calls during shutdown. | Normal requests and background merges run independently of this lock. |
 | Background work | One blob maintenance round runs at a time. Deleted containers share a cleanup queue. Backups run one at a time and coordinate snapshot capture with removal of retired volumes. | Ordinary requests continue during scans, file copies and reclamation. |
 
 A write reserves growth in bytes and blob count together with one atomic
@@ -175,7 +175,7 @@ The embedded server uses [BlobStorageOptions](../src/ZoneTree.BlobStorage.Server
 | `Synchronous` | `normal` | Use `full` to wait for the WAL to reach disk on every blob write. In an embedded host use `SynchronousMode.Full`. |
 | `VolumeSize` | 1 GiB | Target per volume, minimum 8 MiB. Sealed volumes are eligible for compaction. |
 | `InlineSize` | 4 KiB | Store small blobs with metadata. Set to 0 for volumes or up to 64 KiB. |
-| `CompactionThreshold` | 0.5 | Consider a sealed volume once this fraction is unused. Range 0.05 through 1. |
+| `CompactionThreshold` | 0.5 | Automatic compaction considers a sealed volume once this fraction is unused. Range 0.05 through 1. |
 | `CompactionInterval` | 1 minute | Delay between compaction and orphan-part cleanup rounds. |
 | `DownloadLease` | 1 minute | Renewable protection for an active reader's volumes and parts. Minimum 1 second. |
 | `StageLifetime` | 1 day | Time from staging to eligibility for expiry. Minimum 1 second. |
@@ -250,7 +250,7 @@ The journal always uses ordered shared mode. Checkpointing transfers records
 to disk segments so ZoneTree can reclaim obsolete journal chunks. Heavy
 overwrites can generate a long journal even with few distinct keys.
 
-### Metadata maintenance
+### Storage maintenance
 
 The [maintenance API](../src/ZoneTree.BlobStorage/BlobMaintenance.cs) is
 available on the embedded host and to authenticated administrators. All
@@ -265,9 +265,24 @@ merges. New writes can populate the next mutable segment during a checkpoint.
 | `StartMergeAsync()` | `maintenance merge` | Start merging already frozen memory segments. |
 | `StartBottomSegmentsMergeAsync(0, 1)` | `maintenance merge-bottom --from 0 --to 1` | Start merging the two newest bottom segments. Indexes are inclusive. |
 | `MergeAllBottomSegmentsAsync()` | `maintenance merge-all` | Merge all current bottom segments and wait. |
-| `CompactAsync()` | `compact` | Checkpoint metadata and merge bottom segments. |
+| `CompactAsync()` | `compact` | Compact volumes, then checkpoint and merge metadata including the new volume references. |
+| `CompactMetadataAsync()` | `compact --metadata-only` | Checkpoint metadata, including inline blobs, and merge bottom segments. |
+| `CompactVolumesAsync()` | `compact --volumes-only` | Reclaim fragmented volumes without requesting a metadata checkpoint or merge. |
 | `WaitForBackgroundThreadsAsync()` | `maintenance wait` | Wait for active merges and follow-up merges. |
 | `TryCancelBackgroundThreadsAsync()` | `maintenance cancel` | Request cancellation of active merges. Future merges can still start. |
+
+Manual volume compaction runs one pass over all containers. It cleans up
+orphaned parts and copies live extents out of fragmented volumes even below
+`CompactionThreshold`. It also seals a fragmented open volume if its writer is
+idle. Clean volumes and volumes with pending writes are skipped. The usual
+safeguards for damaged records and unfinished changes still apply. Stage
+expiration and retention rules run on their own schedule.
+
+Allow enough free space for the copies. A small hole can require copying
+nearly a whole volume. Once a volume retires, the container's `StoredBytes`
+excludes it. The server's `StoredBytes` still includes its file until a later
+pass can delete it. Deletion waits for the `DownloadLease` grace period
+(default one minute) and for readers and backups to release the file.
 
 ## Online backup
 

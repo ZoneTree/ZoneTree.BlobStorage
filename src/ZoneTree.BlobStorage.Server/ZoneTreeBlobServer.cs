@@ -90,7 +90,7 @@ public sealed partial class ZoneTreeBlobServer : IAsyncDisposable
   public Task SyncWalAsync(CancellationToken cancellationToken = default)
       => database.Maintenance.SyncWalAsync(cancellationToken);
 
-  /// <summary>Controls checkpoints and merges of the shared metadata tree.</summary>
+  /// <summary>Controls metadata checkpoints, merges and blob volume compaction.</summary>
   public BlobMaintenance Maintenance { get; }
 
   /// <summary>Number of active authenticated connections.</summary>

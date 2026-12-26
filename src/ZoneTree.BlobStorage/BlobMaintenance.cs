@@ -4,7 +4,7 @@ namespace ZoneTree.BlobStorage;
 public sealed record BlobMaintenanceStatus(bool IsMerging, long InMemoryRecordCount, int ReadOnlySegmentCount,
     long DiskSegmentRecordCount, IReadOnlyList<long> BottomSegmentRecordCounts);
 
-internal enum MaintenanceAction : byte { Evict, Checkpoint, Merge, MergeRange, MergeAll, Compact, Wait, Cancel }
+internal enum MaintenanceAction : byte { Evict, Checkpoint, Merge, MergeRange, MergeAll, CompactMetadata, Wait, Cancel, CompactVolumes, Compact }
 
 internal readonly record struct MaintenanceRequest(MaintenanceAction Action, int From = 0, int To = int.MaxValue)
 {
@@ -20,7 +20,7 @@ internal readonly record struct MaintenanceRequest(MaintenanceAction Action, int
   }
 }
 
-/// <summary>Controls the one metadata tree shared by all containers. Remote calls require an administrator.</summary>
+/// <summary>Controls shared metadata and blob volumes across all containers. Remote calls require an administrator.</summary>
 public sealed class BlobMaintenance
 {
   readonly Func<CancellationToken, Task<BlobMaintenanceStatus>> status;
@@ -56,8 +56,15 @@ public sealed class BlobMaintenance
   /// <summary>Merges the current bottom segments and waits for the merge to finish.</summary>
   public Task MergeAllBottomSegmentsAsync(CancellationToken cancellationToken = default) => execute(new(MaintenanceAction.MergeAll), cancellationToken);
 
-  /// <summary>Checkpoints metadata and merges the bottom segments. Blob volumes have a separate compaction policy.</summary>
+  /// <summary>Compacts fragmented volumes, then checkpoints metadata and merges the bottom segments.</summary>
   public Task CompactAsync(CancellationToken cancellationToken = default) => execute(new(MaintenanceAction.Compact), cancellationToken);
+
+  /// <summary>Checkpoints metadata and merges the bottom segments, including inline blobs.</summary>
+  public Task CompactMetadataAsync(CancellationToken cancellationToken = default) => execute(new(MaintenanceAction.CompactMetadata), cancellationToken);
+
+  /// <summary>Compacts fragmented volumes across all containers regardless of the automatic threshold.</summary>
+  /// <remarks>Volumes with pending writes are skipped. Retired files remain until the lease grace period and readers allow removal.</remarks>
+  public Task CompactVolumesAsync(CancellationToken cancellationToken = default) => execute(new(MaintenanceAction.CompactVolumes), cancellationToken);
 
   /// <summary>Waits for active merges and any follow-up merges. Cancelling the wait leaves the merges running.</summary>
   public Task WaitForBackgroundThreadsAsync(CancellationToken cancellationToken = default) => execute(new(MaintenanceAction.Wait), cancellationToken);

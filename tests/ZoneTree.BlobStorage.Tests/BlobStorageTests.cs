@@ -511,6 +511,99 @@ public sealed class BlobStorageTests
   }
 
   [Test]
+  public async Task ManualCompactionSeparatesVolumesFromMetadataAndSkipsCleanVolumes()
+  {
+    await using var host = await TestServer.StartAsync(DataDirectory, settings: SmallVolumes());
+    var files = await host.Storage.CreateContainerAsync("files");
+    var content = Bytes(MiB, 42);
+    await files.UploadAsync("dead", Bytes(8192, 1));
+    await files.UploadAsync("live", content);
+    await files.DeleteAsync("dead");
+    await host.RestartAsync();
+
+    // Restart seals the volume. Its hole is well below the automatic threshold.
+    var volumes = host.Store("files").Core.Volumes;
+    await host.RunRoundsAsync();
+    Assert.That(volumes.Find(1).State, Is.EqualTo(BlobVolumeState.Sealed));
+    var maintenance = host.Storage.Maintenance;
+    await maintenance.CompactMetadataAsync();
+    Assert.That(volumes.Find(1).State, Is.EqualTo(BlobVolumeState.Sealed));
+    Assert.That((await maintenance.GetStatusAsync()).InMemoryRecordCount, Is.Zero);
+
+    await maintenance.CompactVolumesAsync();
+    Assert.That(volumes.Find(1).State, Is.EqualTo(BlobVolumeState.Retired));
+    Assert.That((await maintenance.GetStatusAsync()).InMemoryRecordCount, Is.Positive);
+    Assert.That(volumes.Find(2).State, Is.EqualTo(BlobVolumeState.Open));
+    await host.Server.Maintenance.CompactAsync();
+    Assert.That(volumes.Find(2).State, Is.EqualTo(BlobVolumeState.Open));
+    Assert.That((await maintenance.GetStatusAsync()).InMemoryRecordCount, Is.Zero);
+
+    await host.RestartAsync();
+    await host.Server.Maintenance.CompactVolumesAsync();
+    Assert.That(host.Database.Volumes.BytesWritten, Is.Zero);
+    Assert.That(await DownloadAsync(await host.Storage.GetContainerAsync("files"), "live"), Is.EqualTo(content));
+  }
+
+  [Test]
+  public async Task FullCompactionReclaimsOpenVolumesAcrossContainersAndProtectsReaders()
+  {
+    await using var host = await TestServer.StartAsync(DataDirectory, settings: SmallVolumes());
+    var files = await host.Storage.CreateContainerAsync("files");
+    var empty = await host.Storage.CreateContainerAsync("empty");
+    var content = Bytes(MiB, 7);
+    await files.UploadAsync("live", content);
+    await files.UploadAsync("discard", Bytes(16384, 2));
+    await files.DeleteAsync("discard");
+    await empty.UploadAsync("discard", content);
+    await empty.DeleteAsync("discard");
+    var before = await files.GetStatisticsAsync();
+    var volumes = host.Store("files").Core.Volumes;
+    Assert.That(volumes.Find(1).State, Is.EqualTo(BlobVolumeState.Open));
+    var reading = await files.DownloadAsync("live");
+    await host.Storage.Maintenance.CompactAsync();
+    Assert.That((await host.Storage.Maintenance.GetStatusAsync()).InMemoryRecordCount, Is.Zero);
+    Assert.That(volumes.Find(1).State, Is.EqualTo(BlobVolumeState.Retired));
+    Assert.That((await files.GetStatisticsAsync()).StoredBytes, Is.LessThan(before.StoredBytes));
+    Assert.That((await empty.GetStatisticsAsync()).StoredBytes, Is.Zero);
+    await TestServer.WaitUntilAsync(async () =>
+    {
+      await host.Server.Maintenance.CompactVolumesAsync();
+      return Directory.GetFiles(host.ContainerDirectory("empty"), "*.volume").Length == 0;
+    });
+    Assert.That(Directory.GetFiles(host.ContainerDirectory("files"), "*.volume"), Has.Length.EqualTo(2));
+    Assert.That(await ReadAllAsync(reading), Is.EqualTo(content));
+    await TestServer.WaitUntilAsync(async () =>
+    {
+      await host.Storage.Maintenance.CompactVolumesAsync();
+      return Directory.GetFiles(host.ContainerDirectory("files"), "*.volume").Length == 1;
+    });
+    await host.RestartAsync();
+    Assert.That(await DownloadAsync(await host.Storage.GetContainerAsync("files"), "live"), Is.EqualTo(content));
+  }
+
+  [Test]
+  public async Task ManualCompactionReportsFailedRelocationAndCanRetry()
+  {
+    await using var host = await TestServer.StartAsync(DataDirectory, settings: SmallVolumes());
+    var files = await host.Storage.CreateContainerAsync("files");
+    var content = Bytes(MiB, 42);
+    await files.UploadAsync("live", content);
+    await files.UploadAsync("discard", content);
+    await files.DeleteAsync("discard");
+    await FailingTree.RunAsync(host.Store("files"),
+        async () => await Assert.ThrowsAsync<IOException>(() => host.Storage.Maintenance.CompactAsync()),
+        before: key =>
+        {
+          if (BlobKeys.KindOf(key) == BlobKeys.Blob)
+            throw new IOException("Injected relocation failure");
+        });
+    Assert.That(await DownloadAsync(files, "live"), Is.EqualTo(content));
+    await host.Storage.Maintenance.CompactAsync();
+    Assert.That(host.Store("files").Core.Volumes.Find(1).State, Is.EqualTo(BlobVolumeState.Retired));
+    Assert.That(await DownloadAsync(files, "live"), Is.EqualTo(content));
+  }
+
+  [Test]
   public async Task CompactionReclaimsTheSpaceOfDeletedAndOverwrittenBlobs()
   {
     await using var host = await TestServer.StartAsync(DataDirectory, settings: SmallVolumes());
@@ -699,6 +792,8 @@ public sealed class BlobStorageTests
     // A write's extent, with no record yet, in a volume that is full once the next extent goes to the volume after it.
     var holds = new BlobVolumeHolds();
     var written = await writer.AppendAsync(BlobExtentFormat.CreateHeader(BlobKeys.OfBlob("doc"), Guid.NewGuid(), 0, payload), payload, holds, default);
+    await host.Server.Maintenance.CompactVolumesAsync();
+    Assert.That(store.Core.Volumes.Find(written.Volume).State, Is.EqualTo(BlobVolumeState.Open));
     using (var other = new BlobVolumeHolds())
     {
       var next = await writer.AppendAsync(BlobExtentFormat.CreateHeader(BlobKeys.OfBlob("other"), Guid.NewGuid(), 0, payload), payload, other, default);

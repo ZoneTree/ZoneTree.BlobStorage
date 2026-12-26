@@ -32,7 +32,7 @@ public sealed class BlobStorageOptions
   /// </summary>
   public int InlineSize { get; init; } = 4096;
 
-  /// <summary>Minimum unused fraction of a sealed volume before compaction, from 0.05 to 1.</summary>
+  /// <summary>Minimum unused fraction of a sealed volume before automatic compaction, from 0.05 to 1.</summary>
   public double CompactionThreshold { get; init; } = 0.5;
 
   /// <summary>Delay between checks for reclaimable volumes and orphan parts.</summary>

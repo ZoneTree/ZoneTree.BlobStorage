@@ -162,7 +162,7 @@ public sealed partial class ZoneTreeBlobClient
   public Task SyncWalAsync(CancellationToken cancellationToken = default)
       => CallAsync(WireBlobCalls.SyncWal, WireTarget.None, default, cancellationToken);
 
-  /// <summary>Controls metadata maintenance on the connected server. Requires administrator access.</summary>
+  /// <summary>Controls metadata and volume maintenance on the connected server. Requires administrator access.</summary>
   public BlobMaintenance Maintenance { get; }
 
   /// <summary>Creates a named backup on the server. Requires administrator access.</summary>
