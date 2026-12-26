@@ -173,6 +173,19 @@ class LinuxHost(ServiceInstance instance) : IServiceHost
     return new ServiceAccount(uid, gid);
   }
 
+  /// <summary>Returns the account a password file of the service is for. Fails if the service could not reach the file.</summary>
+  public ServiceAccount PasswordFileAccount(ServiceUnit unit, string path)
+  {
+    var account = Account(unit) ?? throw new IOException($"The service account {unit.User} does not exist.");
+    // The service sees its data root wherever that is.
+    if (!path.StartsWith(unit.Data + "/", StringComparison.Ordinal))
+      CheckVisibility(path);
+    var directory = Path.GetDirectoryName(path);
+    if (IsAdministrator && Directory.Exists(directory))
+      CheckAccess(unit, "-x", directory, "traverse");
+    return account;
+  }
+
   DirectoryPermissions Permissions(SafeFileHandle directory)
   {
     var fields = Run("stat", ["-c", "%d:%i:%u:%g:%U:%G", "--", DataDirectory.PathOf(directory) + "/."]).Split(':');

@@ -215,10 +215,13 @@ sealed partial class CliTerminal
         Detail("Asks for the password and writes it encrypted to a file that only its owner can read. Use the file wherever a password file is expected, such as PasswordFile in ztblobd.json or --password-file.");
         Detail("systemd 256 or later encrypts it for the account that owns the file, with the TPM if there is one. Without it, the key comes from the ID of this machine.");
         Detail("Either way a copy of the file is useless elsewhere. Programs that run as you can still read the password, as can root.");
+        Item("--for <service>", "Make the file for the account of an installed service.", 27);
         Item("--replace", "Replace the file if it exists.", 27);
         Detail("Plain password files work too: one line, with mode 0600. To encrypt one, pass it as redirected input:");
         Example($"{exe} protect-password --replace media-password < media-password");
-        Detail("For a system service, put the file in its data root. The command offers to go on with sudo, and makes the file for the account that owns the directory.");
+        Detail("A system service needs a file for its own account. Name the service, and the command offers to go on with sudo:");
+        Example($"{exe} protect-password --for media /var/lib/ztblobd/media/backup-password");
+        Detail("Without --for, sudo makes the file for the account that owns the directory.");
         break;
 
       case "sync-wal":

@@ -44,7 +44,7 @@ public sealed class PasswordFileTests
   public void AnEncryptedFileWorksOnItsMachineOnly()
   {
     var first = Machine("0123456789abcdef0123456789abcdef\n");
-    Assert.That(PasswordFile.Write(file, Password, replace: false, first), Does.Contain("no systemd-creds"));
+    Assert.That(PasswordFile.Write(file, Password, replace: false, keys: first), Does.Contain("no systemd-creds"));
     Assert.That(File.GetUnixFileMode(file), Is.EqualTo(Private));
     Assert.That(File.ReadAllText(file), Does.Not.Contain("pässword"));
     Assert.That(Directory.GetFiles(directory.FullName), Is.EquivalentTo(new[] { file, first.IdFile }));
@@ -53,7 +53,7 @@ public sealed class PasswordFileTests
     Assert.That(() => PasswordFile.Read(file, Machine("1123456789abcdef0123456789abcdef\n")),
         Throws.ArgumentException.With.Message.Contains("another machine").And.Message.Contains("--replace"));
     // The same password gives another text each time.
-    PasswordFile.Write(file, Password, replace: true, first);
+    PasswordFile.Write(file, Password, replace: true, keys: first);
     Assert.That(File.ReadAllText(file), Is.Not.EqualTo(before));
   }
 
@@ -78,7 +78,7 @@ public sealed class PasswordFileTests
   public void ASystemdThatFailsIsNotUsed(string script, string problem)
   {
     var keys = new PasswordKeys(Credentials: Script(script));
-    var said = PasswordFile.Write(file, Password, replace: false, keys);
+    var said = PasswordFile.Write(file, Password, replace: false, keys: keys);
     // The one that only copies has its output rejected too, as it lost the spaces.
     Assert.That(said, problem == null ? Is.Not.Null : Does.Contain(problem));
     Assert.That(File.ReadAllText(file), Does.StartWith("ztblobd-password-machine:"));
@@ -88,7 +88,7 @@ public sealed class PasswordFileTests
   [Test]
   public void ADamagedFileIsRefused()
   {
-    PasswordFile.Write(file, Password, replace: false, new(Credentials: "/none"));
+    PasswordFile.Write(file, Password, replace: false, keys: new(Credentials: "/none"));
     var text = File.ReadAllText(file).TrimEnd();
     var start = text.IndexOf(':') + 1;
     foreach (var damaged in new[] { text[..start], text[..^4], text[..(start + 8)], text + "!", text[..start] + (text[start] == 'A' ? 'B' : 'A') + text[(start + 1)..] })
@@ -102,7 +102,7 @@ public sealed class PasswordFileTests
   public void AMachineWithoutAnIdNeedsAPlainFile()
   {
     foreach (var id in new[] { Machine(""), Machine("uninitialized\n"), Machine(new string('0', 32)), new PasswordKeys("/none", "/none") })
-      Assert.That(() => PasswordFile.Write(file, Password, replace: false, id), Throws.InvalidOperationException.With.Message.Contains("0600"));
+      Assert.That(() => PasswordFile.Write(file, Password, replace: false, keys: id), Throws.InvalidOperationException.With.Message.Contains("0600"));
     Assert.That(File.Exists(file), Is.False);
   }
 
@@ -154,6 +154,82 @@ public sealed class PasswordFileTests
     }
     File.SetUnixFileMode(closed, Private | UnixFileMode.UserExecute);
     Assert.That(Directory.GetFileSystemEntries(closed), Is.Empty);
+  }
+
+  /// <summary>An installed service that runs as a given account, in a directory of the test.</summary>
+  sealed class Host(string directory, ServiceInstance instance, string uid, string gid) : LinuxHost(instance)
+  {
+    public override string UnitPath => Path.Combine(directory, Instance.UnitName);
+    protected override (int Code, string Output, string Error) Execute(string tool, string[] args, string input = null, bool stream = false) => tool switch
+    {
+      "id" => (0, "1000", ""),
+      "getent" => uid == null ? (2, "", "") : (0, $"{args[1]}:x:{uid}:{gid}:service:/:/usr/sbin/nologin", ""),
+      _ => throw new AssertionException($"It ran {tool}.")
+    };
+  }
+
+  [Test]
+  public void AFileForAServiceIsMadeForItsAccount()
+  {
+    if (Environment.IsPrivilegedProcess || !Console.IsInputRedirected)
+      Assert.Ignore("Needs an ordinary account and no terminal.");
+    var data = directory.CreateSubdirectory("data").FullName;
+    var target = Path.Combine(data, "secret");
+    var output = new StringWriter();
+    string[] elevated = null;
+    string uid = "123", gid = "123";
+    int Run(string input, bool interactive, params string[] args)
+    {
+      output.GetStringBuilder().Clear();
+      elevated = null;
+      Console.SetIn(new StringReader(input));
+      return Cli.ProtectPassword(args, new(output, output, () => "y", _ => "", interactive, false) { Sudo = all => { elevated = all; return 7; } },
+          instance => new Host(directory.FullName, instance, uid, gid));
+    }
+    void Install(string name, string user) =>
+        File.WriteAllText(Path.Combine(directory.FullName, $"ztblobd-{name}.service"), new ServiceUnit(new(name), "/opt/ztblobd", data, user).Render());
+    var before = Console.In;
+    try
+    {
+      // This account can write to the folder, and still needs root to make a file for another account.
+      Install("media", "somebody-else");
+      Assert.That(Run("first\n", true, "--for", "media", target), Is.EqualTo(7));
+      Assert.That(elevated, Is.EqualTo(new[] { "protect-password", "--for", "media", target }));
+      Assert.That(Run("first\n", false, target, "--for=media"), Is.EqualTo(1));
+      Assert.That(output.ToString(), Does.Contain("somebody-else").And.Contain("sudo").And.Contain("--for=media"));
+
+      // Nothing asks for root or a password if the service could not use the file.
+      Assert.That(Run("first\n", true, "--for", "media", "/home/secret"), Is.EqualTo(1));
+      Assert.That(output.ToString(), Does.Contain("outside /home"));
+      foreach (var name in new[] { "other", "../media", "" })
+      {
+        Assert.That(Run("first\n", true, target, "--for=" + name), Is.EqualTo(1));
+        Assert.That(output.ToString(), Does.Contain("not installed"));
+      }
+      uid = null;
+      Assert.That(Run("first\n", true, "--for", "media", target), Is.EqualTo(1));
+      Assert.That(output.ToString(), Does.Contain("does not exist"));
+      File.AppendAllText(Path.Combine(directory.FullName, "ztblobd-media.service"), "# edited\n");
+      Assert.That(Run("first\n", true, "--for", "media", target), Is.EqualTo(1));
+      Assert.That(output.ToString(), Does.Contain("edited unit"));
+      Assert.That(Run("first\n", true, target, "--for"), Is.EqualTo(2));
+      Assert.That(Run("first\n", true, "--for", "--replace", target), Is.EqualTo(2));
+      Assert.That(elevated, Is.Null);
+      Assert.That(File.Exists(target), Is.False);
+
+      // A service of this account needs no root.
+      using (var own = File.OpenHandle(Script("")))
+        (uid, gid) = (DataDirectory.Status(own).Owner.ToString(), DataDirectory.Status(own).Group.ToString());
+      Install("mine", Environment.UserName);
+      Assert.That(Run("first\n", false, "--for", "mine", target), Is.Zero, output.ToString());
+      Assert.That(PasswordFile.Read(target), Is.EqualTo("first"));
+      Assert.That(File.GetUnixFileMode(target), Is.EqualTo(Private));
+
+      // An account that cannot be given the file leaves nothing behind.
+      Assert.That(() => PasswordFile.Write(file, Password, replace: false, new(123, 123)), Throws.InstanceOf<IOException>());
+      Assert.That(Directory.GetFiles(directory.FullName, "secret*"), Is.Empty);
+    }
+    finally { Console.SetIn(before); }
   }
 
   [Test]

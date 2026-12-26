@@ -167,30 +167,48 @@ internal static partial class Cli
     }
   }
 
-  internal static int ProtectPassword(string[] args, CliTerminal ui)
+  internal static int ProtectPassword(string[] args, CliTerminal ui, Func<ServiceInstance, LinuxHost> hostFor = null)
   {
     const string command = "protect-password";
-    if (!TryParseFlags([.. args.Where(static arg => arg.StartsWith('-'))], [("replace", true, false), ("no-color", true, false)], out var flags, out var error))
+    var files = new List<string>();
+    var options = new List<string>();
+    foreach (var (index, arg) in args.Index())
+      (arg.StartsWith('-') || index > 0 && args[index - 1] == "--for" ? options : files).Add(arg);
+    if (!TryParseFlags([.. options], [("for", false, false), ("replace", true, false), ("no-color", true, false)], out var flags, out var error, allowFlagValues: false))
       return ui.Failure(command, error, 2);
     if (flags.ContainsKey("help"))
       return ui.Help(command);
-    if (args.Where(static arg => !arg.StartsWith('-')).ToArray() is not [{ Length: > 0 } file])
+    if (files is not [{ Length: > 0 } file])
       return ui.Failure(command, "Supply the name of one file.", 2);
     try
     {
       var replace = flags.TryGetValue("replace", out var text) && bool.Parse(text.Single());
-      // The one as root looks for the file, as this one may not even see it.
       var directory = Path.GetDirectoryName(Path.GetFullPath(file));
+      ServiceUnit service = null;
+      ServiceAccount account = null;
+      if (flags.TryGetValue("for", out var names))
+      {
+        var name = names.Single();
+        var host = ServiceInstance.Valid(name) ? (hostFor ?? (static instance => new LinuxHost(instance)))(new ServiceInstance(name)) : null;
+        if (host == null || !Path.Exists(host.UnitPath))
+          return ui.Failure(command, $"Instance {name} is not installed.", example: $"{Executable} instances");
+        service = ServiceUnit.Read(host.Instance, host.UnitPath, requireManaged: false)
+            ?? throw new IOException($"{host.UnitPath} is a manual or edited unit, so its account is not certain. Run this command as that account instead, without --for.");
+        account = host.PasswordFileAccount(service, Path.GetFullPath(file));
+        if (!Environment.IsPrivilegedProcess && Environment.UserName != service.User)
+          return ui.NeedsAdministrator(command, args, $"The service {host.Instance.Name} runs as {service.User}. Only an administrator can make a password file for that account.");
+      }
+      // The one as root looks for the file, as this one may not even see it.
       if (!Environment.IsPrivilegedProcess && DataDirectory.IsClosedToUs(directory))
         return ui.NeedsAdministrator(command, args,
-            $"You cannot write to {directory}{(DataDirectory.OwnerName(directory) is { } owner ? $", which belongs to {owner}. As administrator, the password file is made for that account" : "")}.");
+            $"You cannot write to {directory}{(service == null && DataDirectory.OwnerName(directory) is { } owner ? $", which belongs to {owner}. As administrator, the password file is made for that account" : "")}.");
       if (Path.Exists(file) && !replace)
         return ui.Failure(command, $"{file} exists. Add --replace to replace it.");
       var password = ReadPassword("Password to store: ");
       if (!PasswordFile.IsValid(password))
         return ui.Failure(command, "Supply a single non-empty password line.", 2);
-      var problem = PasswordFile.Write(file, password, replace);
-      ui.Done($"Stored the password in {file}, encrypted {(problem == null ? "by systemd for the owner of the file on" : "with the ID of")} this machine");
+      var problem = PasswordFile.Write(file, password, replace, account);
+      ui.Done($"Stored the password in {file}, encrypted {(problem == null ? "by systemd for " + (service?.User ?? "the owner of the file") + " on" : "with the ID of")} this machine");
       if (problem != null)
         ui.Note($"systemd could not encrypt it, which would be stronger. {problem}");
       return 0;

@@ -152,7 +152,7 @@ Both `ZoneTreeBlobClient` and `ZoneTreeBlobServer` implement [`IBlobUserManageme
 - **Administrator protection** prevents deleting, disabling or demoting the last enabled administrator. When a caller revokes its own session, the client closes after acknowledgement.
 - **Embedded credentials** can be derived from a password with `ZoneTreeBlobUser.Create` or loaded from an external SCRAM verifier with `ZoneTreeBlobUser.FromCredential`.
 - **Persisted accounts** load by default when `ZoneTreeBlobServerOptions.Users` is omitted or null. A nonempty list overrides logins in memory for that run. An empty list requires anonymous access. Container grant changes remain durable in both modes.
-- **[Password files](ztblobd.md#password-files)** can be encrypted for one machine with `ztblobd protect-password`, by systemd and the TPM where available. Files that other users can read are refused.
+- **[Password files](ztblobd.md#password-files)** can be encrypted for one machine with `ztblobd protect-password`, by systemd and the TPM where available. `--for` makes one for the account of an installed service. Files that other users can read are refused.
 - **Password inputs** are separate. Online commands use `--admin-password-file` for the caller and `--password-file` for a new password. Environment variables, hidden prompts and redirected input are also supported.
 - **[Offline recovery](ztblobd.md#offline-recovery)** uses `ztblobd user --data <root> --user <name>` with the server stopped. This form resets a password or creates a regular login after administrator initialization.
 

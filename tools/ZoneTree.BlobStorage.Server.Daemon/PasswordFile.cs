@@ -55,9 +55,10 @@ internal static class PasswordFile
   /// <param name="path">The file.</param>
   /// <param name="password">The password.</param>
   /// <param name="replace">Whether to replace a file that is there.</param>
+  /// <param name="account">The account that gets the file. Without one, root gives it to the owner of its directory.</param>
   /// <param name="keys">What to encrypt with.</param>
   /// <returns>Why systemd could not encrypt it, so that the ID of the machine did; null if systemd did.</returns>
-  internal static string Write(string path, string password, bool replace, PasswordKeys keys = null)
+  internal static string Write(string path, string password, bool replace, ServiceAccount account = null, PasswordKeys keys = null)
   {
     keys ??= PasswordKeys.Machine;
     path = Path.GetFullPath(path);
@@ -68,7 +69,9 @@ internal static class PasswordFile
       using (var file = new FileStream(pending, new FileStreamOptions { Mode = FileMode.CreateNew, Access = FileAccess.Write, UnixCreateMode = DataRoot.PrivateMode }))
       {
         // Root writes it for the account that uses it, such as that of a service in its data root.
-        if (Environment.IsPrivilegedProcess)
+        if (account != null)
+          DataDirectory.GiveTo(account.UserId, account.GroupId, file.SafeFileHandle);
+        else if (Environment.IsPrivilegedProcess)
           DataDirectory.GiveToOwnerOf(Path.GetDirectoryName(path), file.SafeFileHandle);
         (var text, problem) = EncryptWithSystemd(password, DataDirectory.Status(file.SafeFileHandle).Owner, keys);
         file.Write(Encoding.ASCII.GetBytes((text ?? Encrypt(password, keys)) + "\n"));

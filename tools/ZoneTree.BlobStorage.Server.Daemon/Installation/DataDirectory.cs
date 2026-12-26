@@ -86,8 +86,13 @@ static partial class DataDirectory
   {
     using var pinned = Open(directory + "/.");
     var owner = Status(pinned);
-    if (ChangeOwner(file, owner.Owner, owner.Group) != 0)
-      throw new IOException($"Cannot give the file to the owner of {directory}. {Marshal.GetLastPInvokeErrorMessage()}");
+    GiveTo(owner.Owner, owner.Group, file);
+  }
+
+  public static void GiveTo(uint owner, uint group, SafeFileHandle file)
+  {
+    if (ChangeOwner(file, owner, group) != 0)
+      throw new IOException($"Cannot give the file to {UnixUsers.NameOf(owner) ?? $"the account {owner}"}. {Marshal.GetLastPInvokeErrorMessage()}");
   }
 
   // The installer and the install/stat child processes must see the same directory.

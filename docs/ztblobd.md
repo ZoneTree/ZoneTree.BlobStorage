@@ -170,12 +170,16 @@ To encrypt a plain file, pass it as redirected input:
 ztblobd protect-password --replace media-password < media-password
 ```
 
-For a system service, put the file in the service's data root. The command
-offers to continue with `sudo`, and makes the file for the service's account.
+A system service needs a file for its own account. Name the service with
+`--for`, and the command offers to continue with `sudo`:
 
 ```sh
-ztblobd protect-password /var/lib/ztblobd/media/backup-password
+ztblobd protect-password --for media /var/lib/ztblobd/media/backup-password
 ```
+
+The file can be in any folder that the service can reach. The service's data
+root always works, whoever owns it. Home and temporary folders outside the data
+root are hidden from the service, so the command refuses them.
 
 ## Install a system service
 
