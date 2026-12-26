@@ -119,6 +119,7 @@ sealed partial class CliTerminal
         Item("drain", "Stop accepting work and shut down after active transfers finish.");
         Item("backup", "Create, list, verify and delete backups, or pull those of another server.");
         Item("restore", "Restore a backup into a new data directory.");
+        Item("protect-password", "Store a password encrypted in a file for a schedule or a script.");
         Section("Linux service");
         Item("instances", "List installed instances, their status, listeners and paths.");
         Item("install", $"Set up a {service} with the wizard or flags.");
@@ -206,6 +207,18 @@ sealed partial class CliTerminal
         Item("--admin <name>", "Administrator login [admin]", 27);
         Item("--timeout <seconds>", "Override the server grace period.", 27);
         OnlineLoginHelp();
+        break;
+
+      case "protect-password":
+        Title("Store a password for unattended use");
+        Example($"{exe} protect-password ~/.config/media-password");
+        Detail("Asks for the password and writes it encrypted to a file that only its owner can read. Use the file wherever a password file is expected, such as PasswordFile in ztblobd.json or --password-file.");
+        Detail("systemd 256 or later encrypts it for the account that owns the file, with the TPM if there is one. Without it, the key comes from the ID of this machine.");
+        Detail("Either way a copy of the file is useless elsewhere. Programs that run as you can still read the password, as can root.");
+        Item("--replace", "Replace the file if it exists.", 27);
+        Detail("Plain password files work too: one line, with mode 0600. To encrypt one, pass it as redirected input:");
+        Example($"{exe} protect-password --replace media-password < media-password");
+        Detail("For a system service, put the file in its data root. The command offers to go on with sudo, and makes the file for the account that owns the directory.");
         break;
 
       case "sync-wal":
@@ -296,7 +309,7 @@ sealed partial class CliTerminal
         Item("--no-autostart", "Start only on demand, not at boot.", 27);
         Section("New data directory");
         Item("--admin <name>", "First blob store administrator [admin]", 27);
-        Item("--admin-password-file <file>", "One line in a protected file. Takes precedence over ZTBLOBD_ADMIN_PASSWORD.", 27);
+        Item("--admin-password-file <file>", "Password file, plain or from protect-password. Takes precedence over ZTBLOBD_ADMIN_PASSWORD.", 27);
         ListenerHelp(install: true);
         Detail("A new data directory uses mode 0750. The account needs access through parent directories, read and write access to the data, and readable TLS files.");
         Detail("To reuse existing data, omit administrator and listener options. For socket activation, use the manual systemd units.");
@@ -419,7 +432,7 @@ sealed partial class CliTerminal
   void BackupLoginHelp(string prefix, string password)
   {
     Item($"--{prefix}user <name>", "Login on that server.", 34);
-    Item($"--{prefix}password-file <file>", $"One line, or use {password}.", 34);
+    Item($"--{prefix}password-file <file>", $"File with the password, or use {password}.", 34);
     Item($"--{prefix}tls-root-certificate <pem>", "Trust this CA for that server.", 34);
     Item($"--{prefix}tls-client-certificate <pem>", "Present a client certificate.", 34);
     Item($"--{prefix}tls-client-key <pem>", "Client key if separate from the certificate.", 34);
@@ -427,7 +440,7 @@ sealed partial class CliTerminal
   }
 
   void PasswordHelp() =>
-      Item("--admin-password-file <file>", "One line, or use ZTBLOBD_ADMIN_PASSWORD, redirected stdin or the hidden prompt.", 27);
+      Item("--admin-password-file <file>", "File with the password, or use ZTBLOBD_ADMIN_PASSWORD, redirected stdin or the hidden prompt.", 27);
 
   void ListenerHelp(bool install = false)
   {

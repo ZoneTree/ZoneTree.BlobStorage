@@ -142,6 +142,7 @@ public sealed class ServiceTests
   {
     var file = Path.Combine(directory.FullName, "password");
     File.WriteAllText(file, Secret + "\r\n");
+    File.SetUnixFileMode(file, UnixFileMode.UserRead | UnixFileMode.UserWrite);
     Assert.That(Run("install", ["--non-interactive", .. Options, "--no-start", "--admin-password-file", file],
         password: "ignored"), Is.Zero, output.ToString());
     Assert.That(host.Password, Is.EqualTo(Secret));

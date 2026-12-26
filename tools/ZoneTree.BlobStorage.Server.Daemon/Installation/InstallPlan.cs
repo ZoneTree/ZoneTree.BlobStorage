@@ -173,8 +173,8 @@ sealed record InstallPlan(ServiceUnit Unit, DaemonConfig Configuration, string A
     if (Configuration == null || options.DryRun)
       return null;
     var password = options.Get("admin-password-file") is { } file
-        ? File.ReadAllText(file).TrimEnd('\r', '\n') : env("ZTBLOBD_ADMIN_PASSWORD") ?? ui.Password(Admin);
-    if (string.IsNullOrEmpty(password) || password.Contains('\r') || password.Contains('\n'))
+        ? PasswordFile.Read(file) : env("ZTBLOBD_ADMIN_PASSWORD") ?? ui.Password(Admin);
+    if (!PasswordFile.IsValid(password))
       throw new ArgumentException("The administrator password must be a single non-empty line.");
     return password;
   }

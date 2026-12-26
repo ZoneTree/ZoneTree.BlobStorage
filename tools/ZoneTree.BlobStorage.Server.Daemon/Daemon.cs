@@ -129,12 +129,12 @@ internal static partial class Cli
     string Password(string user, bool newPassword = false)
     {
       var password = Get(newPassword ? "password-file" : "admin-password-file") is { } path
-          ? File.ReadAllText(path).TrimEnd('\r', '\n')
+          ? PasswordFile.Read(path)
           : env(newPassword ? "ZTBLOBD_USER_PASSWORD" : "ZTBLOBD_ADMIN_PASSWORD");
       if (password == null)
         password = !newPassword && Online(command, action) && !Console.IsInputRedirected
-            ? Prompt($"Administrator password for {user}: ") : ReadPassword(user);
-      if (string.IsNullOrEmpty(password) || password.Contains('\r') || password.Contains('\n'))
+            ? Prompt($"Administrator password for {user}: ") : ReadPassword($"Password for {user}: ");
+      if (!PasswordFile.IsValid(password))
         throw new ArgumentException("Supply a single non-empty password line.");
       return password;
     }

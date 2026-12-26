@@ -197,7 +197,7 @@ public sealed class ConfigTests
   public void ServersToPullComeFromTheFile()
   {
     var root = new DataRoot(directory.FullName);
-    File.WriteAllText(Path.Combine(root.Root, "secret"), "password\n");
+    PasswordFile.Write(Path.Combine(root.Root, "secret"), "password", replace: false);
     File.WriteAllText(root.ConfigFile, $$"""{"Pull":[{{Pull}}]}""");
     var pull = root.ReadConfig().Pull.Single();
     pull.Validate(scheduled: true);
@@ -222,7 +222,7 @@ public sealed class ConfigTests
     var data = Path.Combine(directory.FullName, "data");
     string Env(string name) => name == "ZTBLOBD_ADMIN_PASSWORD" ? "example" : null;
     Assert.That(await Cli.RunAsync(["init", "--data", data, "--port", "0"], Env, default), Is.Zero);
-    File.WriteAllText(Path.Combine(data, "secret"), "password");
+    PasswordFile.Write(Path.Combine(data, "secret"), "password", replace: false);
     File.WriteAllText(Path.Combine(data, "ztblobd.json"), $$"""{"Port":0,"Pull":[{{Pull.Replace(text, replacement)}}]}""");
     using var stop = new CancellationTokenSource(TimeSpan.FromSeconds(20));
     Assert.That(await Cli.RunAsync(["run", "--data", data], Env, stop.Token), Is.Not.Zero);

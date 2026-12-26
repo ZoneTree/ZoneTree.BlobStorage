@@ -60,6 +60,36 @@ static partial class DataDirectory
     return File.OpenRead(PathOf(file));
   }
 
+  [LibraryImport("libc", EntryPoint = "access", StringMarshalling = StringMarshalling.Utf8, SetLastError = true)]
+  private static partial int Access(string path, int mode);
+
+  /// <summary>Whether the permissions of a directory, or of one above it, keep this account from creating files in it.</summary>
+  public static bool IsClosedToUs(string directory)
+  {
+    const int writeAndEnter = 2 | 1, denied = 13;
+    return Access(directory, writeAndEnter) != 0 && Marshal.GetLastPInvokeError() == denied;
+  }
+
+  /// <summary>The name of the account that owns a directory; null if it cannot be told.</summary>
+  public static string OwnerName(string directory)
+  {
+    try
+    {
+      using var pinned = Open(directory, metadataOnly: true);
+      return UnixUsers.NameOf(Status(pinned).Owner);
+    }
+    catch (Exception error) when (error is Win32Exception or IOException) { return null; }
+  }
+
+  /// <summary>Gives a new file to the account and the group that own a directory.</summary>
+  public static void GiveToOwnerOf(string directory, SafeFileHandle file)
+  {
+    using var pinned = Open(directory + "/.");
+    var owner = Status(pinned);
+    if (ChangeOwner(file, owner.Owner, owner.Group) != 0)
+      throw new IOException($"Cannot give the file to the owner of {directory}. {Marshal.GetLastPInvokeErrorMessage()}");
+  }
+
   // The installer and the install/stat child processes must see the same directory.
   public static string PathOf(SafeFileHandle directory) => $"/proc/{Environment.ProcessId}/fd/{directory.DangerousGetHandle()}";
 

@@ -94,8 +94,8 @@ internal abstract record BackupSettings
   protected ZoneTreeBlobClientOptions OpenServer(string root, Func<string> password)
   {
     var (host, port, socket) = ParseServer(Server);
-    var secret = PasswordFile != null ? File.ReadAllText(Path.GetFullPath(PasswordFile, root)).TrimEnd('\r', '\n') : password();
-    if (secret != null && (secret.Length == 0 || secret.Contains('\n') || secret.Contains('\r')))
+    var secret = PasswordFile != null ? Daemon.PasswordFile.Read(Path.GetFullPath(PasswordFile, root)) : password();
+    if (secret != null && !Daemon.PasswordFile.IsValid(secret))
       throw new ArgumentException("The backup password needs a single line that is not empty.");
     if (secret == null && TlsClientCertificate == null && socket == null)
       throw new ArgumentException("The backup server needs a password file or a client certificate.");

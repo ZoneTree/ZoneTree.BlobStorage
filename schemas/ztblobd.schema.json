@@ -92,7 +92,7 @@
         "Server": { "type": ["string", "null"], "description": "Another ztblobd that holds the backups, as host:port, [IPv6]:port or unix:/path. The port defaults to 7800.", "examples": ["backup.example.com:7800"] },
         "Container": { "type": ["string", "null"], "description": "Container on the backup server that holds the backups and nothing else. It is created if the login may." },
         "User": { "type": ["string", "null"], "description": "Login on the backup server that reads and writes the container." },
-        "PasswordFile": { "type": ["string", "null"], "description": "File with the password of the login on one line. ZTBLOBD_BACKUP_PASSWORD supplies it otherwise." },
+        "PasswordFile": { "type": ["string", "null"], "description": "File with the password of the login, from ztblobd protect-password or as one plain line. Other users must not be able to read it. ZTBLOBD_BACKUP_PASSWORD supplies it otherwise." },
         "TlsRootCertificate": { "type": ["string", "null"], "description": "PEM certificate authority to trust for the backup server in place of the system's." },
         "TlsClientCertificate": { "type": ["string", "null"], "description": "PEM client certificate for the backup server." },
         "TlsClientKey": { "type": ["string", "null"], "description": "PEM key of the client certificate, if it is in a file of its own." },
@@ -113,7 +113,7 @@
       "properties": {
         "Server": { "type": "string", "description": "The ztblobd to back up, as host:port, [IPv6]:port or unix:/path. The port defaults to 7800.", "examples": ["media.example.com"] },
         "User": { "type": "string", "description": "Login on that server that may back it up." },
-        "PasswordFile": { "type": ["string", "null"], "description": "File with the password of the login on one line. Relative paths start at the data root." },
+        "PasswordFile": { "type": ["string", "null"], "description": "File with the password of the login, from ztblobd protect-password or as one plain line. Other users must not be able to read it. Relative paths start at the data root." },
         "Directory": { "type": "string", "description": "Directory that holds the backups of this server and nothing else. Relative paths start at the data root.", "examples": ["/home/you/backups/media"] },
         "TlsRootCertificate": { "type": ["string", "null"], "description": "PEM certificate authority to trust for the server in place of the system's." },
         "TlsClientCertificate": { "type": ["string", "null"], "description": "PEM client certificate for the server." },

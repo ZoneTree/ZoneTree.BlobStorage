@@ -131,6 +131,31 @@ sealed partial class CliTerminal(TextWriter output, TextWriter errors, Func<stri
       else
         ui.Detail("Your containers and configuration will be kept.");
     }
+    if (OfferSudo(ui, command, args) is { } exitCode)
+      return exitCode;
+    if (command is "install" or "uninstall" or "upgrade")
+      ui.Command("Preview", $"{Cli.Executable}{arguments} --dry-run");
+    ui.Command(command == "uninstall" ? "Remove" : "Run", $"{Cli.Elevated}{arguments}");
+    ui.Blank();
+    return 1;
+  }
+
+  /// <summary>Says why a command needs administrator rights, and offers to go on with them.</summary>
+  public int NeedsAdministrator(string command, string[] args, string reason)
+  {
+    var ui = Diagnostics();
+    ui.Blank();
+    ui.Note(reason);
+    if (OfferSudo(ui, command, args) is { } exitCode)
+      return exitCode;
+    ui.Command("Run", $"{Cli.Elevated} {command}" + string.Concat(args.Select(static arg => " " + Cli.Quote(arg))));
+    ui.Blank();
+    return 1;
+  }
+
+  /// <summary>Runs a command as root if the user agrees. Returns its exit code, or null if it did not run.</summary>
+  int? OfferSudo(CliTerminal ui, string command, string[] args)
+  {
     // In a terminal, run the same command as root now: sudo asks for the password, and the command goes on there.
     if (interactive && Sudo != null)
     {
@@ -139,11 +164,7 @@ sealed partial class CliTerminal(TextWriter output, TextWriter errors, Func<stri
         return Sudo([command, .. args]);
     }
     ui.Blank();
-    if (command is "install" or "uninstall" or "upgrade")
-      ui.Command("Preview", $"{Cli.Executable}{arguments} --dry-run");
-    ui.Command(command == "uninstall" ? "Remove" : "Run", $"{Cli.Elevated}{arguments}");
-    ui.Blank();
-    return 1;
+    return null;
   }
 
   public int NeedsNativeBuild(string command, ServiceInstance instance)

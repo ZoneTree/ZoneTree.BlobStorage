@@ -155,6 +155,10 @@ internal sealed class DaemonCheck(string executable)
     var rebuilt = Path.Combine(directory, "rebuilt");
     var secret = Path.Combine(directory, "backup.password");
     File.WriteAllText(secret, Password + "\n");
+    // The daemon refuses a password that others can read, and takes a plain or an encrypted one.
+    File.SetUnixFileMode(secret, (UnixFileMode)0b110_100_100);
+    await CommandAsync(false, "init", "--data", Path.Combine(directory, "refused"), "--admin-password-file", secret);
+    File.SetUnixFileMode(secret, UnixFileMode.UserRead | UnixFileMode.UserWrite);
     var content = new byte[9 * 1024 * 1024];
     new Random(7).NextBytes(content);
     await CommandAsync(true, "init", "--data", vault, "--port", "0");
@@ -209,6 +213,10 @@ internal sealed class DaemonCheck(string executable)
     var pulled = Path.Combine(directory, "pulled");
     var rebuilt = Path.Combine(directory, "rebuilt-pull");
     var secret = Path.Combine(directory, "backup.password");
+    await CommandAsync(false, "protect-password", secret);
+    await CommandAsync(true, "protect-password", secret, "--replace");
+    if (File.ReadAllText(secret).Contains(Password, StringComparison.Ordinal))
+      throw new InvalidDataException("The password file is not encrypted.");
     var content = new byte[9 * 1024 * 1024];
     new Random(8).NextBytes(content);
     await CommandAsync(true, "init", "--data", media, "--port", "0");

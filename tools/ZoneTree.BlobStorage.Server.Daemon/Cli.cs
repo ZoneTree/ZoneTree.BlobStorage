@@ -151,6 +151,8 @@ internal static partial class Cli
         if (ui.Interactive)
           ServiceCommand.NoteOlderInstances(ui);
         return 0;
+      case "protect-password":
+        return ProtectPassword(rest, ui);
       case "--help":
       case "-h":
       case "help":
@@ -165,11 +167,42 @@ internal static partial class Cli
     }
   }
 
-  static string ReadPassword(string user)
+  internal static int ProtectPassword(string[] args, CliTerminal ui)
+  {
+    const string command = "protect-password";
+    if (!TryParseFlags([.. args.Where(static arg => arg.StartsWith('-'))], [("replace", true, false), ("no-color", true, false)], out var flags, out var error))
+      return ui.Failure(command, error, 2);
+    if (flags.ContainsKey("help"))
+      return ui.Help(command);
+    if (args.Where(static arg => !arg.StartsWith('-')).ToArray() is not [{ Length: > 0 } file])
+      return ui.Failure(command, "Supply the name of one file.", 2);
+    try
+    {
+      var replace = flags.TryGetValue("replace", out var text) && bool.Parse(text.Single());
+      // The one as root looks for the file, as this one may not even see it.
+      var directory = Path.GetDirectoryName(Path.GetFullPath(file));
+      if (!Environment.IsPrivilegedProcess && DataDirectory.IsClosedToUs(directory))
+        return ui.NeedsAdministrator(command, args,
+            $"You cannot write to {directory}{(DataDirectory.OwnerName(directory) is { } owner ? $", which belongs to {owner}. As administrator, the password file is made for that account" : "")}.");
+      if (Path.Exists(file) && !replace)
+        return ui.Failure(command, $"{file} exists. Add --replace to replace it.");
+      var password = ReadPassword("Password to store: ");
+      if (!PasswordFile.IsValid(password))
+        return ui.Failure(command, "Supply a single non-empty password line.", 2);
+      var problem = PasswordFile.Write(file, password, replace);
+      ui.Done($"Stored the password in {file}, encrypted {(problem == null ? "by systemd for the owner of the file on" : "with the ID of")} this machine");
+      if (problem != null)
+        ui.Note($"systemd could not encrypt it, which would be stronger. {problem}");
+      return 0;
+    }
+    catch (Exception failure) { return ui.Failure(command, failure.Message, failure is FormatException ? 2 : 1); }
+  }
+
+  static string ReadPassword(string prompt)
   {
     if (Console.IsInputRedirected)
       return Console.ReadLine();
-    var first = Prompt($"Password for {user}: ");
+    var first = Prompt(prompt);
     var second = Prompt("Again: ");
     if (first == second)
       return first;

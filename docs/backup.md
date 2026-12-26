@@ -64,8 +64,13 @@ On the **backup server**, create a login that may create containers.
 ztblobd user create media-backup --data ./vault --create-containers
 ```
 
-On the **server with the data**, name that server, the login and a container.
-Put the password on one line of a file that only the service account can read.
+On the **server with the data**, store the password in a
+[password file](ztblobd.md#password-files). Then name that server, the login
+and a container.
+
+```sh
+ztblobd protect-password ./data/backup-password
+```
 
 ```json
 {
@@ -125,8 +130,14 @@ ztblobd restore --from ~/backups/media --data ./restored --admin admin
 
 ### Pull on a schedule
 
-If a `ztblobd` runs on your machine anyway, add the server to its
-`ztblobd.json` and restart it:
+If a `ztblobd` runs on your machine anyway, store the password in a
+[password file](ztblobd.md#password-files), here in its data root:
+
+```sh
+ztblobd protect-password ./data/media-password
+```
+
+Then add the server to its `ztblobd.json` and restart it:
 
 ```json
 {
@@ -144,8 +155,7 @@ If a `ztblobd` runs on your machine anyway, add the server to its
 ```
 
 A pull that was due while your machine was off or asleep runs once it is back.
-Put the password on one line of a file with mode 0600. Relative paths start at
-the data root. Add one entry with its own directory for each server.
+Relative paths start at the data root. Add one entry with its own directory for each server.
 
 An installed system service can write to its data root only. Use a relative
 `Directory` there, allow another one
@@ -156,6 +166,7 @@ which can write to your home directory.
 Without a server on your machine, let cron or a systemd timer run the command:
 
 ```sh
+ztblobd protect-password ~/.config/media-password
 ztblobd backup pull --server media.example.com --user backup --directory ~/backups/media \
   --password-file ~/.config/media-password --keep-daily 14
 ```

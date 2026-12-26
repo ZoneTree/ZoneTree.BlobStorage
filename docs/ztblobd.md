@@ -86,8 +86,7 @@ The CLI reads the administrator password from `--admin-password-file`,
 `ZTBLOBD_ADMIN_PASSWORD`, or a hidden prompt. For `create` and `password`,
 supply the new password separately with `--password-file`,
 `ZTBLOBD_USER_PASSWORD`, or the second prompt. Redirected input supplies
-one line per missing password in that order. Protect password files with
-mode 0600. Use `--user=<name>` in place of a positional name beginning with
+one line per missing password in that order. Use `--user=<name>` in place of a positional name beginning with
 a dash.
 
 ### Graceful drain
@@ -129,9 +128,54 @@ or `--back-up` preserves that grant too. Initialize the first administrator befo
 
 Local commands accept `--admin-password-file`, then `ZTBLOBD_ADMIN_PASSWORD`,
 then one redirected input line or a hidden terminal prompt. The option also
-supplies the selected user's new password for offline recovery. Protect password files with
-mode 0600. The installer uses a password file, the environment or an
+supplies the selected user's new password for offline recovery. The installer uses a password file, the environment or an
 interactive prompt. It does not read a password from redirected stdin.
+
+### Password files
+
+A schedule or a script cannot type a password, so it reads one from a file.
+This asks for the password and stores it encrypted:
+
+```sh
+ztblobd protect-password ~/.config/media-password
+```
+
+Use the file for any option or setting that takes a password file.
+
+With systemd 256 or later, as on Ubuntu 26.04, `systemd-creds` encrypts the
+password for the account that owns the file, with a key that only root can
+read and with the TPM if the machine has one. Elsewhere the key comes from
+`/etc/machine-id`, which every program on the machine can read. The command
+says which one it used.
+
+| Who has the file | systemd with a TPM | systemd without a TPM | Machine ID |
+| --- | --- | --- | --- |
+| Someone with a copy, from a synced folder, a repository or a backup of your home directory | Safe | Safe | Safe |
+| Other users of this machine, who cannot read the file | Safe | Safe | Safe |
+| Someone with the whole disk, unless it is encrypted | Safe | Exposed | Exposed |
+| Root, and programs that run as its owner | Exposed | Exposed | Exposed |
+
+The file works only on this machine and, with systemd, for this account. Run
+the command again with `--replace` after a move, a reinstallation or a cleared
+TPM. Cloned machines can share a machine ID, and a file made with it works on
+each of them. A container needs a fixed ID, or a plain password file.
+
+A plain file with the password on one line works too. `ztblobd` refuses a
+password file that other users can read, so set its mode to 0600. It accepts any
+mode below `/run`, where Docker and systemd put secrets.
+
+To encrypt a plain file, pass it as redirected input:
+
+```sh
+ztblobd protect-password --replace media-password < media-password
+```
+
+For a system service, put the file in the service's data root. The command
+offers to continue with `sudo`, and makes the file for the service's account.
+
+```sh
+ztblobd protect-password /var/lib/ztblobd/media/backup-password
+```
 
 ## Install a system service
 
