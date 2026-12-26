@@ -20,7 +20,7 @@ public sealed class BlobStorageOptions
   /// <summary>The largest blob stored with its properties.</summary>
   public const int MaximumInlineSize = 64 * 1024;
 
-  /// <summary>Defaults to <see cref="SynchronousMode.Normal"/>. Volume data is flushed before publication in both modes.</summary>
+  /// <summary>Defaults to <see cref="SynchronousMode.Normal"/>. Small extents can use the shared WAL until their volume flush completes.</summary>
   public SynchronousMode Synchronous { get; init; } = SynchronousMode.Normal;
 
   /// <summary>Target size in bytes of each volume. Defaults to 1 GiB.</summary>

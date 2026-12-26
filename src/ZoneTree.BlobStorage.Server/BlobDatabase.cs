@@ -44,6 +44,7 @@ internal sealed partial class BlobDatabase : IAsyncDisposable
   internal IZoneTreeLogger Logger { get; }
   internal BlobStorageOptions Options { get; }
   internal LocalVolumes Volumes { get; }
+  internal VolumeRecovery Recovery { get; }
 
   BlobDatabase(string directory, BlobStorageOptions options, IZoneTreeLogger logger, BlobMetadata metadata)
   {
@@ -53,6 +54,7 @@ internal sealed partial class BlobDatabase : IAsyncDisposable
     Metadata = metadata;
     Maintenance = new(metadata);
     Volumes = new LocalVolumes(this);
+    Recovery = new VolumeRecovery(this);
   }
 
   internal static async Task<BlobDatabase> OpenAsync(string directory, BlobStorageOptions options, IZoneTreeLogger logger,
@@ -70,6 +72,7 @@ internal sealed partial class BlobDatabase : IAsyncDisposable
       foreach (var store in database.Snapshot())
       {
         await store.LoadAsync().ConfigureAwait(false);
+        database.Recovery.Replay(store);
         database.RecoverVolumes(store);
       }
       foreach (var id in dropped)
@@ -357,6 +360,7 @@ internal sealed partial class BlobDatabase : IAsyncDisposable
     {
       await Maintenance.StopAsync().ConfigureAwait(false);
       await Task.WhenAll(cleanups).ConfigureAwait(false);
+      await Recovery.DrainAsync().ConfigureAwait(false);
       Volumes.Dispose();
     }
     finally { Metadata.Dispose(); }

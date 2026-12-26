@@ -99,6 +99,65 @@ public sealed class DurabilityTests
     }
   }
 
+  [TestCase(false)]
+  [TestCase(true)]
+  public async Task RecoveryRestoresAnUnflushedExtentOrRejectsDamagedBytes(bool corrupt)
+  {
+    var payload = new byte[60001];
+    new Random(42).NextBytes(payload);
+    byte[] key;
+    string path;
+    long offset;
+    await using (var host = await TestServer.StartAsync(root.FullName))
+    {
+      var files = await host.Storage.CreateContainerAsync("replay");
+      await files.UploadAsync("sample", payload);
+      var store = host.Store("replay");
+      var location = store.Core.Find(BlobKeys.OfBlob("sample")).Extents.Single();
+      var volume = host.Database.Volumes.Find(store.Id, location.Volume);
+      path = volume.Path;
+      offset = location.Offset;
+      key = BlobKeys.OfRecovery(location.Volume, offset);
+      var records = store.Core.Records;
+      await TestServer.WaitUntilAsync(() => !records.TryGet(key, out _));
+
+      var header = new byte[location.HeaderLength];
+      using (var file = File.OpenHandle(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete))
+        Assert.That(RandomAccess.Read(file, header, offset), Is.EqualTo(header.Length));
+      var failed = new FlushCoalescer(() => throw new IOException("Injected flush failure"));
+      var copy = payload.ToArray();
+      if (corrupt)
+        copy[^1] ^= 1;
+      Assert.That(host.Database.Recovery.TryLog(volume, offset, header, copy, failed), Is.True);
+      await host.Storage.SyncWalAsync();
+      Assert.That(records.TryGet(key, out _), Is.True);
+    }
+
+    // Model a lost volume tail with the metadata and recovery copy intact.
+    using (var file = File.OpenWrite(path))
+      file.SetLength(offset);
+    if (corrupt)
+    {
+      await Assert.ThrowsAsync<InvalidDataException>(async () =>
+      {
+        await using var unexpected = await TestServer.StartAsync(root.FullName);
+      });
+      return;
+    }
+    await using var recovered = await TestServer.StartAsync(root.FullName);
+    for (var pass = 0; pass < 2; ++pass)
+    {
+      if (pass == 1)
+        await recovered.RestartAsync();
+      Assert.That(recovered.Store("replay").Core.Records.TryGet(key, out _), Is.False);
+      var files = await recovered.Storage.GetContainerAsync("replay");
+      await using var opened = await files.DownloadAsync("sample");
+      using var result = new MemoryStream();
+      await opened.Content.CopyToAsync(result);
+      Assert.That(result.ToArray(), Is.EqualTo(payload));
+    }
+  }
+
   [Test]
   public async Task CancelledSyncCanBeRetriedAndClosedHostRejectsSync()
   {

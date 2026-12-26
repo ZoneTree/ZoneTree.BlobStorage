@@ -87,7 +87,7 @@ internal sealed class LocalVolumes : IDisposable
       CancellationToken cancellationToken)
   {
     var volume = GetOrCreate(container, number, size);
-    await volume.WriteAsync(offset, header, payload, cancellationToken).ConfigureAwait(false);
+    await volume.WriteAsync(offset, header, payload, cancellationToken, Database.Recovery).ConfigureAwait(false);
     Interlocked.Add(ref bytesWritten, payload.Length);
   }
 

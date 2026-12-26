@@ -49,15 +49,26 @@ It leaves the mutable segment open and does not start a checkpoint.
 
 The policy covers uploads, multipart operations, appends, copies, renames,
 staging, version changes and deletes. Inline bytes use the WAL with their
-metadata. For volume-backed writes, both modes flush each new extent before
-publishing its reference. A power failure in `normal` mode can still lose
-the metadata pointing to those bytes.
+metadata. For volume data the server protects each extent before publishing
+a reference to it.
 
-Concurrent writers to one volume share a flush. After a flush takes at
-least 2 ms, the worker can wait once with a 1 ms timeout for the previous
-number of writers to return. It starts sooner when the group fills or
-1 MiB is ready. This can add a short wait when a burst ends. Writes that
-finish during a flush always wait for the next one.
+- In `normal` mode, extents up to 64 KiB can put a temporary copy of their
+  header and payload in the same WAL before the metadata update. The server
+  removes the copy only after the volume flush succeeds. A WAL sync therefore
+  protects the data even if the volume flush is still running. On startup the
+  server validates remaining copies, rewrites the required volume ranges and
+  flushes them before removing the copies.
+- This trades extra WAL traffic for shorter small-write latency. Pending copies
+  have a shared 32 MiB budget. Larger extents, writes over budget and all
+  `full` writes wait for the volume flush before publishing metadata. A failed
+  background flush leaves its recovery copies in place and switches subsequent
+  writes to direct flushing until restart.
+
+Concurrent writes to one volume share flushes. A background batch can gather
+up to 8 MiB or wait up to 5 ms. A direct writer wakes it immediately. After
+a slow direct flush the next batch can wait up to 1 ms for concurrent writers
+to return, skipping the wait when the group fills or 1 MiB is ready.
+Writes completed during a flush belong to a later batch.
 
 Catalog changes, including permissions and container deletion, and changes to
 stored accounts always wait for a sync. Compaction syncs replacement references

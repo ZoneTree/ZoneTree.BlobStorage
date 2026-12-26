@@ -15,7 +15,7 @@ internal abstract class VolumeFile : IDisposable
 
   internal abstract void SetLength(long length);
 
-  internal abstract void WriteHeader(ReadOnlySpan<byte> header);
+  internal abstract void WriteAt(long offset, ReadOnlySpan<byte> bytes);
 
   internal abstract int Read(long offset, Span<byte> buffer);
 
@@ -46,7 +46,7 @@ internal sealed class LocalVolumeFile : VolumeFile
 
   internal override void SetLength(long length) => RandomAccess.SetLength(Handle, length);
 
-  internal override void WriteHeader(ReadOnlySpan<byte> header) => RandomAccess.Write(Handle, header, 0);
+  internal override void WriteAt(long offset, ReadOnlySpan<byte> bytes) => RandomAccess.Write(Handle, bytes, offset);
 
   internal override int Read(long offset, Span<byte> buffer)
   {
@@ -121,12 +121,12 @@ internal sealed class StreamVolumeFile : VolumeFile
     return ValueTask.CompletedTask;
   }
 
-  internal override void WriteHeader(ReadOnlySpan<byte> header)
+  internal override void WriteAt(long offset, ReadOnlySpan<byte> bytes)
   {
     lock (Gate)
     {
-      Stream.Position = 0;
-      Stream.Write(header);
+      Stream.Position = offset;
+      Stream.Write(bytes);
     }
   }
 

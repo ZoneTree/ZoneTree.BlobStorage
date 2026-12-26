@@ -70,7 +70,7 @@ internal sealed class BlobAppends(BlobStoreCore core) : BlobStorePart(core)
   }
 
   /// <summary>
-  /// Commits an append whose bytes are durable on disk, as the blob's next append, and returns the blob's
+  /// Commits an append whose bytes are protected by a flush or a recovery copy, as the blob's next append, and returns the blob's
   /// properties. An empty append creates a blob that does not exist, and changes nothing else.
   /// </summary>
   /// <exception cref="BlobConditionFailedException">The blob changed since the append began.</exception>

@@ -3,7 +3,7 @@ using System.Diagnostics;
 namespace ZoneTree.BlobStorage.Server;
 
 /// <summary>
-/// Writers share one flush per volume. Each waits for a flush that starts after its write completes.
+/// Writers share one flush per volume. Each batch covers only writes completed before the flush starts.
 /// </summary>
 internal sealed class FlushCoalescer(Action flush)
 {
@@ -11,14 +11,20 @@ internal sealed class FlushCoalescer(Action flush)
   const int GatherMilliseconds = 1;
   const int GatherBytes = 1024 * 1024;
 
+  // WAL-protected writes have no caller waiting for the disk. Give them a
+  // larger batch, but start immediately if a direct writer joins the batch.
+  const int DeferredMilliseconds = 5;
+  const int DeferredBytes = 8 * 1024 * 1024;
+
   readonly object Gate = new();
   bool running;
+  bool direct;
   int waiting;
   long waitingBytes;
   int targetWriters;
   TaskCompletionSource next;
 
-  internal Task FlushAsync(int length)
+  internal Task FlushAsync(int length, bool deferred = false)
   {
     lock (Gate)
     {
@@ -29,7 +35,9 @@ internal sealed class FlushCoalescer(Action flush)
       }
       ++waiting;
       waitingBytes += length;
-      if (waiting == targetWriters || waitingBytes >= GatherBytes)
+      var firstDirect = !deferred && !direct;
+      direct |= !deferred;
+      if (firstDirect || (direct ? waiting == targetWriters || waitingBytes >= GatherBytes : waitingBytes >= DeferredBytes))
         Monitor.Pulse(Gate);
       return (next ??= new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously)).Task;
     }
@@ -45,13 +53,16 @@ internal sealed class FlushCoalescer(Action flush)
       {
         // Give concurrent writers a chance to rejoin after a slow flush. Wait only
         // once so a drop in concurrency cannot keep an incomplete batch waiting.
-        if (waiting < targetWriters && waitingBytes < GatherBytes)
+        if (!direct && waitingBytes < DeferredBytes)
+          Monitor.Wait(Gate, DeferredMilliseconds);
+        else if (direct && waiting < targetWriters && waitingBytes < GatherBytes)
           Monitor.Wait(Gate, GatherMilliseconds);
         batch = next;
         next = null;
         count = waiting;
         waiting = 0;
         waitingBytes = 0;
+        direct = false;
       }
 
       var start = Stopwatch.GetTimestamp();

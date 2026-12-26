@@ -6,7 +6,7 @@ namespace ZoneTree.BlobStorage.Server;
 /// <summary>
 /// Builds container-local composite keys. <see cref="BlobRecords"/> prefixes each key with
 /// the container ID in the shared tree. The first local component identifies a named blob
-/// (<c>b</c>), earlier version (<c>o</c>), part (<c>p</c>), stage (<c>s</c>), upload
+/// (<c>b</c>), earlier version (<c>o</c>), part (<c>p</c>), pending extent (<c>r</c>), stage (<c>s</c>), upload
 /// (<c>u</c>), volume (<c>v</c>) or recovery intent (<c>x</c>). Blobs sort first by name.
 /// </summary>
 /// <remarks>
@@ -24,6 +24,7 @@ internal static class BlobKeys
   internal const char Upload = 'u';
   internal const char Volume = 'v';
   internal const char Intent = 'x';
+  internal const char Recovery = 'r';
 
   static readonly CompositeKeyLayout<string> Blobs = new(CompositeKey.Create(Blob));
   static readonly CompositeKeyLayout<string, long, Guid> Versions = new(
@@ -32,6 +33,7 @@ internal static class BlobKeys
   static readonly CompositeKeyLayout<Guid> Stages = new(CompositeKey.Create(Stage));
   static readonly CompositeKeyLayout<Guid> Uploads = new(CompositeKey.Create(Upload));
   static readonly CompositeKeyLayout<long> Volumes = new(CompositeKey.Create(Volume));
+  static readonly CompositeKeyLayout<long, long> RecoveryKeys = new(CompositeKey.Create(Recovery));
   static readonly CompositeKeyLayout<long> Intents = new(CompositeKey.Create(Intent));
 
   /// <summary>The kind of what a key holds, its first element.</summary>
@@ -97,6 +99,10 @@ internal static class BlobKeys
 
   /// <summary>The keys of every volume.</summary>
   internal static readonly CompositeKeyRange EveryVolume = Volumes.Range();
+
+  internal static byte[] OfRecovery(long volume, long offset) => RecoveryKeys.Create(volume, offset);
+  internal static (long Volume, long Offset) ParseRecovery(ReadOnlySpan<byte> key) => RecoveryKeys.Decode(key);
+  internal static readonly CompositeKeyRange EveryRecovery = RecoveryKeys.Range();
 
   internal static byte[] OfIntent(long number) => Intents.Create(number);
 

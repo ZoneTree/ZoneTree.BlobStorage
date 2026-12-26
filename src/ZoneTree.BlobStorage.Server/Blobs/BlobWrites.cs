@@ -26,12 +26,12 @@ internal readonly record struct BlobRecordValues(BlobUploadOptions Options, Guid
 }
 
 /// <summary>
-/// Flushes volume bytes before publishing the blob record. Inline bytes travel with the record.
+/// Protects volume bytes with a flush or a recovery copy before publishing the blob record. Inline bytes travel with the record.
 /// Checks conditions and replaces the record under the key lock, retaining history when versioning is enabled.
 /// </summary>
 internal sealed class BlobWrites(BlobStoreCore core, BlobVersions versions) : BlobStorePart(core)
 {
-  /// <summary>Stores a blob from bytes the request carries: in its record when small, else in extents durable on disk.</summary>
+  /// <summary>Stores a blob from bytes the request carries: in its record when small, else in volume extents.</summary>
   internal async Task<BlobProperties> PutAsync(string name, BlobUploadOptions options, string checksum, ReadOnlyMemory<byte> content,
       CancellationToken cancellationToken)
   {

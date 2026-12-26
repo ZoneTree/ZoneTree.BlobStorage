@@ -254,7 +254,7 @@ internal sealed class BlobCompaction(BlobStoreCore core) : BlobStorePart(core)
     return new Move(key, header.WriteId, header.Index, location, copy);
   }
 
-  /// <summary>Points the records that still use the extents at their copies, which are durable in their new volume.</summary>
+  /// <summary>Points the records that still use the extents at their copies, protected by a flush or a recovery copy.</summary>
   async Task PointAsync(MoveBatch batch, CancellationToken cancellationToken)
   {
     var moves = batch.Moves.ToArray();

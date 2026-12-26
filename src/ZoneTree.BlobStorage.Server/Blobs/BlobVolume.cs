@@ -97,7 +97,7 @@ internal sealed class BlobVolume
     var file = VolumeFile.Open(files, path, create: true);
     try
     {
-      file.WriteHeader(Header(containerId, number, size));
+      file.WriteAt(0, Header(containerId, number, size));
       file.Flush();
       files.SyncDirectory(directory);
       return new BlobVolume(file, path, containerId, number, size, HeaderSize, startSealed: false, deleted);
@@ -160,9 +160,10 @@ internal sealed class BlobVolume
       Delete();
   }
 
-  /// <summary>Writes and flushes an extent at the place its writer reserved.</summary>
+  /// <summary>Writes an extent and protects it before metadata can reference it.</summary>
   /// <exception cref="InvalidOperationException">The volume is sealed, or being deleted.</exception>
-  internal async ValueTask WriteAsync(long offset, ReadOnlyMemory<byte> header, ReadOnlyMemory<byte> payload, CancellationToken cancellationToken)
+  internal async ValueTask WriteAsync(long offset, ReadOnlyMemory<byte> header, ReadOnlyMemory<byte> payload, CancellationToken cancellationToken,
+      VolumeRecovery recovery = null)
   {
     var end = offset + header.Length + payload.Length;
     lock (Gate)
@@ -192,7 +193,8 @@ internal sealed class BlobVolume
     try
     {
       await File.WriteAsync(offset, header, payload, cancellationToken).ConfigureAwait(false);
-      await Flusher.FlushAsync(header.Length + payload.Length).ConfigureAwait(false);
+      if (recovery == null || !recovery.TryLog(this, offset, header, payload, Flusher))
+        await Flusher.FlushAsync(header.Length + payload.Length).ConfigureAwait(false);
       long current;
       while ((current = Interlocked.Read(ref written)) < end && Interlocked.CompareExchange(ref written, end, current) != current)
       {

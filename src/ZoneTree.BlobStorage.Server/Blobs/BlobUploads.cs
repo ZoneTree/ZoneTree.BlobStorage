@@ -56,13 +56,13 @@ internal sealed class BlobUploads(BlobStoreCore core, BlobVersions versions) : B
   }
 
   /// <summary>
-  /// Records a flushed part in place of any previous part with the same number.
+  /// Records a written part in place of any previous part with the same number.
   /// The part counts toward the container's quota until the upload ends.
   /// </summary>
   /// <param name="writeId">Identifier of the upload.</param>
   /// <param name="target">The key of the blob the upload creates, which the part's extents name.</param>
   /// <param name="number">Part number.</param>
-  /// <param name="part">Metadata for the flushed part.</param>
+  /// <param name="part">Metadata for the written part.</param>
   /// <param name="cancellationToken">Cancels the operation.</param>
   /// <exception cref="BlobUploadNotFoundException">No upload has the id.</exception>
   /// <exception cref="ArgumentException">The upload creates another blob.</exception>

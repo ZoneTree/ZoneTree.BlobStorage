@@ -27,6 +27,9 @@ internal static class BlobSnapshot
     {
       token.ThrowIfCancellationRequested();
       var key = snapshot.CurrentKey.AsSpan(prefix.Length);
+      // The backup copies and flushes the referenced volume bytes itself.
+      if (BlobKeys.KindOf(key) == BlobKeys.Recovery)
+        continue;
       var value = snapshot.CurrentValue;
       BinaryPrimitives.WriteInt32LittleEndian(header, key.Length);
       BinaryPrimitives.WriteInt32LittleEndian(header[4..], value.Length);
