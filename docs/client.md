@@ -197,7 +197,9 @@ those parts. Until completion, an existing destination stays visible.
 
 Use `EnumerateUploadsAsync` to find pending uploads and `AbortAsync` to
 discard one. Pending parts count against the byte quota. Interrupted
-ordinary stream uploads are cleaned up separately.
+ordinary stream uploads are cleaned up separately. A pending upload stays
+until it completes or is aborted, unless the container has a
+[retention rule](#delete-old-versions-and-idle-uploads) for idle uploads.
 
 ## Append and stage
 
@@ -270,6 +272,37 @@ a delete marker. Select an earlier data version to restore it.
 `DeleteVersionAsync` permanently removes an earlier version or marker.
 `DeleteAsync` removes the current blob. Turning versioning off keeps existing history.
 
+## Delete old versions and idle uploads
+
+By default a container keeps every earlier version and every pending
+multipart upload. Retention rules delete them automatically:
+
+```csharp
+await client.SetContainerRetentionAsync("manual", new()
+{
+    MaximumVersions = 10,
+    MaximumVersionAge = TimeSpan.FromDays(90),
+    MaximumUploadIdleTime = TimeSpan.FromDays(7)
+});
+```
+
+| Rule | What it deletes |
+| --- | --- |
+| `MaximumVersions` | Earlier versions of a blob beyond this number, oldest first. Zero keeps none. |
+| `MaximumVersionAge` | Earlier versions and delete markers this long after the overwrite or delete that created them. The upload time does not matter. |
+| `MaximumUploadIdleTime` | Multipart uploads that stored no new part for this long. Resuming an upload or sending an unfinished part does not count, so allow more time than your slowest part takes. |
+
+Rules you leave out do nothing. A version is deleted as soon as either version
+rule applies to it. The current version is never deleted. Delete markers do
+not count toward `MaximumVersions`, so with a limit of one or more you can
+still restore a deleted blob until its versions reach the age limit.
+
+Each call replaces all the rules, and `null` removes them. You can also set
+`Retention` when you create the container. New rules apply to existing
+versions and uploads too, and what they delete cannot be restored. The server
+applies them in a [scheduled sweep](storage.md#storage-settings), hourly by
+default, so old data can stay a little longer than a rule says.
+
 ## Permissions and quotas
 
 ```csharp
@@ -293,10 +326,10 @@ Console.WriteLine($"Quota bytes used: {usage.Bytes + usage.VersionBytes + usage.
 
 The permissions call replaces the entire grant set. Individual grants add to
 `Everyone`. Read permits listing, downloading and reading history. Write permits
-mutations including deletion. Administer controls grants, versioning, quotas
-and removal of the container. Each permission is independent. Administrators
-have server-wide access. Create logins with [ztblobd user](ztblobd.md#accounts)
-or the account API below.
+mutations including deletion. Administer controls grants, versioning, quotas,
+retention rules and removal of the container. Each permission is independent.
+Administrators have server-wide access. Create logins with
+[ztblobd user](ztblobd.md#accounts) or the account API below.
 
 A quota breach raises `BlobQuotaExceededException`. Lowering a quota does
 not remove data. Deletes and writes that add nothing to the exceeded bound

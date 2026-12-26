@@ -5,13 +5,26 @@ namespace ZoneTree.BlobStorage.Server;
 
 /// <summary>
 /// An upload in parts as its container's records hold it, under its id: the blob it creates, by name or as a
-/// staged blob with the upload's id, the options it began with, when it began, and whether it ends with the
-/// connection that began it, as the uploads the client makes of a large blob do.
+/// staged blob with the upload's id, the options it began with, when it began, whether it ends with the
+/// connection that began it, as the uploads the client makes of a large blob do, and when it last stored a part, or
+/// began, as <see cref="ActivityPrecision"/> says.
 /// </summary>
-/// <remarks>The layout: byte format, string name or null for a stage, upload options, long ticks started, bool ephemeral.</remarks>
-internal sealed record BlobUploadRecord(string Name, BlobUploadOptions Options, long StartedTicks, bool Ephemeral)
+/// <remarks>The layout: byte format, string name or null for a stage, upload options, long ticks started, bool ephemeral, long ticks active.</remarks>
+internal sealed record BlobUploadRecord(string Name, BlobUploadOptions Options, long StartedTicks, bool Ephemeral, long ActiveTicks)
 {
-  const byte Format = 1;
+  const byte Format = 2;
+
+  /// <summary>
+  /// How far <see cref="ActiveTicks"/> may lag behind the last part, so that parts which follow each other closely do
+  /// not each write the upload's record as well.
+  /// </summary>
+  internal static readonly TimeSpan ActivityPrecision = TimeSpan.FromMinutes(1);
+
+  /// <summary>Whether a part stored now has to renew when the upload was last active.</summary>
+  internal bool NeedsRenewal(long now) => !Ephemeral && now - ActiveTicks >= ActivityPrecision.Ticks;
+
+  /// <summary>Whether the upload has certainly stored no part for a time. One that ends with its connection is never idle.</summary>
+  internal bool IsIdle(TimeSpan limit, long now) => !Ephemeral && now - ActivityPrecision.Ticks - limit.Ticks >= ActiveTicks;
 
   /// <summary>Whether the upload stages a blob, which has no name.</summary>
   internal bool Stages => Name == null;
@@ -26,10 +39,11 @@ internal sealed record BlobUploadRecord(string Name, BlobUploadOptions Options, 
     WireBlobs.WriteUploadOptions(writer, upload.Options);
     writer.WriteLong(upload.StartedTicks);
     writer.WriteBool(upload.Ephemeral);
+    writer.WriteLong(upload.ActiveTicks);
   }, FormatBytes.SizeHint(MostBytes()));
 
-  /// <summary>The most bytes the record takes, the size hint of its buffer: its format, name, options, start and flag.</summary>
-  internal long MostBytes() => 1 + FormatBytes.MostBytes(Name) + WireBlobs.MostBytes(Options) + FormatBytes.MostLongBytes + 1;
+  /// <summary>The most bytes the record takes, the size hint of its buffer: its format, name, options, start, flag and last activity.</summary>
+  internal long MostBytes() => 1 + FormatBytes.MostBytes(Name) + WireBlobs.MostBytes(Options) + 2 * FormatBytes.MostLongBytes + 1;
 
   /// <exception cref="BlobCorruptionException">The record cannot be read.</exception>
   internal static BlobUploadRecord Decode(ReadOnlySpan<byte> key, byte[] value)
@@ -39,7 +53,7 @@ internal sealed record BlobUploadRecord(string Name, BlobUploadOptions Options, 
       var reader = new FormatReader(value);
       if (reader.ReadByte() != Format)
         throw new InvalidDataException();
-      var record = new BlobUploadRecord(reader.ReadString(), WireBlobs.ReadUploadOptions(ref reader), reader.ReadLong(), reader.ReadBool());
+      var record = new BlobUploadRecord(reader.ReadString(), WireBlobs.ReadUploadOptions(ref reader), reader.ReadLong(), reader.ReadBool(), reader.ReadLong());
       reader.EnsureEnd();
       return record;
     }

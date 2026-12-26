@@ -25,13 +25,13 @@ internal sealed class BlobService
     Serve(CreateContainer, BlobTarget.None, null, async (request, creation, token) =>
     {
       var item = await database.CreateAsync(request.Session, creation.Name, false, creation.ExcludedFromBackups,
-          new(creation.Versioning, creation.Quota), creation.Permissions, token).ConfigureAwait(false);
+          new(creation.Versioning, creation.Quota, creation.Retention), creation.Permissions, token).ConfigureAwait(false);
       return (item.Id, item.Name);
     });
     Serve(GetOrCreateContainer, BlobTarget.None, null, async (request, creation, token) =>
     {
       var item = await database.CreateAsync(request.Session, creation.Name, true, creation.ExcludedFromBackups,
-          new(creation.Versioning, creation.Quota), creation.Permissions, token).ConfigureAwait(false);
+          new(creation.Versioning, creation.Quota, creation.Retention), creation.Permissions, token).ConfigureAwait(false);
       return (item.Id, item.Name);
     });
     ServeStep(SyncWal, BlobTarget.None, null, (_, _, token) => database.Maintenance.SyncWalAsync(token));
@@ -53,6 +53,8 @@ internal sealed class BlobService
     ServeStep(SetVersioning, BlobTarget.Store, BlobPermissions.Administer,
         (request, enabled, token) => request.Store.Versions.SetVersioningAsync(enabled, token));
     ServeStep(SetQuota, BlobTarget.Store, BlobPermissions.Administer, (request, quota, token) => request.Store.Quotas.SetAsync(quota, token));
+    ServeStep(SetRetention, BlobTarget.Store, BlobPermissions.Administer,
+        (request, retention, token) => request.Store.Retention.SetAsync(retention, token));
     ServeNow(ContainerStatistics, BlobTarget.Store, BlobPermissions.Read, (request, _) => request.Store.Statistics());
 
     // Blobs.
@@ -287,7 +289,7 @@ internal sealed class BlobService
         throw;
       }
     }
-    return UploadInfo(writeId, new BlobUploadRecord(begin.Name, begin.Options, started, begin.Ephemeral));
+    return UploadInfo(writeId, new BlobUploadRecord(begin.Name, begin.Options, started, begin.Ephemeral, started));
   }
 
   async Task<(BlobProperties Properties, long ExpiresTicks)> CompleteUploadAsync(BlobRequest request, (string Upload, IReadOnlyList<int> Parts) complete,

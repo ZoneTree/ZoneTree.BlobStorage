@@ -150,13 +150,9 @@ internal static class BlobKeys
   /// <summary>The key of an earlier version of a blob: its name, when it stopped being current, newest first, and its write.</summary>
   internal static byte[] OfVersion(string name, long archivedTicks, Guid writeId) => Versions.Create(name, archivedTicks, writeId);
 
-  /// <summary>The name and write of an earlier version's key.</summary>
+  /// <summary>The name of an earlier version's key, when the version stopped being current, and its write.</summary>
   /// <exception cref="ArgumentException">The key is not one of an earlier version.</exception>
-  internal static (string Name, Guid WriteId) ParseVersion(ReadOnlySpan<byte> key)
-  {
-    var (name, _, writeId) = Versions.Decode(key);
-    return (name, writeId);
-  }
+  internal static (string Name, long ArchivedTicks, Guid WriteId) ParseVersion(ReadOnlySpan<byte> key) => Versions.Decode(key);
 
   /// <summary>Reads the name of an earlier version's key; false for bytes that are not one.</summary>
   internal static bool TryParseVersion(ReadOnlySpan<byte> key, out string name)

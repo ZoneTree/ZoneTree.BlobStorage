@@ -44,7 +44,10 @@ public sealed class BlobStorageOptions
   /// <summary>How long a staged blob is retained before it becomes eligible for cleanup.</summary>
   public TimeSpan StageLifetime { get; init; } = TimeSpan.FromDays(1);
 
-  /// <summary>Delay between scans for expired staged blobs.</summary>
+  /// <summary>
+  /// Delay between scans for expired staged blobs, and for the earlier versions and idle uploads that the retention
+  /// rules of their containers let go.
+  /// </summary>
   public TimeSpan StageSweepInterval { get; init; } = TimeSpan.FromHours(1);
 
   /// <summary>Number of metadata records before the mutable segment rolls over.</summary>

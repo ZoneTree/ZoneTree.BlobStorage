@@ -108,6 +108,8 @@ public sealed class BlobPermissionTests
     await bobs.DeleteAsync("c");
     await Assert.ThrowsAsync<UnauthorizedAccessException>(async () =>
         await bobClient.SetContainerQuotaAsync("shared", new BlobContainerQuota { MaximumBlobs = 1 }));
+    await Assert.ThrowsAsync<UnauthorizedAccessException>(async () =>
+        await bobClient.SetContainerRetentionAsync("shared", new BlobContainerRetention { MaximumVersions = 0 }));
     await Assert.ThrowsAsync<UnauthorizedAccessException>(async () => await bobClient.GetContainerPermissionsAsync("shared"));
 
     // Carol only reads.

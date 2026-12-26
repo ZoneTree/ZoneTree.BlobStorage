@@ -23,6 +23,7 @@ internal static class EndToEnd
     await using (var client = await ConnectAsync(server))
     {
       var container = await client.CreateContainerAsync("photos", new() { Versioning = true });
+      await client.SetContainerRetentionAsync("photos", Rules);
       await container.UploadAsync("image", new MemoryStream(bytes));
       await using var opened = await container.DownloadAsync("image");
       await container.UploadAsync("image", "overwritten"u8.ToArray());
@@ -39,6 +40,8 @@ internal static class EndToEnd
     await using (var server = await ZoneTreeBlobServer.StartAsync(options))
     await using (var client = await ConnectAsync(server))
     {
+      if ((await client.GetContainerPropertiesAsync("photos")).Retention != Rules)
+        throw new InvalidDataException("The retention rules changed after restart.");
       var container = await client.GetContainerAsync("photos");
       var next = 0;
       await foreach (var (name, download) in container.DownloadManyAsync(many.Select(blob => blob.Name)))
@@ -63,6 +66,8 @@ internal static class EndToEnd
     }
     Console.WriteLine("Authenticated uploads, downloads, batches, overwrite, restart, resume, copy and range passed.");
   }
+
+  static readonly BlobContainerRetention Rules = new() { MaximumVersions = 5, MaximumUploadIdleTime = TimeSpan.FromDays(1) };
 
   static ValueTask<ZoneTreeBlobClient> ConnectAsync(ZoneTreeBlobServer server) => ZoneTreeBlobClient.ConnectAsync(new()
   {

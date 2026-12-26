@@ -11,7 +11,7 @@ namespace ZoneTree.BlobStorage;
 /// <see cref="BlobPermissions.Write"/> uploads, stages, appends, copies into, renames, restores and deletes its
 /// blobs and their earlier versions. Write access alone does not grant read access, so
 /// a principal that only writes cannot download or list. <see cref="BlobPermissions.Administer"/> sets its
-/// versioning, quota and permissions, reads its permissions, and deletes it. Opening or finding a
+/// versioning, quota, retention and permissions, reads its permissions, and deletes it. Opening or finding a
 /// container needs any permission on it.
 /// </remarks>
 public interface IBlobStorage
@@ -57,6 +57,14 @@ public interface IBlobStorage
   /// <exception cref="BlobContainerNotFoundException">No container has the name.</exception>
   /// <exception cref="ArgumentOutOfRangeException">A bound is negative.</exception>
   Task SetContainerQuotaAsync(string name, BlobContainerQuota quota, CancellationToken cancellationToken = default);
+
+  /// <summary>
+  /// Sets what a container deletes by itself, or nothing for null, in place of the rules it had. The rules hold for
+  /// what the container already keeps too: the next scheduled sweep deletes, for good, all that they let go.
+  /// </summary>
+  /// <exception cref="BlobContainerNotFoundException">No container has the name.</exception>
+  /// <exception cref="ArgumentOutOfRangeException">The number of versions is negative, or a time is not positive.</exception>
+  Task SetContainerRetentionAsync(string name, BlobContainerRetention retention, CancellationToken cancellationToken = default);
 
   /// <summary>Reads who may do what with a container.</summary>
   /// <exception cref="BlobContainerNotFoundException">No container has the name.</exception>

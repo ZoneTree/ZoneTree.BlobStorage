@@ -21,13 +21,14 @@ public sealed partial class ZoneTreeBlobClient : IBlobStorage, IAsyncDisposable
 
   /// <summary>The fields that create a container with options, checked.</summary>
   static (string Name, bool ExcludedFromBackups, bool Versioning, BlobContainerQuota Quota,
-      ObjectPermissions Permissions) Creation(string name, BlobContainerOptions options)
+      BlobContainerRetention Retention, ObjectPermissions Permissions) Creation(string name, BlobContainerOptions options)
   {
     BlobNames.ValidateContainer(name);
     options?.Quota?.Validate();
+    options?.Retention?.Validate();
     options?.Permissions?.Validate();
     return (name, options?.ExcludedFromBackups == true, options?.Versioning == true, options?.Quota,
-        options?.Permissions);
+        options?.Retention, options?.Permissions);
   }
 
   async Task<IBlobContainer> OpenAsync<TTarget, TRequest>(WireCall<TRequest, (long Id, string Name)> call, TTarget target,
@@ -72,6 +73,14 @@ public sealed partial class ZoneTreeBlobClient : IBlobStorage, IAsyncDisposable
     quota?.Validate();
     var container = await ContainerAsync(name, cancellationToken).ConfigureAwait(false);
     await container.CallAsync(WireBlobCalls.SetQuota, quota, cancellationToken).ConfigureAwait(false);
+  }
+
+  /// <inheritdoc/>
+  public async Task SetContainerRetentionAsync(string name, BlobContainerRetention retention, CancellationToken cancellationToken = default)
+  {
+    retention?.Validate();
+    var container = await ContainerAsync(name, cancellationToken).ConfigureAwait(false);
+    await container.CallAsync(WireBlobCalls.SetRetention, retention, cancellationToken).ConfigureAwait(false);
   }
 
   /// <inheritdoc/>

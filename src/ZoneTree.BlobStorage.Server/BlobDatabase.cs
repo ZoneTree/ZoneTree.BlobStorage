@@ -5,11 +5,11 @@ using ZoneTree.Logging;
 
 namespace ZoneTree.BlobStorage.Server;
 
-internal sealed record BlobContainerSettings(bool Versioning, BlobContainerQuota Quota);
+internal sealed record BlobContainerSettings(bool Versioning, BlobContainerQuota Quota, BlobContainerRetention Retention);
 
 internal sealed record ContainerRecord(long Id, string Name, bool Excluded, BlobContainerSettings Settings, ObjectPermissions Permissions)
 {
-  internal BlobContainerProperties Properties => new(Name, Excluded, Settings.Versioning, Settings.Quota);
+  internal BlobContainerProperties Properties => new(Name, Excluded, Settings.Versioning, Settings.Quota, Settings.Retention);
 }
 
 internal sealed partial class BlobDatabase : IAsyncDisposable
@@ -99,7 +99,7 @@ internal sealed partial class BlobDatabase : IAsyncDisposable
     var output = new ArrayBufferWriter<byte>();
     CheckedRecords.Write(output, (last, records: items.ToArray()), static (writer, data) =>
     {
-      writer.WriteByte(2);
+      writer.WriteByte(3);
       writer.WriteLong(data.last);
       writer.WriteVarUInt((ulong)data.records.Length);
       foreach (var item in data.records)
@@ -118,7 +118,7 @@ internal sealed partial class BlobDatabase : IAsyncDisposable
     if (!CheckedRecords.TryRead(bytes, ref position, out var payload) || position != bytes.Length)
       throw new InvalidDataException("Damaged container catalog.");
     var reader = new FormatReader(payload);
-    if (reader.ReadByte() != 2)
+    if (reader.ReadByte() != 3)
       throw new InvalidDataException("Unknown catalog version.");
     var nextId = reader.ReadLong();
     if (nextId < 0)
@@ -129,7 +129,7 @@ internal sealed partial class BlobDatabase : IAsyncDisposable
       var id = reader.ReadLong();
       var properties = WireBlobs.ReadContainerProperties(ref reader);
       var item = new ContainerRecord(id, properties.Name, properties.ExcludedFromBackups,
-          new(properties.Versioning, properties.Quota), WirePermissions.Read(ref reader));
+          new(properties.Versioning, properties.Quota, properties.Retention), WirePermissions.Read(ref reader));
       if (id <= 0 || id > nextId)
         throw new InvalidDataException("Invalid container identity.");
       items.Add(item);
@@ -181,6 +181,7 @@ internal sealed partial class BlobDatabase : IAsyncDisposable
   {
     BlobNames.ValidateContainer(name);
     settings.Quota?.Validate();
+    settings.Retention?.Validate();
     permissions?.Validate();
     if (getOrCreate && catalog.Find(name) is { } found)
     {
@@ -351,7 +352,10 @@ internal sealed partial class BlobDatabase : IAsyncDisposable
         if (store.HasUnfinishedChange)
           continue;
         if (sweep)
+        {
           await store.Stages.ExpireAsync(token).ConfigureAwait(false);
+          await store.Retention.ApplyAsync(DateTime.UtcNow.Ticks, token).ConfigureAwait(false);
+        }
         if (!compact)
           continue;
         // A damaged record may own what no other record does.

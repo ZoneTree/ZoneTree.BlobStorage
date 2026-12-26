@@ -60,6 +60,9 @@ public sealed class BlobContainerOptions
   /// <summary>The bounds on what the container holds; null for none.</summary>
   public BlobContainerQuota Quota { get; init; }
 
+  /// <summary>What the container deletes by itself; null for nothing.</summary>
+  public BlobContainerRetention Retention { get; init; }
+
   /// <summary>Who may do what with the container; null for its creator alone.</summary>
   public ObjectPermissions Permissions { get; init; }
 }
@@ -91,13 +94,53 @@ public sealed record BlobContainerQuota
   }
 }
 
+/// <summary>
+/// What a container deletes by itself: the earlier versions of its blobs past a number or an age, and the uploads in
+/// parts that nobody goes on with. The server applies the rules in its scheduled sweeps, so what a rule lets go can
+/// stay until the next one. No rule deletes a blob's current version.
+/// </summary>
+public sealed record BlobContainerRetention
+{
+  /// <summary>
+  /// The most earlier versions each blob keeps, the newest ones; zero keeps none, and null sets no such rule. Delete
+  /// markers do not count, so a deleted blob keeps as many versions to restore. A marker goes once that many versions
+  /// are newer than it.
+  /// </summary>
+  public long? MaximumVersions { get; init; }
+
+  /// <summary>
+  /// How long an earlier version or a delete marker stays, from when an overwrite or a delete replaced the version, not
+  /// from its upload. Null sets no such rule. A version goes as soon as either rule lets it go.
+  /// </summary>
+  public TimeSpan? MaximumVersionAge { get; init; }
+
+  /// <summary>
+  /// How long an upload in parts stays without a new part, from its start or the last part it stored, before it is
+  /// aborted. A part counts once the server has stored all of it. Null sets no such rule.
+  /// </summary>
+  public TimeSpan? MaximumUploadIdleTime { get; init; }
+
+  /// <summary>Checks the rules.</summary>
+  /// <exception cref="ArgumentOutOfRangeException">The number of versions is negative, or a time is not positive.</exception>
+  public void Validate()
+  {
+    if (MaximumVersions is < 0)
+      throw new ArgumentOutOfRangeException(nameof(MaximumVersions), MaximumVersions, "A blob keeps zero earlier versions or more.");
+    if (MaximumVersionAge <= TimeSpan.Zero)
+      throw new ArgumentOutOfRangeException(nameof(MaximumVersionAge), MaximumVersionAge, "Earlier versions stay for a positive time.");
+    if (MaximumUploadIdleTime <= TimeSpan.Zero)
+      throw new ArgumentOutOfRangeException(nameof(MaximumUploadIdleTime), MaximumUploadIdleTime, "Idle uploads stay for a positive time.");
+  }
+}
+
 /// <summary>A container and its settings.</summary>
 /// <param name="Name">The container's name.</param>
 /// <param name="ExcludedFromBackups">Whether backups leave it out.</param>
 /// <param name="Versioning">Whether it keeps the versions an overwrite or a delete replaces.</param>
 /// <param name="Quota">The bounds on what it holds; null for none.</param>
+/// <param name="Retention">What it deletes by itself; null for nothing.</param>
 public sealed record BlobContainerProperties(string Name, bool ExcludedFromBackups, bool Versioning,
-    BlobContainerQuota Quota);
+    BlobContainerQuota Quota, BlobContainerRetention Retention);
 
 /// <summary>A version of a blob, as a listing of versions names it.</summary>
 /// <param name="Name">The blob's name.</param>

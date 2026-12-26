@@ -65,6 +65,7 @@ internal static class WireBlobs
   internal const string DownloadStage = "blob.stage.download";
   internal const string SetVersioning = "blob.versioning.set";
   internal const string SetQuota = "blob.quota.set";
+  internal const string SetRetention = "blob.retention.set";
   internal const string GetPermissions = "blob.permissions.get";
   internal const string SetPermissions = "blob.permissions.set";
   internal const string HeadVersion = "blob.version.head";
@@ -353,10 +354,11 @@ internal static class WireBlobs
     writer.WriteBool(properties.ExcludedFromBackups);
     writer.WriteBool(properties.Versioning);
     WriteQuota(writer, properties.Quota);
+    WriteRetention(writer, properties.Retention);
   }
 
   internal static BlobContainerProperties ReadContainerProperties(ref FormatReader reader)
-      => new(reader.ReadString(), reader.ReadBool(), reader.ReadBool(), ReadQuota(ref reader));
+      => new(reader.ReadString(), reader.ReadBool(), reader.ReadBool(), ReadQuota(ref reader), ReadRetention(ref reader));
 
   internal static void WriteQuota(FormatWriter writer, BlobContainerQuota quota)
   {
@@ -376,6 +378,35 @@ internal static class WireBlobs
     quota.Validate();
     return quota;
   }
+
+  /// <remarks>A retention without a rule is written as none.</remarks>
+  internal static void WriteRetention(FormatWriter writer, BlobContainerRetention retention)
+  {
+    var rules = retention is not (null or { MaximumVersions: null, MaximumVersionAge: null, MaximumUploadIdleTime: null });
+    writer.WriteBool(rules);
+    if (!rules)
+      return;
+    writer.WriteLong(retention.MaximumVersions ?? -1);
+    writer.WriteLong(retention.MaximumVersionAge?.Ticks ?? -1);
+    writer.WriteLong(retention.MaximumUploadIdleTime?.Ticks ?? -1);
+  }
+
+  /// <exception cref="ArgumentOutOfRangeException">A rule is out of its range and not -1.</exception>
+  internal static BlobContainerRetention ReadRetention(ref FormatReader reader)
+  {
+    if (!reader.ReadBool())
+      return null;
+    var retention = new BlobContainerRetention
+    {
+      MaximumVersions = Bound(reader.ReadLong()),
+      MaximumVersionAge = Time(Bound(reader.ReadLong())),
+      MaximumUploadIdleTime = Time(Bound(reader.ReadLong()))
+    };
+    retention.Validate();
+    return retention;
+  }
+
+  static TimeSpan? Time(long? ticks) => ticks is { } value ? new TimeSpan(value) : null;
 
   static long? Bound(long value) => value == -1 ? null : value;
 

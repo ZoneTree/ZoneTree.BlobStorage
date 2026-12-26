@@ -60,7 +60,7 @@ ID sequence is missing, or if ZoneTree cannot open its own files.
 | Part of an unfinished upload | The upload does not list the part and cannot complete. | Upload the part again. |
 | Part of a completed or append blob | Reading that part fails. | Delete or overwrite the blob. |
 | Staged blob | Reading it fails. | It expires one `StageLifetime` after startup finds the damage. |
-| Unfinished upload | Listed without a name. Its parts stay. | Resume it by ID and abort it. |
+| Unfinished upload | Listed without a name. Its parts stay, even with a retention rule for idle uploads. | Resume it by ID and abort it. |
 | Volume | Rebuilt from the volume file at startup. | Nothing to do. |
 | Temporary extent copy | Skipped. If the volume lost the bytes too, reading that blob reports corruption. | Restore the blob if its bytes are lost. |
 | Container catalog entry | The container is unavailable and backups leave it out. Its records and files stay on disk. | Restore a backup. |
@@ -179,7 +179,13 @@ The embedded server uses [BlobStorageOptions](../src/ZoneTree.BlobStorage.Server
 | `CompactionInterval` | 1 minute | Delay between compaction and orphan-part cleanup rounds. |
 | `DownloadLease` | 1 minute | Renewable protection for an active reader's volumes and parts. Minimum 1 second. |
 | `StageLifetime` | 1 day | Time from staging to eligibility for expiry. Minimum 1 second. |
-| `StageSweepInterval` | 1 hour | Delay between expired stage scans. |
+| `StageSweepInterval` | 1 hour | Delay between sweeps that delete expired stages and apply the containers' [retention rules](client.md#delete-old-versions-and-idle-uploads). |
+
+A sweep reads the keys of all earlier versions and the records of all pending
+uploads in containers that have a rule for them. It reads nothing in other
+containers. The first sweep runs one `StageSweepInterval` after startup. A
+restored backup keeps the original times and rules, so that sweep can delete
+versions that have become too old. To keep them, remove the rules before then.
 
 Allow free space for compaction and backups. The container's logical quota
 counts current and staged bytes, retained versions and pending upload parts.

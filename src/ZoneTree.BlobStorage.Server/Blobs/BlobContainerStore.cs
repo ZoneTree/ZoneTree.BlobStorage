@@ -14,6 +14,7 @@ internal sealed class BlobContainerStore
     Quotas = new BlobQuotas(Core);
     Writes = new BlobWrites(Core, Versions);
     Uploads = new BlobUploads(Core, Versions);
+    Retention = new BlobRetention(Core, Versions, Uploads);
     Downloads = new BlobDownloads(Core, Versions);
     Stages = new BlobStages(Core, Writes);
     Appends = new BlobAppends(Core);
@@ -38,6 +39,9 @@ internal sealed class BlobContainerStore
 
   /// <summary>The container's quota.</summary>
   internal BlobQuotas Quotas { get; }
+
+  /// <summary>What the container deletes by itself.</summary>
+  internal BlobRetention Retention { get; }
 
   /// <summary>The earlier versions of blobs, and the container's versioning.</summary>
   internal BlobVersions Versions { get; }

@@ -28,7 +28,8 @@ internal sealed class BlobUploads(BlobStoreCore core, BlobVersions versions) : B
     var target = name == null ? BlobKeys.OfStage(writeId) : BlobKeys.OfBlob(name);
     if (Core.HasQuota)
       Core.ThrowUnlessRoomFor(versions.PlanReplacing(target, new BlobRecordValues(options, writeId, 1, 0, DateTime.UtcNow.Ticks)));
-    var record = new BlobUploadRecord(name, options ?? new BlobUploadOptions(), DateTime.UtcNow.Ticks, ephemeral);
+    var now = DateTime.UtcNow.Ticks;
+    var record = new BlobUploadRecord(name, options ?? new BlobUploadOptions(), now, ephemeral, now);
     Core.Apply(new BlobChanges().Put(BlobKeys.OfUpload(writeId), record.Encode()));
     await SyncIfFullAsync().ConfigureAwait(false);
     return (writeId, record.StartedTicks);
@@ -60,7 +61,7 @@ internal sealed class BlobUploads(BlobStoreCore core, BlobVersions versions) : B
   }
 
   // Stands for an upload whose record cannot be read.
-  static readonly BlobUploadRecord Damaged = new(null, new BlobUploadOptions(), 0, false);
+  static readonly BlobUploadRecord Damaged = new(null, new BlobUploadOptions(), 0, false, 0);
 
   BlobUploadNotFoundException NotFound(Guid writeId)
       => new($"Container '{Name}' has no upload '{BlobKeys.UploadId(writeId)}': it completed, was aborted, or never began.");
@@ -92,9 +93,14 @@ internal sealed class BlobUploads(BlobStoreCore core, BlobVersions versions) : B
     ArgumentOutOfRangeException.ThrowIfGreaterThan(number, BlobLimits.MaximumParts, nameof(number));
     using (await Records.LockAsync(BlobKeys.OfUpload(writeId), cancellationToken).ConfigureAwait(false))
     {
-      if (!Find(writeId).TargetOf(writeId).AsSpan().SequenceEqual(target))
+      var upload = Find(writeId);
+      if (!upload.TargetOf(writeId).AsSpan().SequenceEqual(target))
         throw new ArgumentException($"Upload '{BlobKeys.UploadId(writeId)}' creates another blob.", nameof(target));
-      Core.Apply(new BlobChanges().Put(BlobKeys.OfPart(writeId, number), part));
+      var changes = new BlobChanges().Put(BlobKeys.OfPart(writeId, number), part);
+      var now = DateTime.UtcNow.Ticks;
+      if (upload.NeedsRenewal(now))
+        changes.Put(BlobKeys.OfUpload(writeId), (upload with { ActiveTicks = now }).Encode());
+      Core.Apply(changes);
     }
     await SyncIfFullAsync().ConfigureAwait(false);
   }
@@ -155,10 +161,48 @@ internal sealed class BlobUploads(BlobStoreCore core, BlobVersions versions) : B
       Core.ThrowIfDeleted();
       if (!Records.TryGet(key, out _))
         return;
-      Core.Apply(new BlobChanges().Delete(key));
-      Core.QueueOrphan(writeId);
+      End(writeId, key);
     }
     await SyncIfFullAsync().ConfigureAwait(false);
+  }
+
+  // Under the upload's lock.
+  void End(Guid writeId, byte[] key)
+  {
+    Core.Apply(new BlobChanges().Delete(key));
+    Core.QueueOrphan(writeId);
+  }
+
+  /// <summary>
+  /// Aborts the uploads that stored no part for as long as the container's retention lets them. Those whose records
+  /// cannot be read stay for their owners to abort.
+  /// </summary>
+  internal async Task ExpireAsync(long now, CancellationToken cancellationToken)
+  {
+    if (Core.Settings.Retention?.MaximumUploadIdleTime is not { } limit)
+      return;
+    var idle = new List<byte[]>();
+    using (var iterator = Records.CreateIterator())
+    {
+      iterator.Seek(BlobKeys.EveryUpload.Lower);
+      while (iterator.Next() && BlobKeys.EveryUpload.Contains(iterator.CurrentKey))
+      {
+        cancellationToken.ThrowIfCancellationRequested();
+        if (Core.TryDecode(iterator.CurrentKey, iterator.CurrentValue, BlobUploadRecord.Decode)?.IsIdle(limit, now) == true)
+          idle.Add(iterator.CurrentKey.ToArray());
+      }
+    }
+    foreach (var key in idle)
+    {
+      using (await Records.LockAsync(key, cancellationToken).ConfigureAwait(false))
+      {
+        Core.ThrowIfDeleted();
+        // A part may have come since, or the rule gone.
+        if (Core.Settings.Retention?.MaximumUploadIdleTime is { } current && Records.TryGet(key, out var value) &&
+            Core.TryDecode(key, value, BlobUploadRecord.Decode)?.IsIdle(current, now) == true)
+          End(BlobKeys.ParseUpload(key), key);
+      }
+    }
   }
 
   internal async Task DiscardEndedAsync(Guid writeId)

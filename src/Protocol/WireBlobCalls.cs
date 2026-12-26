@@ -25,23 +25,24 @@ internal static class WireBlobCalls
   // Containers: their creation by name, which names no container yet, and their administration.
 
   internal static readonly WireFields<(string Name, bool ExcludedFromBackups, bool Versioning,
-      BlobContainerQuota Quota, ObjectPermissions Permissions)> Creation = new(static (writer, creation) =>
+      BlobContainerQuota Quota, BlobContainerRetention Retention, ObjectPermissions Permissions)> Creation = new(static (writer, creation) =>
       {
         writer.WriteString(creation.Name);
         writer.WriteBool(creation.ExcludedFromBackups);
         writer.WriteBool(creation.Versioning);
         WireBlobs.WriteQuota(writer, creation.Quota);
+        WireBlobs.WriteRetention(writer, creation.Retention);
         WirePermissions.WriteOptional(writer, creation.Permissions);
       }, static (ref FormatReader reader) => (reader.ReadString(), reader.ReadBool(), reader.ReadBool(),
-          WireBlobs.ReadQuota(ref reader), WirePermissions.ReadOptional(ref reader)));
+          WireBlobs.ReadQuota(ref reader), WireBlobs.ReadRetention(ref reader), WirePermissions.ReadOptional(ref reader)));
 
   internal static readonly WireCall<(string Name, bool ExcludedFromBackups, bool Versioning,
-      BlobContainerQuota Quota, ObjectPermissions Permissions), (long Id, string Name)> CreateContainer = new(Service,
+      BlobContainerQuota Quota, BlobContainerRetention Retention, ObjectPermissions Permissions), (long Id, string Name)> CreateContainer = new(Service,
       WireBlobs.CreateContainer, Creation, Container, isLong: true);
 
   /// <summary>Finds a container, or creates it as <see cref="CreateContainer"/> does.</summary>
   internal static readonly WireCall<(string Name, bool ExcludedFromBackups, bool Versioning,
-      BlobContainerQuota Quota, ObjectPermissions Permissions), (long Id, string Name)> GetOrCreateContainer = new(Service,
+      BlobContainerQuota Quota, BlobContainerRetention Retention, ObjectPermissions Permissions), (long Id, string Name)> GetOrCreateContainer = new(Service,
       WireBlobs.GetOrCreateContainer, Creation, Container, isLong: true);
 
   /// <summary>Targets a container by its name.</summary>
@@ -67,6 +68,9 @@ internal static class WireBlobCalls
 
   internal static readonly WireCall<BlobContainerQuota, ValueTuple> SetQuota = new(Service, WireBlobs.SetQuota,
       new WireFields<BlobContainerQuota>(WireBlobs.WriteQuota, WireBlobs.ReadQuota), Fields.None);
+
+  internal static readonly WireCall<BlobContainerRetention, ValueTuple> SetRetention = new(Service, WireBlobs.SetRetention,
+      new WireFields<BlobContainerRetention>(WireBlobs.WriteRetention, WireBlobs.ReadRetention), Fields.None);
 
   internal static readonly WireCall<ValueTuple, ObjectPermissions> GetPermissions = new(Service, WireBlobs.GetPermissions, Fields.None,
       new WireFields<ObjectPermissions>(WirePermissions.Write, WirePermissions.Read));

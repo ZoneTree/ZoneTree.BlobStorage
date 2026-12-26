@@ -151,6 +151,97 @@ internal sealed class BlobVersions(BlobStoreCore core) : BlobStorePart(core)
     return true;
   }
 
+  // The names a scan finds before it lets go of its iterator, and the versions of a name that go under one lock.
+  const int ExpiryBatch = 256;
+
+  /// <summary>
+  /// Deletes, for good, the earlier versions and delete markers that the container's retention lets go, as
+  /// <see cref="DeleteAsync"/> deletes one. The scan reads the keys of the earlier versions, and the records only of
+  /// names that have more versions than they may keep.
+  /// </summary>
+  internal async Task ExpireAsync(long now, CancellationToken cancellationToken)
+  {
+    string after = null;
+    do
+    {
+      var names = FindExpired(now, ref after, cancellationToken);
+      foreach (var name in names)
+      {
+        // Writes of the blob get their turn between the batches of a long history.
+        while (await ExpireAsync(name, now, cancellationToken).ConfigureAwait(false))
+          cancellationToken.ThrowIfCancellationRequested();
+      }
+    }
+    while (after != null);
+  }
+
+  /// <summary>The next names that may have versions to let go, after a name; the last of them comes back in it, or null after the last page.</summary>
+  List<string> FindExpired(long now, ref string after, CancellationToken cancellationToken)
+  {
+    var names = new List<string>();
+    var last = after;
+    after = null;
+    if (Core.Settings.Retention is not { } retention || retention is { MaximumVersions: null, MaximumVersionAge: null })
+      return names;
+    var versions = BlobKeys.VersionsUnder(string.Empty);
+    using var iterator = Records.CreateIterator();
+    iterator.Seek(last == null ? versions.Lower : BlobKeys.VersionsOf(last).Upper);
+    string name = null;
+    var count = 0L;
+    while (NextUnder(iterator, versions))
+    {
+      cancellationToken.ThrowIfCancellationRequested();
+      var version = BlobKeys.ParseVersion(iterator.CurrentKey);
+      if (version.Name != name)
+        (name, count) = (version.Name, 0);
+      if (!(++count > retention.MaximumVersions) && !IsPast(retention.MaximumVersionAge, version.ArchivedTicks, now))
+        continue;
+      names.Add(name);
+      if (names.Count == ExpiryBatch)
+      {
+        after = name;
+        break;
+      }
+      iterator.Seek(BlobKeys.VersionsOf(name).Upper);
+    }
+    return names;
+  }
+
+  /// <summary>Deletes the versions of a blob that the retention lets go, up to a batch; whether there may be more.</summary>
+  async Task<bool> ExpireAsync(string name, long now, CancellationToken cancellationToken)
+  {
+    using (await Records.LockAsync(BlobKeys.OfBlob(name), cancellationToken).ConfigureAwait(false))
+    {
+      Core.ThrowIfDeleted();
+      // The rules may have changed since the scan, and the versions too, as when one was restored.
+      if (Core.Settings.Retention is not { } retention)
+        return false;
+      var expired = new List<byte[]>();
+      var versions = BlobKeys.VersionsOf(name);
+      using (var iterator = Records.CreateIterator())
+      {
+        iterator.Seek(versions.Lower);
+        var kept = 0L;
+        while (expired.Count < ExpiryBatch && NextUnder(iterator, versions))
+        {
+          // The newest come first, so all that follow one that goes are older and go too.
+          if (expired.Count != 0 || kept >= retention.MaximumVersions ||
+              IsPast(retention.MaximumVersionAge, BlobKeys.ParseVersion(iterator.CurrentKey).ArchivedTicks, now))
+            expired.Add(iterator.CurrentKey.ToArray());
+          // One that cannot be read restores nothing, so it takes the place of none that can.
+          else if (retention.MaximumVersions != null &&
+              Core.TryDecode(iterator.CurrentKey, iterator.CurrentValue, BlobRecord.Decode) is { IsDeleteMarker: false })
+            ++kept;
+        }
+      }
+      foreach (var key in expired)
+        Core.Apply(new BlobChanges().Delete(key));
+      return expired.Count == ExpiryBatch;
+    }
+  }
+
+  static bool IsPast(TimeSpan? age, long archivedTicks, long now) => age is { } limit && now - limit.Ticks >= archivedTicks;
+
   /// <summary>
   /// A page of the versions of the blobs whose names start with a prefix, in name order: each name's current version
   /// first, then its earlier ones and delete markers, newest first. The token resumes after the last one listed. Versions
