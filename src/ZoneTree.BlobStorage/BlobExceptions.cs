@@ -40,3 +40,21 @@ public sealed class BlobUploadManyException : ZoneTreeException
         : $"{failed.Length} of {results.Count} blobs were not uploaded. The first is '{failed[0].Name}': {failed[0].Error.Message}";
   }
 }
+
+/// <summary>A batch delete ended, and some of its deletes were refused, so those blobs stay. The others were deleted.</summary>
+public sealed class BlobDeleteManyException : ZoneTreeException
+{
+  /// <summary>Creates the exception from what became of each blob, of which at least one has an error.</summary>
+  public BlobDeleteManyException(IReadOnlyList<BlobDeletionResult> results) : base(Describe(results)) => Results = results;
+
+  /// <summary>What became of each blob, in the order they were given.</summary>
+  public IReadOnlyList<BlobDeletionResult> Results { get; }
+
+  static string Describe(IReadOnlyList<BlobDeletionResult> results)
+  {
+    ArgumentNullException.ThrowIfNull(results);
+    var failed = results.Where(result => result.Error != null).ToArray();
+    return failed.Length == 0 ? "A batch delete failed."
+        : $"{failed.Length} of {results.Count} blobs were not deleted. The first is '{failed[0].Name}': {failed[0].Error.Message}";
+  }
+}

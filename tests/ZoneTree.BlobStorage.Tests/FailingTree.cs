@@ -22,6 +22,12 @@ internal sealed class FailingTree(IZoneTree<byte[], byte[]> tree, int prefix) : 
   /// <summary>Runs after the tree took a record.</summary>
   internal Action<byte[]> AfterUpsert { get; init; }
 
+  /// <summary>Runs before the tree deletes a record, with its key in the container.</summary>
+  internal Action<byte[]> BeforeDelete { get; init; }
+
+  /// <summary>Runs after the tree deleted a record.</summary>
+  internal Action<byte[]> AfterDelete { get; init; }
+
   /// <summary>Runs before a read of a record.</summary>
   internal Action BeforeRead { get; init; }
 
@@ -38,12 +44,13 @@ internal sealed class FailingTree(IZoneTree<byte[], byte[]> tree, int prefix) : 
 
   /// <summary>Puts a failing tree under a store while a test's action runs, and returns it.</summary>
   internal static async Task<FailingTree> RunAsync(BlobContainerStore store, Func<Task> action, Action<byte[]> before = null, Action<byte[]> after = null,
-      Action beforeRead = null, Func<byte[], bool> loses = null)
+      Action beforeRead = null, Func<byte[], bool> loses = null, Action<byte[]> beforeDelete = null, Action<byte[]> afterDelete = null)
   {
     var tree = (IZoneTree<byte[], byte[]>)TreeOf.GetValue(store.Core.Records);
     var failing = new FailingTree(tree, CompositeKey.Create(store.Id).Length)
     {
-      BeforeUpsert = before, AfterUpsert = after, BeforeRead = beforeRead, LosesUpsert = loses
+      BeforeUpsert = before, AfterUpsert = after, BeforeRead = beforeRead, LosesUpsert = loses,
+      BeforeDelete = beforeDelete, AfterDelete = afterDelete
     };
     TreeOf.SetValue(store.Core.Records, failing);
     try
@@ -95,7 +102,13 @@ internal sealed class FailingTree(IZoneTree<byte[], byte[]> tree, int prefix) : 
       => tree.TryGetAndUpdate(key, out value, valueUpdater, out opIndex);
   public long Upsert(in byte[] key, GetValueDelegate<byte[], byte[]> valueGetter) => tree.Upsert(key, valueGetter);
   public bool TryDelete(in byte[] key, out long opIndex) => tree.TryDelete(key, out opIndex);
-  public long ForceDelete(in byte[] key) => tree.ForceDelete(key);
+  public long ForceDelete(in byte[] key)
+  {
+    BeforeDelete?.Invoke(key[prefix..]);
+    var index = tree.ForceDelete(key);
+    AfterDelete?.Invoke(key[prefix..]);
+    return index;
+  }
   public HybridLockScope Lock(in byte[] key) => tree.Lock(key);
   public HybridLockScope LockMany(params ReadOnlySpan<byte[]> keys) => tree.LockMany(keys);
   public HybridLockScope LockMany(params byte[][] keys) => tree.LockMany(keys);

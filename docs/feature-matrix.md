@@ -90,6 +90,7 @@ Each column shows the **direct entry point**. A dash means that interface has no
 | Server-side copy | `CopyAsync`, `SourceContainer`, `SourceVersionTag` | Read on source and Write on destination. Copy within or across containers on this server. Source and destination conditions are independent. |
 | Rename | `RenameAsync` | Write. Changes the name within a container, keeps the version tag and avoids moving the bytes. Supports conditions on both names. |
 | Delete current blob | `DeleteAsync` | Write. Supports conditions. Returns false when absent without a conflicting condition. |
+| [Delete many blobs](client.md#delete-many-blobs) | `DeleteManyAsync` | Write. Deletes share requests. Each blob can have its own conditions and is deleted on its own. `BlobDeleteManyException` reports every outcome if some are refused. |
 | Browse one page | `ListAsync` | Read. Set `Prefix`, `Delimiter` and `PageSize` to group results. Resume with `ContinuationToken`. |
 | Enumerate all matches | `EnumerateAsync` | Read. Asynchronously traverses pages in name order with an optional prefix. |
 | Handle errors | [Exception types](../src/ZoneTree.BlobStorage/BlobExceptions.cs) | Distinguish missing containers, blobs and uploads, duplicate containers, failed conditions, quota violations and corruption. |

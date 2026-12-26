@@ -148,6 +148,43 @@ ahead, so a blob may be read before the loop reaches it. Blobs over 256 KiB,
 multipart blobs and append blobs open one at a time as the loop reaches them.
 The server must also support batch downloads, so upgrade it before its clients.
 
+### Delete many blobs
+
+`DeleteManyAsync` puts up to 1,024 deletes in each request. To delete
+everything under a prefix, list the names first:
+
+```csharp
+var names = new List<string>();
+await foreach (var blob in files.EnumerateAsync("records/"))
+    names.Add(blob.Name);
+var deleted = await files.DeleteManyAsync(names);
+Console.WriteLine($"Deleted {deleted.Count(done => done)} blobs.");
+```
+
+It returns a value for each name, in the order given: `true` if the blob was
+deleted, `false` if there was none. To delete a blob only if it has not
+changed, pass its version tag as a condition:
+
+```csharp
+try
+{
+    await files.DeleteManyAsync(
+        seen.Select(blob => new BlobDeletion(blob.Name, BlobConditions.IfVersion(blob.VersionTag))));
+}
+catch (BlobDeleteManyException error)
+{
+    foreach (var kept in error.Results.Where(result => result.Error != null))
+        Console.WriteLine($"{kept.Name}: {kept.Error.Message}");
+}
+```
+
+Each blob is deleted on its own, so the batch is not atomic. If some deletes
+are refused, by a condition or an invalid name, the others are still done and
+`BlobDeleteManyException` reports the outcome of each. Any other failure ends
+the call with its own exception, and any of the blobs may then have been
+deleted. You can repeat the call. Use each name once per call. With versioning
+enabled, each blob keeps its earlier versions and gets a delete marker.
+
 ### Handle failed conditions
 
 A failed condition throws `BlobConditionFailedException`. Read the current

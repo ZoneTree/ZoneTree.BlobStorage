@@ -250,6 +250,18 @@ internal sealed class RemoteBlobContainer : IBlobContainer
     return await CallAsync(WireBlobCalls.Delete, (name, conditions), cancellationToken).ConfigureAwait(false);
   }
 
+  public Task<IReadOnlyList<bool>> DeleteManyAsync(IEnumerable<string> names, CancellationToken cancellationToken = default)
+  {
+    ArgumentNullException.ThrowIfNull(names);
+    return DeleteManyAsync(names.Select(name => new BlobDeletion(name)), cancellationToken);
+  }
+
+  public Task<IReadOnlyList<bool>> DeleteManyAsync(IEnumerable<BlobDeletion> blobs, CancellationToken cancellationToken = default)
+  {
+    ArgumentNullException.ThrowIfNull(blobs);
+    return new BlobBatchDeleter(this).DeleteAsync(blobs, cancellationToken);
+  }
+
   public async Task<BlobListing> ListAsync(BlobListOptions options = null, CancellationToken cancellationToken = default)
   {
     options ??= new BlobListOptions();

@@ -25,6 +25,17 @@ public readonly record struct BlobUploadContent(string Name, ReadOnlyMemory<byte
 /// <param name="Error">Why the blob was refused and not stored, as <see cref="IBlobContainer.UploadAsync(string, ReadOnlyMemory{byte}, BlobUploadOptions, CancellationToken)"/> would throw it; null if it was.</param>
 public readonly record struct BlobUploadResult(string Name, BlobProperties Properties, Exception Error);
 
+/// <summary>A blob a batch delete deletes.</summary>
+/// <param name="Name">The blob's name.</param>
+/// <param name="Conditions">The conditions the delete holds to; null for none.</param>
+public readonly record struct BlobDeletion(string Name, BlobConditions Conditions = null);
+
+/// <summary>What became of a blob of a batch delete.</summary>
+/// <param name="Name">The blob's name.</param>
+/// <param name="Deleted">Whether the blob was deleted; false if no blob had the name, or for an error.</param>
+/// <param name="Error">Why the delete was refused and the blob stays, as <see cref="IBlobContainer.DeleteAsync"/> would throw it; null if it was not.</param>
+public readonly record struct BlobDeletionResult(string Name, bool Deleted, Exception Error);
+
 /// <summary>How bytes are appended to an append blob.</summary>
 public sealed class BlobAppendOptions
 {

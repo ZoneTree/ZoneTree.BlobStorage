@@ -65,6 +65,7 @@ internal sealed class BlobService
     ServeNow(Head, BlobTarget.Store, BlobPermissions.Read, (request, name) => request.Store.Writes.Head(BlobKeys.OfBlob(name)));
     Serve(Delete, BlobTarget.Store, BlobPermissions.Write,
         (request, delete, token) => request.Store.Writes.DeleteAsync(delete.Name, delete.Conditions, token));
+    Serve(DeleteMany, BlobTarget.Store, BlobPermissions.Write, (request, blobs, token) => request.Store.Writes.DeleteManyAsync(blobs, token));
     ServeNow(List, BlobTarget.Store, BlobPermissions.Read,
         (request, list) => request.Store.Writes.List(list.Prefix, list.Delimiter, list.PageSize, list.Token));
     // The copy's source is a second container, which the copy checks as it finds it.

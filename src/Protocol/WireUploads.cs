@@ -40,11 +40,7 @@ internal readonly record struct WireUploadOutcome(BlobProperties Properties, str
 
   /// <summary>The error of an outcome that has one, which refuses the blob.</summary>
   /// <remarks>Throws an error that refuses nothing, after which the blob may have been stored.</remarks>
-  internal Exception ReadRefusal()
-  {
-    var error = WireErrors.From(ErrorCode, ErrorMessage);
-    return WireErrors.IsRefusal(error) ? error : throw error;
-  }
+  internal Exception ReadRefusal() => WireErrors.ReadRefusal(ErrorCode, ErrorMessage);
 
   internal static readonly WireFields<WireUploadOutcome[]> Fields = new(static (writer, outcomes) =>
   {

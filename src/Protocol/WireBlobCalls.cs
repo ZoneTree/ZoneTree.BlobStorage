@@ -116,6 +116,10 @@ internal static class WireBlobCalls
         WireBlobs.WriteConditions(writer, delete.Conditions);
       }, static (ref FormatReader reader) => (reader.ReadString(), WireBlobs.ReadConditions(ref reader))), Fields.Flag);
 
+  /// <summary>Deletes many blobs, each on its own: the reply has an outcome for each, in their order.</summary>
+  internal static readonly WireCall<BlobDeletion[], WireDeleteOutcome[]> DeleteMany = new(Service, WireBlobs.DeleteMany,
+      WireDeleteOutcome.Requests, WireDeleteOutcome.Fields);
+
   internal static readonly WireCall<(string Prefix, string Delimiter, int PageSize, string Token), BlobListing> List = new(Service, WireBlobs.List,
       new WireFields<(string Prefix, string Delimiter, int PageSize, string Token)>(static (writer, list) =>
       {

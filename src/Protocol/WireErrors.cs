@@ -11,6 +11,14 @@ internal static class WireErrors
   internal static bool IsRefusal(Exception error)
       => error is ArgumentException or BlobConditionFailedException or BlobQuotaExceededException or BlobCorruptionException;
 
+  /// <summary>The error a batch's reply has for one of its writes, which refuses that write alone.</summary>
+  /// <remarks>Throws an error that refuses nothing, after which the write may have been stored.</remarks>
+  internal static Exception ReadRefusal(string code, string message)
+  {
+    var error = From(code, message);
+    return IsRefusal(error) ? error : throw error;
+  }
+
   internal static string CodeOf(Exception error) => error switch
   {
     BlobContainerNotFoundException => "container_missing",

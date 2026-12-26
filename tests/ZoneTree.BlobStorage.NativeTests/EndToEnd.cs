@@ -54,6 +54,9 @@ internal static class EndToEnd
       }
       if (next != many.Length)
         throw new InvalidDataException("A batch download lost blobs.");
+      var deleted = await container.DeleteManyAsync(many.Select(blob => blob.Name).Append("missing"));
+      if (deleted.Count(done => done) != many.Length || deleted[^1] || (await container.ListAsync(new() { Prefix = "many/" })).Blobs.Count != 0)
+        throw new InvalidDataException("A batch delete left blobs.");
       var upload = await container.ResumeUploadAsync(uploadId);
       await upload.UploadPartAsync(2, new byte[] { 1, 2, 3 });
       await upload.CompleteAsync();

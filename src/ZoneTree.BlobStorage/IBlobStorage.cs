@@ -237,6 +237,31 @@ public interface IBlobContainer
   Task<bool> DeleteAsync(string name, BlobConditions conditions = null, CancellationToken cancellationToken = default);
 
   /// <summary>
+  /// Deletes many blobs, and returns for each, in the same order, whether it was deleted: false if no blob has the name.
+  /// Deletes share requests, which is many times faster than a delete for each. The names are taken from the
+  /// enumeration as the delete goes.
+  /// </summary>
+  /// <remarks>
+  /// Each blob is deleted on its own, as <see cref="DeleteAsync"/> would: the batch is not atomic. A delete refused for
+  /// its name leaves its blob, and keeps no other from being deleted. Blobs are deleted in no particular order, so name
+  /// each only once. Any other failure ends the whole delete with its own exception, as a cancellation, a lost
+  /// connection or a storage error does. Any of the blobs may then have been deleted.
+  /// </remarks>
+  /// <exception cref="ArgumentNullException">The names are null.</exception>
+  /// <exception cref="BlobDeleteManyException">Some of the deletes were refused, and the others done. It has the outcome of each.</exception>
+  /// <exception cref="BlobContainerNotFoundException">The container was deleted.</exception>
+  Task<IReadOnlyList<bool>> DeleteManyAsync(IEnumerable<string> names, CancellationToken cancellationToken = default);
+
+  /// <summary>
+  /// Deletes many blobs, each if its own conditions hold, as <see cref="DeleteManyAsync(IEnumerable{string}, CancellationToken)"/>
+  /// does. A condition that does not hold refuses its delete alone.
+  /// </summary>
+  /// <exception cref="ArgumentNullException">The blobs are null.</exception>
+  /// <exception cref="BlobDeleteManyException">Some of the deletes were refused, and the others done. It has the outcome of each.</exception>
+  /// <exception cref="BlobContainerNotFoundException">The container was deleted.</exception>
+  Task<IReadOnlyList<bool>> DeleteManyAsync(IEnumerable<BlobDeletion> blobs, CancellationToken cancellationToken = default);
+
+  /// <summary>
   /// Lists the blobs in name order, by the names' Unicode code points, a page at a time: those whose names start with
   /// a prefix, and with a delimiter, the prefixes up to the next delimiter in place of the blobs under them.
   /// </summary>

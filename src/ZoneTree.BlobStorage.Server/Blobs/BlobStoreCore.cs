@@ -218,16 +218,16 @@ internal sealed class BlobStoreCore
   }
 
   /// <summary>
-  /// Applies many changes that put records, each as <see cref="Apply(BlobChanges)"/> would, under the locks of all the
-  /// blobs they change. Those of one key share a write. Changes are refused only before any is written, so a refusal
+  /// Applies many changes, each as <see cref="Apply(BlobChanges)"/> would, under the locks of all the blobs they
+  /// change. Those of one key share a write, so in one call these either all put records or all delete them. Changes are refused only before any is written, so a refusal
   /// is certain: its change was not applied. After a failure of another kind, any of the changes may have been.
   /// </summary>
   /// <param name="count">The number of changes, which change different blobs.</param>
-  /// <param name="change">Makes a change from its index. It may refuse it, as the container's quota may.</param>
+  /// <param name="change">Makes a change from its index; null for none. It may refuse it, as the container's quota may.</param>
   /// <param name="refuse">Takes the index of a change refused, and why.</param>
   internal void ApplyMany(int count, Func<int, BlobChanges> change, Action<int, Exception> refuse)
   {
-    var puts = new List<AdmittedChange>(count);
+    var single = new List<AdmittedChange>(count);
     // The changes of several keys, as those that keep an earlier version, need an intent each.
     var others = new Queue<AdmittedChange>();
     try
@@ -236,9 +236,11 @@ internal sealed class BlobStoreCore
       {
         try
         {
-          var admitted = Admit(change(index));
+          if (change(index) is not { } changes)
+            continue;
+          var admitted = Admit(changes);
           if (admitted.Items.Count == 1)
-            puts.Add(admitted);
+            single.Add(admitted);
           else
             others.Enqueue(admitted);
         }
@@ -250,16 +252,16 @@ internal sealed class BlobStoreCore
     }
     catch
     {
-      foreach (var admitted in puts.Concat(others))
+      foreach (var admitted in single.Concat(others))
         Release(admitted);
       throw;
     }
     try
     {
-      if (puts.Count == 1)
-        ApplyOne(puts[0]);
-      else if (puts.Count > 1)
-        PutMany(puts);
+      if (single.Count == 1)
+        ApplyOne(single[0]);
+      else if (single.Count > 1)
+        WriteMany(single);
       while (others.TryDequeue(out var next))
         ApplyWithIntent(next);
     }
@@ -348,7 +350,7 @@ internal sealed class BlobStoreCore
     Complete(change);
   }
 
-  void PutMany(List<AdmittedChange> changes)
+  void WriteMany(List<AdmittedChange> changes)
   {
     // Neighbouring keys share work in the tree.
     changes.Sort(static (a, b) => a.Items[0].Key.AsSpan().SequenceCompareTo(b.Items[0].Key));
@@ -358,7 +360,10 @@ internal sealed class BlobStoreCore
       (keys[i], values[i]) = (changes[i].Items[0].Key, changes[i].Encoded[0]);
     try
     {
-      Records.UpsertMany(keys, values);
+      if (values[0] == null)
+        Records.DeleteMany(keys);
+      else
+        Records.UpsertMany(keys, values);
     }
     catch
     {

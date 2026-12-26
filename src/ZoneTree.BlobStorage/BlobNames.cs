@@ -51,8 +51,7 @@ internal static class BlobNames
   {
     if (options == null)
       return;
-    ValidateCondition(options.Conditions?.IfMatch, nameof(options));
-    ValidateCondition(options.Conditions?.IfNoneMatch, nameof(options));
+    ValidateConditions(options.Conditions, nameof(options));
     if (options.ContentType != null)
       Validate(options.ContentType, "content type", MaximumContentTypeLength, nameof(options));
     if (options.Metadata == null)
@@ -68,6 +67,13 @@ internal static class BlobNames
     }
     if (length > MaximumMetadataLength)
       throw new ArgumentException($"A blob's metadata has at most {MaximumMetadataLength} characters.", nameof(options));
+  }
+
+  /// <exception cref="ArgumentException">A version tag of the conditions is too long, or is not well-formed text.</exception>
+  internal static void ValidateConditions(BlobConditions conditions, string argument)
+  {
+    ValidateCondition(conditions?.IfMatch, argument);
+    ValidateCondition(conditions?.IfNoneMatch, argument);
   }
 
   static void ValidateCondition(string versionTag, string argument)
