@@ -18,18 +18,68 @@ database on a particular drive. Allow 20 GiB free for the full three-round run.
 
 ## Linux x64 measurements, 2026-12-26
 
-[Revision 9f2c4a7](https://github.com/ZoneTree/ZoneTree.BlobStorage/commit/9f2c4a71db7240c1054082ed21c650b07e83b323)
+[Revision fcfc432](https://github.com/ZoneTree/ZoneTree.BlobStorage/commit/fcfc432ab42f623502e671c1a03a356d57f3911f)
 ran on an Intel Core Ultra 7 265KF with 20 logical CPUs, 62 GiB available to
 Linux, a Samsung 9100 PRO 1 TB NVMe drive with ext4, kernel 7.3.0-15-generic
-and SDK 11.0.101. Both processes shared the machine. Sixteen workers shared
-one authenticated TCP connection on IPv4 loopback without TLS.
+and SDK 11.0.101. Sixteen workers shared one authenticated IPv4 TCP loopback
+connection without TLS. The client and daemon ran on the same host.
 
-Each column shows the median of three per-round measurements. Latencies are
-in milliseconds per operation. **Sync** is one additional `SyncWalAsync()`
-after the entire write batch, timed separately. The daemon used default
-[Normal durability](storage.md). Volume writes include flushing the payload
-before publishing its reference. Recent WAL entries can be lost on power
-failure before sync. Downloads read just-uploaded data with warm caches.
+## Process memory
+
+| Run | Client peak RSS | Daemon peak RSS |
+| --- | ---: | ---: |
+| Full suite | 492.9 MiB | 1,165.8 MiB |
+| Longer inline run | 227.8 MiB | 9,509.6 MiB |
+| Raw file writes | 43.4 MiB | 27.5 MiB |
+
+Each row above uses the highest observed resident set size (RSS) for each
+process through the last measurement. The peaks may occur at different
+times. Each suite starts fresh processes and retains data across its three
+rounds. The inline run stores three million measured blobs containing
+about 7,324 MiB of payload plus warmup data. The raw run writes from the
+client process while the daemon stays idle.
+
+Daemon peak RSS in the inline run reached 4,401.1 MiB after round one,
+6,433.1 MiB after round two and 9,509.6 MiB after round three. Inline bytes
+live in ZoneTree records. The default [segment limits](storage.md#metadata-engine-settings)
+count records and impose no fixed byte limit. This growing dataset does
+not measure steady-state memory under repeated overwrites.
+
+The CSV columns `client_peak_rss_mib` and `server_peak_rss_mib` track
+the running maximum of `Process.PeakWorkingSet64` and sampled RSS.
+They include startup, warmup and prior operations. Use a fresh invocation
+for the peak of an isolated workload. The `client_rss_mib` and
+`server_rss_mib` columns show current resident memory at each sample.
+
+## Raw write reference
+
+All rates in this table are **MiB/s including the final sync**. Each cell
+is the median of three 1 GiB batches. For each batch the runner divides
+payload MiB by the sum of elapsed seconds and final sync seconds.
+
+| Payload | Raw, final sync | Raw, sync every 16 | Blob upload incl. WAL sync |
+| --- | ---: | ---: | ---: |
+| 64 KiB | 4,839 | 369 | 1,429 |
+| 1 MiB | 5,142 | 2,660 | 2,273 |
+| 4 MiB | 4,630 | 3,887 | 3,966 |
+
+```sh
+./scripts/benchmark.sh --workload raw --rounds 3 --sizes-kib 64,1024,4096 --mib 1024
+```
+
+[Raw file measurements](benchmarks/raw-linux-x64.csv) use one sequential
+writer, a fresh file on the same filesystem and the same seeded buffers.
+`raw` uses buffered writes and a single final disk flush. `raw-16` also
+flushes after each group of 16 writes. The CSV separates the final flush
+from the write loop for both. The fixed group size illustrates the cost of
+sync frequency. Actual volume flush batches vary with request timing.
+
+Blob uploads also pay for TCP framing, checksums and metadata. Under
+[Normal durability](storage.md#write-durability), a 64 KiB volume write
+can log a second copy in the shared WAL while the volume flush runs in the
+background. This reduces waits at the cost of extra bytes written. Larger
+extents wait for a shared volume flush before publishing metadata. A final
+`SyncWalAsync()` protects the completed batch in either case.
 
 ## Full suite
 
@@ -37,52 +87,53 @@ failure before sync. Downloads read just-uploaded data with warm caches.
 ./scripts/benchmark.sh --rounds 3 --sizes-kib 1,4,64,1024,4096,16384 --mib 1024
 ```
 
-[Raw CSV from all three rounds](benchmarks/native-aot-linux-x64.csv)
+[Full CSV from all three rounds](benchmarks/native-aot-linux-x64.csv)
+
+The operation tables below show medians of three per-round measurements.
+Throughput and latency exclude the separately timed **Sync** column, one
+`SyncWalAsync()` per write batch. Before sync, power loss can undo recent
+writes. Downloads use warm caches immediately after upload.
 
 | Operation | Payload | Count/round | Ops/s | MiB/s | p50 ms | p95 ms | p99 ms | Sync ms |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
-| upload | 1 KiB | 20,000 | 104,600 | 102.15 | 0.059 | 0.187 | 0.418 | 13.599 |
-| download | 1 KiB | 20,000 | 245,473 | 239.72 | 0.048 | 0.140 | 0.209 | — |
-| upload | 4 KiB | 20,000 | 140,841 | 550.16 | 0.092 | 0.227 | 0.492 | 23.457 |
-| download | 4 KiB | 20,000 | 189,840 | 741.56 | 0.068 | 0.158 | 0.227 | — |
-| upload | 64 KiB | 16,384 | 4,447 | 277.93 | 3.512 | 3.970 | 4.610 | 3.002 |
-| download | 64 KiB | 16,384 | 35,823 | 2,238.93 | 0.408 | 0.762 | 1.089 | — |
-| upload | 1 MiB | 1,024 | 860 | 859.71 | 9.379 | 60.217 | 90.769 | 2.743 |
-| download | 1 MiB | 1,024 | 1,948 | 1,947.69 | 3.570 | 51.028 | 61.116 | — |
-| upload | 4 MiB | 256 | 246 | 983.56 | 40.961 | 133.304 | 146.704 | 2.852 |
-| download | 4 MiB | 256 | 399 | 1,596.93 | 25.532 | 72.727 | 76.295 | — |
-| upload | 16 MiB | 64 | 63 | 1,006.00 | 225.746 | 259.342 | 366.805 | 3.377 |
-| download | 16 MiB | 64 | 146 | 2,328.69 | 105.485 | 148.987 | 178.551 | — |
-| head | — | 20,000 | 272,656 | — | 0.040 | 0.129 | 0.180 | — |
-| list | — | 20,000 | 94,952 | — | 0.128 | 0.350 | 0.543 | — |
-| rename | — | 20,000 | 179,845 | — | 0.066 | 0.195 | 0.357 | 12.781 |
-| delete | — | 20,000 | 240,788 | — | 0.044 | 0.130 | 0.195 | 3.377 |
-| append | 1 KiB | 20,000 | 5,190 | 5.07 | 3.032 | 3.580 | 4.045 | 5.493 |
+| upload | 1 KiB | 20,000 | 194,895 | 190.33 | 0.058 | 0.160 | 0.291 | 10.233 |
+| download | 1 KiB | 20,000 | 204,916 | 200.11 | 0.050 | 0.158 | 0.250 | — |
+| upload | 4 KiB | 20,000 | 134,881 | 526.88 | 0.090 | 0.238 | 0.383 | 19.284 |
+| download | 4 KiB | 20,000 | 190,532 | 744.27 | 0.069 | 0.162 | 0.245 | — |
+| upload | 64 KiB | 16,384 | 26,307 | 1,644.20 | 0.540 | 1.108 | 2.127 | 57.403 |
+| download | 64 KiB | 16,384 | 38,475 | 2,404.71 | 0.381 | 0.688 | 0.994 | — |
+| upload | 1 MiB | 1,024 | 2,287 | 2,286.88 | 6.627 | 7.915 | 11.653 | 2.528 |
+| download | 1 MiB | 1,024 | 5,282 | 5,282.16 | 2.740 | 4.654 | 5.506 | — |
+| upload | 4 MiB | 256 | 1,003 | 4,010.04 | 13.764 | 22.886 | 28.171 | 2.767 |
+| download | 4 MiB | 256 | 1,403 | 5,612.48 | 11.237 | 14.710 | 17.337 | — |
+| upload | 16 MiB | 64 | 255 | 4,080.42 | 60.236 | 69.144 | 73.711 | 2.568 |
+| download | 16 MiB | 64 | 334 | 5,344.82 | 47.522 | 57.791 | 78.555 | — |
+| head | — | 20,000 | 289,698 | — | 0.038 | 0.122 | 0.168 | — |
+| list | — | 20,000 | 97,650 | — | 0.141 | 0.340 | 0.513 | — |
+| rename | — | 20,000 | 174,169 | — | 0.075 | 0.187 | 0.291 | 4.222 |
+| delete | — | 20,000 | 236,730 | — | 0.048 | 0.141 | 0.206 | 3.465 |
+| append | 1 KiB | 20,000 | 131,272 | 128.20 | 0.098 | 0.262 | 0.456 | 5.557 |
 
-This is a quick pass. Some rows finished in under 100 ms. For example,
-1 KiB uploads ranged from 90,073 to 193,723 ops/s across the three rounds.
-Use the longer run below for inline throughput. Each 16 MiB row has only
-64 samples, so its p99 is the slowest request in that round. Increase
+Some rows finish in a fraction of a second. Each 16 MiB row has only 64
+samples, so its p99 is the slowest request in that round. Increase
 `--mib` for more large-object samples.
 
 ## Longer run for inline blobs
 
-Use this workload for small-object changes. It measures 500,000 uploads
-and 500,000 downloads per size per round, with a new daemon at the start
-of the suite.
+This run measures 500,000 uploads and 500,000 downloads per size per round.
 
 ```sh
 ./scripts/benchmark.sh --workload transfer --rounds 3 --sizes-kib 1,4 --operations 500000 --mib 2048
 ```
 
-[Raw CSV from all three rounds](benchmarks/inline-linux-x64.csv)
+[Inline CSV from all three rounds](benchmarks/inline-linux-x64.csv)
 
 | Operation | Payload | Count/round | Ops/s | MiB/s | p50 ms | p95 ms | p99 ms | Sync ms |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
-| upload | 1 KiB | 500,000 | 185,064 | 180.73 | 0.061 | 0.171 | 0.299 | 15.327 |
-| download | 1 KiB | 500,000 | 217,565 | 212.47 | 0.049 | 0.153 | 0.267 | — |
-| upload | 4 KiB | 500,000 | 133,370 | 520.97 | 0.100 | 0.240 | 0.396 | 14.894 |
-| download | 4 KiB | 500,000 | 149,077 | 582.33 | 0.066 | 0.193 | 0.375 | — |
+| upload | 1 KiB | 500,000 | 195,230 | 190.65 | 0.055 | 0.165 | 0.294 | 23.992 |
+| download | 1 KiB | 500,000 | 247,045 | 241.25 | 0.045 | 0.137 | 0.241 | — |
+| upload | 4 KiB | 500,000 | 138,641 | 541.57 | 0.088 | 0.237 | 0.385 | 16.619 |
+| download | 4 KiB | 500,000 | 155,031 | 605.59 | 0.062 | 0.179 | 0.341 | — |
 
 ## What the runner measures
 
@@ -106,9 +157,9 @@ of the suite.
   or one operation for larger blobs. Writes sync after warmup and again
   after measurement. Data accumulates until the script exits.
 - **Resources.** CSV CPU columns give process CPU seconds divided by elapsed
-  seconds, in logical cores. RSS is each process's resident memory sampled
-  after the row. The CSV also records the source revision, round, worker
-  count, operation count and elapsed time.
+  seconds, in logical cores. The CSV includes current RSS and peak RSS for both
+  processes after each row, including its sync. It also records the source
+  revision, round, worker count, operation count and elapsed time.
 
 ## Focus a run
 

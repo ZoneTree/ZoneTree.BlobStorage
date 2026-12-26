@@ -132,7 +132,9 @@ covers upgrades, existing installations and unattended setup.
 
 Run `./scripts/benchmark.sh` to publish the Native AOT Release daemon and
 client, start an isolated server and measure uploads, downloads, metadata
-operations and appends. Each run saves a CSV under `artifacts/benchmarks/`.
+operations and appends. Use `--workload raw` for sequential file writes on
+the same filesystem. Each run records current and peak resident memory for
+both processes in a CSV under `artifacts/benchmarks/`.
 See the [measured throughput, latency and rerun commands](https://github.com/ZoneTree/ZoneTree.BlobStorage/blob/main/docs/benchmarks.md)
 or use `./scripts/benchmark.sh --help` to select a workload.
 

@@ -69,8 +69,10 @@ download to release its read lease promptly. The range starts at a zero-based
 byte offset and is limited by the end of the selected version. An open
 download continues to read the same version across an overwrite.
 
-Use one reader at a time per download. You can alternate between `Read` and
-`ReadAsync` on the same stream. Both share the current position and checksums.
+You can run downloads concurrently on one client. Each stream has one
+position and checksum state. Alternate between `Read` and `ReadAsync` as
+needed. Starting another read on that stream while a read is pending throws
+`InvalidOperationException`.
 `Read` blocks the caller when the next segment is still arriving. Prefer
 `ReadAsync` in asynchronous code. Cancelling a pending read leaves its
 segment available for the next call.

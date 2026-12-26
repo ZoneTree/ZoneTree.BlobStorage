@@ -17,9 +17,10 @@ write-ahead log (WAL). The file names below are relative to the daemon root.
 
 Keep the entire root on persistent local storage. Do not copy individual
 live files as a backup. Startup takes an exclusive lock, validates the catalog,
-replays unfinished multi-record operations, rebuilds usage counts, and
-discards temporary uploads left by closed connections. Explicit multipart
-uploads can resume by ID. Checksums detect corruption while reading data.
+replays unfinished multi-record operations, rebuilds usage counts, restores
+pending extents and discards temporary uploads left by closed connections.
+Explicit multipart uploads can resume by ID. Checksums detect corruption
+while reading data.
 Recovery from lost or damaged data requires a separate backup.
 
 ### Key layout and recovery
@@ -27,8 +28,9 @@ Recovery from lost or damaged data requires a separate backup.
 The first element of each composite key identifies its scope. Zero is reserved
 for the container ID sequence, catalog entries and persisted accounts. Each
 container has a positive ID. Its blobs, older versions, parts, uploads, stages,
-volumes and recovery intents all start with that ID. A container scan stops at
-its prefix boundary, even when another container has identical blob names.
+volumes, temporary extent copies and recovery intents all start with that ID.
+A container scan stops at its prefix boundary, even when another container
+has identical blob names.
 
 `WriteAheadLogMode.Shared` keeps journal entries ordered across memory
 segments. A multi-key change records an intent first. Recovery finishes
