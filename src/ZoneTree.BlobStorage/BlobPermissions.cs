@@ -23,7 +23,7 @@ public enum BlobPermissions
 /// <summary>Permissions granted to everyone and additional grants for individual principals.</summary>
 public sealed record ObjectPermissions
 {
-  /// <summary>The permissions every principal holds.</summary>
+  /// <summary>The permissions every principal holds, including anonymous clients when enabled.</summary>
   public BlobPermissions Everyone { get; init; }
 
   /// <summary>The permissions of principals by their identity, which add to everyone's.</summary>

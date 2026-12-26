@@ -23,7 +23,7 @@ data directory. Clients connect over TCP or a Unix socket.
 | Organize objects | Browse prefixes with delimiters and continuation tokens. Rename within a container or copy across containers on the same server. |
 | Recover previous content | Enable versioning per container. List history, read or restore older versions, and set rules that delete old ones. |
 | Handle temporary data | Stage unnamed blobs, share references with authorized clients, and expire them automatically. |
-| Control access and usage | SCRAM-SHA-256 logins, [mutual TLS](https://github.com/ZoneTree/ZoneTree.BlobStorage/blob/main/docs/ztblobd.md#mutual-tls), Linux peer logins, per-container grants, byte and object quotas, and usage statistics. |
+| Control access and usage | SCRAM-SHA-256 logins, [mutual TLS](https://github.com/ZoneTree/ZoneTree.BlobStorage/blob/main/docs/ztblobd.md#mutual-tls), Linux peer logins, [optional anonymous access](https://github.com/ZoneTree/ZoneTree.BlobStorage/blob/main/docs/ztblobd.md#anonymous-access-and-unencrypted-tcp), per-container grants, byte and object quotas, and usage statistics. |
 | [Drain the server](https://github.com/ZoneTree/ZoneTree.BlobStorage/blob/main/docs/ztblobd.md#graceful-drain) | Stop accepting work and allow active transfers to finish within a configurable grace period. |
 | Manage accounts online | Create, list, disable and delete logins, rotate passwords, change server grants and disconnect sessions from the CLI, client or embedded host. |
 | Control durability | Sync the shared write-ahead log after a batch, or enable automatic sync on every blob write. |

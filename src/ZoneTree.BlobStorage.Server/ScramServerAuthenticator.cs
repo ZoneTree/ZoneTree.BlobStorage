@@ -23,6 +23,8 @@ sealed class ScramServerAuthenticator(BlobUsers users, bool certificateLogins = 
 
   public ValueTask<SocketHandshakeChallenge> CreateChallengeAsync(string localNodeId, SocketHandshakeHello remoteHello, CancellationToken cancellationToken)
   {
+    if (remoteHello.NodeId == WireBlobs.AnonymousNode)
+      return NoSocketAuthenticator.Shared.CreateChallengeAsync(localNodeId, remoteHello, cancellationToken);
     var user = users.Find(remoteHello.NodeId, cancellationToken);
     var signature = user is { IsCertificateOnly: false }
         ? Scram.ChallengeSignature(user.Credential)
@@ -39,6 +41,10 @@ sealed class ScramServerAuthenticator(BlobUsers users, bool certificateLogins = 
   public async ValueTask<SocketAuthenticationResult> AuthenticateProofAsync(SocketHandshakeHello remoteHello, SocketHandshakeChallenge localChallenge, SocketHandshakeProof remoteProof, CancellationToken cancellationToken)
   {
     var name = remoteHello.NodeId ?? string.Empty;
+    if (name == WireBlobs.AnonymousNode)
+      return !peerLogins && users.Anonymous is { } anonymous && remoteProof is { Signature: "", NodeId: WireBlobs.AnonymousNode }
+          ? SocketAuthenticationResult.Success(anonymous.Identity)
+          : SocketAuthenticationResult.Failed("Anonymous access is disabled.");
     // PureGate checks the OS identity or certificate against this same identity
     // before sending ready. A password account still needs SCRAM over TLS.
     if (string.IsNullOrEmpty(remoteProof?.Signature))

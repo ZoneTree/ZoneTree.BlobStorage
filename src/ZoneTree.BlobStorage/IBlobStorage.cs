@@ -1,7 +1,8 @@
 namespace ZoneTree.BlobStorage;
 
 /// <summary>
-/// Containers of named blobs on one server. By default, the creator of a container has all permissions.
+/// Containers of named blobs on one server. By default, a named creator has all permissions.
+/// Anonymous creation defaults to read and write access for everyone.
 /// A request without the required permission fails with <see cref="UnauthorizedAccessException"/>.
 /// A container can provide different permissions through <see cref="ObjectPermissions"/>.
 /// </summary>
@@ -18,6 +19,7 @@ public interface IBlobStorage
 {
   /// <summary>Waits for the shared write-ahead log to reach disk for all writes completed before this call.</summary>
   /// <remarks>Await the writes first. This covers all containers and does not make the writes atomic.</remarks>
+  /// <exception cref="UnauthorizedAccessException">The connection is anonymous.</exception>
   Task SyncWalAsync(CancellationToken cancellationToken = default);
 
   /// <summary>Creates a container.</summary>

@@ -335,6 +335,23 @@ container grants and blobs. It supplies its own listeners and TLS settings.
 
 ### Listener authentication and drain
 
+The embedded host supports the same [access settings](ztblobd.md#anonymous-access-and-unencrypted-tcp)
+as the daemon. For a local store with no accounts, enable anonymous access
+and creation explicitly. The embedded host retains its administrative APIs.
+
+```csharp
+await using var host = await ZoneTreeBlobServer.StartAsync(new()
+{
+    DataDirectory = "./shared",
+    Users = [],
+    AllowAnonymousAccess = true,
+    AllowAnonymousContainerCreation = true
+});
+```
+
+This example uses loopback. For unencrypted TCP on another address,
+set `AllowUnencryptedTcp = true` on both the server and client.
+
 Set `UnixPeerLogins = true` to bind Unix socket access to Linux account
 names. For TCP, set `TlsCertificate`, add trusted client authorities to
 `TlsClientCertificateRoots` and choose `TlsClientCertificateMode` from
@@ -399,9 +416,9 @@ Console.WriteLine(files.Name);
 
 | `ZoneTreeBlobServerOptions.Users` | Accounts accepted at startup |
 | --- | --- |
-| Omitted or `null` | Load persisted logins. Startup fails if none exist. |
+| Omitted or `null` | Open existing storage and load persisted logins. An empty store of logins requires anonymous access. |
 | Nonempty list | Use only the supplied logins for this run. Stored logins stay unchanged. |
-| Empty list | Reject the configuration. |
+| Empty list | Start without named accounts for this run. Requires `AllowAnonymousAccess`. |
 
 For externally managed logins, supply `Users` on each start. You can load
 verifiers with `ZoneTreeBlobUser.FromCredential`. Container grants follow

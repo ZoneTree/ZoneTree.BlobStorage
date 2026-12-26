@@ -620,6 +620,16 @@ public sealed class ServiceTests
   }
 
   [Test]
+  public void InstallForwardsAnonymousAndPlainTcpOptions()
+  {
+    string[] switches = ["--allow-unencrypted-tcp", "--allow-anonymous-access", "--allow-anonymous-container-creation"];
+    var options = new ServiceOptions("install", ["--non-interactive", .. Options, "--listen", "192.0.2.1:7800", .. switches]);
+    var terminal = new CliTerminal(output, output, null, null, false, false);
+    var plan = InstallPlan.Create(options, null, terminal, _ => null, host);
+    Assert.That(plan.InitArguments(), Is.SupersetOf(switches));
+  }
+
+  [Test]
   public void InstallForwardsTransportPolicyToInitialization()
   {
     var pem = Path.Combine(directory.FullName, "example.pem");

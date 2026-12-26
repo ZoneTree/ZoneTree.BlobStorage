@@ -25,6 +25,9 @@ internal sealed record DaemonConfig
   public string UnixSocket { get; init; }
   [JsonPropertyName("$schema")]
   public string Schema { get; init; } = SchemaUrl;
+  public bool AllowUnencryptedTcp { get; init; }
+  public bool AllowAnonymousAccess { get; init; }
+  public bool AllowAnonymousContainerCreation { get; init; }
   public bool UnixPeerLogins { get; init; }
   public string TlsClientCertificates { get; init; } = "none";
   public string TlsClientCa { get; init; }
@@ -41,6 +44,8 @@ internal sealed record DaemonConfig
   internal void ValidateTransport()
   {
     ArgumentOutOfRangeException.ThrowIfNegative(DrainTimeoutSeconds);
+    ZoneTreeBlobServer.ValidateAccess(AllowUnencryptedTcp, AllowAnonymousAccess, AllowAnonymousContainerCreation,
+        Certificate != null || TlsPfx != null, ClientMode);
     if (ClientMode != ZoneTreeBlobClientCertificateMode.None && Certificate == null && TlsPfx == null)
       throw new ArgumentException("Client certificates require a TLS server certificate.");
     if (ClientMode == ZoneTreeBlobClientCertificateMode.None && TlsClientCa != null)
@@ -115,17 +120,23 @@ internal sealed record DaemonConfig
     if (PrivateKey != null && Certificate == null)
       throw new ArgumentException("Supply a certificate with the TLS key.");
     foreach (var endpoint in endpoints)
-      if (ExposureError(endpoint, Certificate != null || TlsPfx != null) is { } problem)
-        throw new ArgumentException(problem);
+      if (IsNetwork(endpoint) && Certificate == null && TlsPfx == null && !AllowUnencryptedTcp)
+        throw new ArgumentException($"{endpoint} is a network address and requires TLS. Supply --tls-certificate and --tls-key or --allow-unencrypted-tcp.");
     if (MetricsEndPoint(root) is { } metrics && endpoints.Any(endpoint => InstanceCatalog.Conflict(endpoint, metrics)))
       throw new ArgumentException($"{metrics} is a blob listener. Choose another address for the metrics.");
     return [.. endpoints];
   }
 
-  internal static string ExposureError(EndPoint endpoint, bool tls) =>
-      IsNetwork(endpoint) && !tls
-          ? $"{endpoint} is a network address and requires TLS. Supply --tls-certificate and --tls-key."
-          : null;
+  internal string AccessMode(EndPoint endpoint)
+  {
+    if (endpoint is UnixDomainSocketEndPoint && UnixPeerLogins)
+      return "Unix socket, Linux peer login";
+    var transport = endpoint is UnixDomainSocketEndPoint ? "Unix socket" :
+        Certificate == null && TlsPfx == null ? "TCP without TLS" : "TLS";
+    if (endpoint is IPEndPoint && ClientMode != ZoneTreeBlobClientCertificateMode.None)
+      return $"mutual TLS ({TlsClientCertificates}), named accounts";
+    return transport + (AllowAnonymousAccess ? ", SCRAM or anonymous" : ", SCRAM");
+  }
 
   /// <summary>
   /// An endpoint: <c>unix:/path</c> for a Unix socket; <c>host:port</c> for TCP, where the host is an IP address
@@ -231,9 +242,8 @@ internal sealed record DaemonConfig
       listen.Add(socket);
     if ((certificate == null) != (key == null))
       throw new ArgumentException("Supply both --tls-certificate and --tls-key.");
-    var model = new DaemonConfig { Listen = listen, Address = null, Certificate = certificate, PrivateKey = key };
-    model.EndPoints(dataRoot);
-    return model;
+    // Validate the completed configuration after applying the listener options.
+    return new DaemonConfig { Listen = listen, Address = null, Certificate = certificate, PrivateKey = key };
   }
 }
 

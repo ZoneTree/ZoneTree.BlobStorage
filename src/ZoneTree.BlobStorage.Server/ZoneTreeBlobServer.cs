@@ -18,15 +18,21 @@ public sealed class ZoneTreeBlobServerOptions
   public required string DataDirectory { get; init; }
   /// <summary>
   /// Omit or set to null to load persisted accounts from <see cref="DataDirectory"/>.
-  /// A nonempty list supplies all accounts for this run and leaves persisted accounts unchanged.
-  /// Names are case-sensitive. An empty list is invalid.
+  /// A list supplies all accounts for this run and leaves persisted accounts unchanged.
+  /// Names are case-sensitive. An empty list requires anonymous access.
   /// </summary>
   public IReadOnlyList<ZoneTreeBlobUser> Users { get; init; }
   /// <summary>TCP and Unix socket listeners. A TCP port of zero selects an available port.</summary>
   public IReadOnlyList<EndPoint> EndPoints { get; init; } = [new IPEndPoint(IPAddress.Loopback, 7800)];
   /// <summary>Already listening sockets supplied by a service manager. Replaces EndPoints when nonempty. The server closes them on shutdown.</summary>
   public IReadOnlyList<Socket> ListenSockets { get; init; } = [];
-  /// <summary>Certificate with a private key for all TCP listeners. Required outside loopback.</summary>
+  /// <summary>Allow TCP without TLS outside loopback. Cannot be combined with a server certificate.</summary>
+  public bool AllowUnencryptedTcp { get; init; }
+  /// <summary>Accept anonymous connections with only Everyone grants. Unix peer requirements still apply.</summary>
+  public bool AllowAnonymousAccess { get; init; }
+  /// <summary>Allow anonymous connections to create containers. Requires AllowAnonymousAccess.</summary>
+  public bool AllowAnonymousContainerCreation { get; init; }
+  /// <summary>Certificate with a private key for all TCP listeners. Required outside loopback by default.</summary>
   public X509Certificate2 TlsCertificate { get; init; }
   /// <summary>Client certificate policy for TCP. Disabled by default.</summary>
   public ZoneTreeBlobClientCertificateMode TlsClientCertificateMode { get; init; }
@@ -81,9 +87,10 @@ public sealed partial class ZoneTreeBlobServer : IAsyncDisposable
     var accounts = options.Users ?? database.Metadata.ReadUsers(damaged.Add);
     foreach (var name in damaged)
       database.Logger.LogError($"The login '{name}' is damaged and cannot sign in. Create it again, or reset its password offline.");
-    if (accounts.Count == 0 && damaged.Count == 0)
+    if (accounts.Count == 0 && damaged.Count == 0 && !options.AllowAnonymousAccess)
       throw new InvalidDataException("No persisted accounts. Call ZoneTreeBlobServer.InitializeAsync or supply Users.");
-    users = new BlobUsers(database, accounts, persist: options.Users is null, connections);
+    users = new BlobUsers(database, accounts, persist: options.Users is null, connections,
+        options.AllowAnonymousAccess ? ZoneTreeBlobUser.Anonymous(options.AllowAnonymousContainerCreation) : null);
     drainTimeout = options.DrainTimeout;
     handler = new BlobHandler(database, users, options.MaxUploadsPerConnection, RequestDrainAsync);
     metrics = new BlobMetrics(this, database, users, connections, handler.Operations, options.ContainerMetrics);
@@ -102,7 +109,7 @@ public sealed partial class ZoneTreeBlobServer : IAsyncDisposable
   /// <summary>Controls metadata checkpoints, merges and blob volume compaction.</summary>
   public BlobMaintenance Maintenance { get; }
 
-  /// <summary>Number of active authenticated connections.</summary>
+  /// <summary>Number of active connections, including anonymous clients.</summary>
   public int ConnectionCount => handler.Connections.Count;
 
   /// <summary>
@@ -142,7 +149,7 @@ public sealed partial class ZoneTreeBlobServer : IAsyncDisposable
     ArgumentException.ThrowIfNullOrWhiteSpace(options.DataDirectory);
     if (options.EndPoints.Count == 0 && options.ListenSockets.Count == 0)
       throw new ArgumentException("At least one endpoint is required.", nameof(options));
-    if (options.Users is { Count: 0 })
+    if (options.Users is { Count: 0 } && !options.AllowAnonymousAccess)
       throw new ArgumentException("Supply at least one user or omit Users to use persisted accounts.", nameof(options));
     ArgumentOutOfRangeException.ThrowIfNegativeOrZero(options.MaxConnections);
     ValidateHandlerCount(options.MaxConcurrentHandlers);
@@ -168,8 +175,8 @@ public sealed partial class ZoneTreeBlobServer : IAsyncDisposable
       {
         var endpoint = activated ? options.ListenSockets[index].LocalEndPoint : options.EndPoints[index];
         var local = endpoint is UnixDomainSocketEndPoint;
-        if (!local && options.TlsCertificate == null && (endpoint is not IPEndPoint ip || !IPAddress.IsLoopback(ip.Address)))
-          throw new ArgumentException("TCP endpoints outside loopback require TLS.");
+        if (!local && !options.AllowUnencryptedTcp && options.TlsCertificate == null && (endpoint is not IPEndPoint ip || !IPAddress.IsLoopback(ip.Address)))
+          throw new ArgumentException("TCP endpoints outside loopback require TLS or AllowUnencryptedTcp.");
         var fabric = new SocketFabricOptions
         {
           NodeId = "ztblobd",

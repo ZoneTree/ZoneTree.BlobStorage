@@ -55,6 +55,23 @@ public sealed class ConfigTests
   }
 
   [Test]
+  public async Task NetworkOptInsPersistAndLeaveMetricsRequirementsIntact()
+  {
+    var root = new DataRoot(directory.FullName);
+    var result = await Cli.RunAsync(["init", "--data", root.Root, "--listen", "192.0.2.1:7800",
+        "--allow-unencrypted-tcp", "--allow-anonymous-access", "--allow-anonymous-container-creation"],
+        name => name == "ZTBLOBD_ADMIN_PASSWORD" ? "example" : null, default);
+    Assert.That(result, Is.Zero);
+    var config = root.ReadConfig();
+    Assert.That(config.AllowUnencryptedTcp && config.AllowAnonymousAccess && config.AllowAnonymousContainerCreation);
+    Assert.That(config.Addresses(root.Root), Does.Contain("192.0.2.1:7800"));
+    Assert.Throws<ArgumentException>(() => (config with { AllowUnencryptedTcp = false }).EndPoints(root.Root));
+    Assert.Throws<ArgumentException>(() => (config with { AllowAnonymousAccess = false }).EndPoints(root.Root));
+    Assert.Throws<ArgumentException>(() => (config with { Certificate = "server.pem" }).EndPoints(root.Root));
+    Assert.Throws<ArgumentException>(() => (config with { MetricsListen = "192.0.2.1:9800" }).EndPoints(root.Root));
+  }
+
+  [Test]
   public void PartialEngineSettingsKeepDefaultsAndApplyOverridesWithoutMutatingTheFileModel()
   {
     var root = new DataRoot(directory.FullName);
@@ -125,6 +142,23 @@ public sealed class ConfigTests
       _ => null
     }, default), Is.Zero);
     Assert.That(root.ReadConfig().MaxConcurrentHandlers, Is.EqualTo(1024));
+  }
+
+  [Test]
+  public async Task AccessFlagsOverrideTheEnvironmentIndependently()
+  {
+    var root = new DataRoot(directory.FullName);
+    var result = await Cli.RunAsync(["init", "--data", root.Root, "--allow-anonymous-container-creation=false"],
+        name => name switch
+        {
+          "ZTBLOBD_ADMIN_PASSWORD" => "example",
+          "ZTBLOBD_ALLOW_ANONYMOUS_ACCESS" or "ZTBLOBD_ALLOW_ANONYMOUS_CONTAINER_CREATION" or "ZTBLOBD_ALLOW_UNENCRYPTED_TCP" => "true",
+          _ => null
+        }, default);
+    Assert.That(result, Is.Zero);
+    var config = root.ReadConfig();
+    Assert.That(config.AllowUnencryptedTcp && config.AllowAnonymousAccess);
+    Assert.That(config.AllowAnonymousContainerCreation, Is.False);
   }
 
   [TestCase("--drain-timeout", "-1")]

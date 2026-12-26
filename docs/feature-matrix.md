@@ -43,15 +43,17 @@ Each column shows the **direct entry point**. A dash means that interface has no
 | TCP listeners | `EndPoints`, repeated `--listen`, `--port` | Defaults to `127.0.0.1:7800`. Supports IPv4, IPv6, multiple listeners and port zero for an assigned port. |
 | Unix domain sockets | `UnixSocket`, `--unix`, `--listen unix:/path` | Local socket alone or alongside TCP. The client uses its configured socket in preference to TCP. |
 | Listener discovery and activation | `LocalEndPoints`, `ListenSockets` | Inspect bound addresses. Pre-opened sockets replace configured endpoints. |
-| TCP encryption | `UseTls`, `TlsCertificate`, PEM certificate and key or PKCS#12/PFX | TLS is required outside loopback. The client uses the host name for certificate validation. |
+| TCP encryption | `UseTls`, `TlsCertificate`, PEM certificate and key or PKCS#12/PFX | TLS is required outside loopback by default. The client uses the host name for certificate validation. |
+| [Unencrypted TCP](ztblobd.md#anonymous-access-and-unencrypted-tcp) | `AllowUnencryptedTcp` on both ends | Explicitly allow plaintext on a trusted network. Login policy is independent. |
+| [Anonymous connections](client.md#anonymous-connections) | Server `AllowAnonymousAccess`, client `Anonymous` | Only `Everyone` grants apply. `AllowAnonymousContainerCreation` separately enables creating containers. |
 | [Mutual TLS](ztblobd.md#mutual-tls) | `TlsClientCertificateMode`, `TlsClientCertificateRoots`, `TlsClientCertificate` | Require a trusted client certificate. VerifyFull binds its name to the account. |
 | [Linux peer login](ztblobd.md#linux-peer-login) | `UnixPeerLogins`, `--unix-peer-logins` | Match the kernel peer UID to an enabled Linux-named account on Unix sockets. |
 | Login | `UserName`, `Password`, `ConnectTimeout` | SCRAM-SHA-256 with a server signature, salted verifiers and per-name backoff after failures. The default client handshake timeout is 15 seconds. |
-| Concurrent operations | `ZoneTreeBlobClient`, `CancellationToken` | Share one authenticated client across concurrent calls. Dispose clients and download streams when finished. |
+| Concurrent operations | `ZoneTreeBlobClient`, `CancellationToken` | Share one client across concurrent calls. Dispose clients and download streams when finished. |
 | Capacity | `MaxConnections`, `MaxUploadsPerConnection` | Defaults to 1,024 connections per listener and a limit of 128 per connection for active piece writers and temporary uploads. |
 | [Request concurrency](ztblobd.md#connection-limits) | `MaxConcurrentHandlers` | 256 general handlers per connection by default, configurable from 1 to 1,024. Dedicated handlers keep lease, status and upload operations moving. |
 | Small requests | PureGate.Socket scoped requests | Selected operations can reuse a request and up to 4 KiB of input per connection. Concurrent requests proceed independently. |
-| Message limits | Client and server | 128 MiB per message including 4 KiB of reserved header space. Large uploads and downloads stream through pooled buffers on the authenticated connection. |
+| Message limits | Client and server | 128 MiB per message including 4 KiB of reserved header space. Large uploads and downloads stream through pooled buffers on the same connection. |
 | Shutdown | Ctrl+C, SIGTERM, `drain`, `DisposeAsync` | The daemon gives active work 30 seconds by default. Embedded hosts can drain before disposal. |
 
 ## Containers and access
@@ -62,7 +64,7 @@ Each column shows the **direct entry point**. A dash means that interface has no
 
 | Feature | Client method | Access and behavior |
 | --- | --- | --- |
-| Create | `CreateContainerAsync` | CanCreate or server administrator. The creator gets all rights unless explicit permissions are supplied. |
+| Create | `CreateContainerAsync` | A named creator needs CanCreate or server administrator rights and gets all permissions by default. Anonymous creation defaults to Read and Write for everyone. |
 | Open | `GetContainerAsync` | Any. Returns an `IBlobContainer` bound to the container's identity. |
 | Open or create | `GetOrCreateContainerAsync` | Any on an existing container. Creation rights when missing. Options apply at creation. |
 | Discover | `GetContainerNamesAsync` | Returns visible names in ordinal order. |
@@ -148,7 +150,7 @@ Both `ZoneTreeBlobClient` and `ZoneTreeBlobServer` implement [`IBlobUserManageme
 
 - **Administrator protection** prevents deleting, disabling or demoting the last enabled administrator. When a caller revokes its own session, the client closes after acknowledgement.
 - **Embedded credentials** can be derived from a password with `ZoneTreeBlobUser.Create` or loaded from an external SCRAM verifier with `ZoneTreeBlobUser.FromCredential`.
-- **Persisted accounts** load by default when `ZoneTreeBlobServerOptions.Users` is omitted or null. A nonempty list overrides logins in memory for that run. An empty list is invalid. Container grant changes remain durable in both modes.
+- **Persisted accounts** load by default when `ZoneTreeBlobServerOptions.Users` is omitted or null. A nonempty list overrides logins in memory for that run. An empty list requires anonymous access. Container grant changes remain durable in both modes.
 - **Password inputs** are separate. Online commands use `--admin-password-file` for the caller and `--password-file` for a new password. Environment variables, hidden prompts and redirected input are also supported.
 - **[Offline recovery](ztblobd.md#offline-recovery)** uses `ztblobd user --data <root> --user <name>` with the server stopped. This form resets a password or creates a regular login after administrator initialization.
 
@@ -162,7 +164,7 @@ Both `ZoneTreeBlobClient` and `ZoneTreeBlobServer` implement [`IBlobUserManageme
 | Server statistics | `GetServerStatisticsAsync` · Server administrator | Containers, blobs, logical bytes, volume file sizes and volume I/O since startup. |
 | Metadata statistics | `Maintenance.GetStatusAsync` · Host or server administrator | Merge activity, records in memory and on disk, frozen segment count and per-bottom-segment record counts. |
 | [Metrics](metrics.md) | `/metrics` on `ztblobd`, `WriteMetrics`, .NET meter | Requests and latency by operation, connections, traffic, storage, disk flushes, maintenance and backups. Optionally each container. |
-| Connections and diagnostics | `ConnectionCount`, `Logger` | Embedded host access to authenticated connection count and server diagnostics. |
+| Connections and diagnostics | `ConnectionCount`, `Logger` | Embedded host access to the total connection count and server diagnostics. |
 | Byte quota | `MaximumBytes` | Sum of `Bytes`, `VersionBytes` and `UploadBytes`. Physical space can be reclaimed later. |
 | Object quota | `MaximumBlobs` | Current and staged blobs count. Earlier versions do not. |
 | Names and metadata | UTF-16 code units | Container name 256, blob name 1,024, content type 8,192, combined metadata keys and values 8,192. |

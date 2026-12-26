@@ -6,7 +6,7 @@ using ZoneTree.BlobStorage.Protocol;
 
 namespace ZoneTree.BlobStorage.Client;
 
-/// <summary>One-shot bodies pulled by the server over the same authenticated connection.</summary>
+/// <summary>One-shot bodies pulled by the server over the same connection.</summary>
 internal sealed class UploadStreams : ISocketPeerHandler
 {
   readonly ConcurrentDictionary<Guid, Body> pending = new();

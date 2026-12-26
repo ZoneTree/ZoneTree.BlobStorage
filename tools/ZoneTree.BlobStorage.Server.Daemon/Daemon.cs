@@ -42,6 +42,9 @@ internal static partial class Cli
       yield return ("tls-client-certificates", false, false);
       yield return ("tls-client-ca", false, false);
       yield return ("unix-peer-logins", true, false);
+      yield return ("allow-unencrypted-tcp", true, false);
+      yield return ("allow-anonymous-access", true, false);
+      yield return ("allow-anonymous-container-creation", true, false);
       yield return ("drain-timeout", false, false);
       yield return ("metrics-listen", false, false);
       yield return ("metrics-token-file", false, false);
@@ -165,6 +168,7 @@ internal static partial class Cli
           Host = tcp?.Address.ToString() switch { "0.0.0.0" => "127.0.0.1", "::" => "::1", var host => host },
           Port = tcp?.Port ?? 0,
           UnixSocket = socket?.ToString(),
+          AllowUnencryptedTcp = socket == null && config.AllowUnencryptedTcp,
           UseTls = (config.Certificate != null || config.TlsPfx != null) && socket == null,
           TlsClientCertificate = clientCertificate,
           TlsRootCertificate = serverRoot,
@@ -254,6 +258,7 @@ internal static partial class Cli
   static DaemonConfig Configure(DataRoot root, DaemonConfig existing, Dictionary<string, List<string>> flags, Func<string, string> env)
   {
     string Setting(string name) => flags.GetValueOrDefault(name)?.Single() ?? env("ZTBLOBD_" + name.Replace('-', '_').ToUpperInvariant());
+    bool Switch(string name, bool fallback) => Setting(name) is { } text ? bool.Parse(text) : fallback;
     int Integer(string name, int fallback) => Setting(name) is { } text ? int.Parse(text) : fallback;
     var listen = flags.GetValueOrDefault("listen") ?? env("ZTBLOBD_LISTEN")?.Split(',', StringSplitOptions.TrimEntries).ToList();
     var pfx = Setting("tls-pfx");
@@ -288,11 +293,14 @@ internal static partial class Cli
       Storage = StorageSettings(config.Storage, Setting),
       TlsClientCertificates = Setting("tls-client-certificates") ?? config.TlsClientCertificates,
       TlsClientCa = Setting("tls-client-ca") ?? config.TlsClientCa,
-      UnixPeerLogins = Setting("unix-peer-logins") is { } peer ? bool.Parse(peer) : config.UnixPeerLogins,
+      UnixPeerLogins = Switch("unix-peer-logins", config.UnixPeerLogins),
+      AllowUnencryptedTcp = Switch("allow-unencrypted-tcp", config.AllowUnencryptedTcp),
+      AllowAnonymousAccess = Switch("allow-anonymous-access", config.AllowAnonymousAccess),
+      AllowAnonymousContainerCreation = Switch("allow-anonymous-container-creation", config.AllowAnonymousContainerCreation),
       DrainTimeoutSeconds = Integer("drain-timeout", config.DrainTimeoutSeconds),
       MetricsListen = Setting("metrics-listen") ?? config.MetricsListen,
       MetricsTokenFile = Setting("metrics-token-file") ?? config.MetricsTokenFile,
-      MetricsContainers = Setting("metrics-containers") is { } containers ? bool.Parse(containers) : config.MetricsContainers,
+      MetricsContainers = Switch("metrics-containers", config.MetricsContainers),
       MaxConnections = Integer("max-connections", config.MaxConnections),
       MaxConcurrentHandlers = Integer("max-concurrent-handlers", config.MaxConcurrentHandlers),
       MaxUploadsPerConnection = Integer("max-uploads-per-connection", config.MaxUploadsPerConnection)
@@ -355,6 +363,9 @@ internal static partial class Cli
         TlsClientCertificateMode = config.ClientMode,
         TlsClientCertificateRoots = roots.Roots,
         UnixPeerLogins = config.UnixPeerLogins,
+        AllowUnencryptedTcp = config.AllowUnencryptedTcp,
+        AllowAnonymousAccess = config.AllowAnonymousAccess,
+        AllowAnonymousContainerCreation = config.AllowAnonymousContainerCreation,
         DrainTimeout = TimeSpan.FromSeconds(config.DrainTimeoutSeconds),
         MaxConnections = config.MaxConnections,
         MaxConcurrentHandlers = config.MaxConcurrentHandlers,
@@ -372,7 +383,7 @@ internal static partial class Cli
         ui.Title("Serving blobs");
         ui.Row("Data", root.Root);
         foreach (var endpoint in server.LocalEndPoints)
-          ui.Row("Listening", DaemonConfig.Describe(endpoint));
+          ui.Row("Listening", $"{DaemonConfig.Describe(endpoint)} ({config.AccessMode(endpoint)})");
         if (metrics != null)
           ui.Row("Metrics", metrics.Address);
         ui.Note("Press Ctrl+C to stop.");
@@ -381,6 +392,8 @@ internal static partial class Cli
       {
         if (metrics != null)
           Console.WriteLine($"ztblobd metrics on {metrics.Address}");
+        foreach (var endpoint in server.LocalEndPoints)
+          Console.WriteLine($"ztblobd access on {DaemonConfig.Describe(endpoint)}: {config.AccessMode(endpoint)}");
         Console.WriteLine($"ztblobd listening on {string.Join(", ", server.LocalEndPoints)}");
       }
       var addresses = string.Join(", ", server.LocalEndPoints.Select(DaemonConfig.Describe));

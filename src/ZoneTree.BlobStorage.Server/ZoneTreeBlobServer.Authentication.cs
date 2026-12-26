@@ -10,7 +10,7 @@ namespace ZoneTree.BlobStorage.Server;
 /// <summary>Client certificate requirements for TCP listeners.</summary>
 public enum ZoneTreeBlobClientCertificateMode
 {
-  /// <summary>Use password authentication without a client certificate.</summary>
+  /// <summary>Do not require a client certificate.</summary>
   None,
   /// <summary>Require a trusted client certificate and a password.</summary>
   VerifyCA,
@@ -27,8 +27,21 @@ public sealed partial class ZoneTreeBlobServer
             string.Equals(name, ZoneTreeBlobUser.NameOf(identity), StringComparison.Ordinal))
   };
 
+  internal static void ValidateAccess(bool allowUnencryptedTcp, bool allowAnonymousAccess, bool allowAnonymousContainerCreation,
+      bool tls, ZoneTreeBlobClientCertificateMode mode)
+  {
+    if (allowUnencryptedTcp && tls)
+      throw new ArgumentException("AllowUnencryptedTcp cannot be combined with a TLS certificate.");
+    if (allowAnonymousAccess && mode != ZoneTreeBlobClientCertificateMode.None)
+      throw new ArgumentException("AllowAnonymousAccess cannot be combined with mandatory client certificates.");
+    if (allowAnonymousContainerCreation && !allowAnonymousAccess)
+      throw new ArgumentException("AllowAnonymousContainerCreation requires AllowAnonymousAccess.");
+  }
+
   static void CheckAuthentication(ZoneTreeBlobServerOptions options)
   {
+    ValidateAccess(options.AllowUnencryptedTcp, options.AllowAnonymousAccess, options.AllowAnonymousContainerCreation,
+        options.TlsCertificate != null, options.TlsClientCertificateMode);
     if (options.UnixPeerLogins && !OperatingSystem.IsLinux())
       throw new PlatformNotSupportedException("Unix peer logins require Linux.");
     var mode = options.TlsClientCertificateMode;

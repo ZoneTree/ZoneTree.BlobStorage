@@ -3,6 +3,7 @@ using System.Globalization;
 using System.Net;
 using System.Security.Cryptography.X509Certificates;
 using ZoneTree.BlobStorage.Server.Tests;
+using ZoneTree.BlobStorage;
 using ZoneTree.BlobStorage.Client;
 using ZoneTree.BlobStorage.Server;
 
@@ -134,6 +135,10 @@ internal sealed class DaemonCheck(string executable)
         ZoneTreeBlobUser.Create("admin", Password, isAdmin: true));
     File.WriteAllText(Path.Combine(embedded, "ztblobd.json"), """{"Port":0}""");
     await ServeAsync(embedded, client => client.CreateContainerAsync("from-daemon"));
+    var shared = Path.Combine(directory, "shared");
+    await CommandAsync(true, "init", "--data", shared, "--port", "0", "--allow-unencrypted-tcp",
+        "--allow-anonymous-access", "--allow-anonymous-container-creation");
+    await ServeAsync(shared, client => client.CreateContainerAsync("private"), checkAnonymous: true);
     await CheckTransportAsync(Path.Combine(directory, "auth"));
     Console.WriteLine("Online account management, shared embedded and daemon accounts, exclusive lock, TCP, Unix socket, metrics, online backup, SIGTERM, restore and crash recovery passed.");
   }
@@ -235,17 +240,19 @@ internal sealed class DaemonCheck(string executable)
   }
 
   async Task ServeAsync(string directory, Func<ZoneTreeBlobClient, Task> test, Func<string, Task> scrape = null, bool crash = false,
-      bool hasReader = false)
+      bool hasReader = false, bool checkAnonymous = false)
   {
     using var process = Start("run", "--data", directory);
     try
     {
       const string prefix = "ztblobd listening on ";
       const string metricsPrefix = "ztblobd metrics on ";
-      string line, metrics = null;
+      string line, metrics = null, access = null;
       do
       {
         line = await process.StandardOutput.ReadLineAsync().WaitAsync(Timeout) ?? throw new IOException("Daemon stopped before listening.");
+        if (line.StartsWith("ztblobd access on ", StringComparison.Ordinal))
+          access = line;
         if (line.StartsWith(metricsPrefix, StringComparison.Ordinal))
           metrics = line[metricsPrefix.Length..];
       }
@@ -262,6 +269,20 @@ internal sealed class DaemonCheck(string executable)
       await using (var client = await ZoneTreeBlobClient.ConnectAsync(new() { UserName = "admin", Password = Password, Port = endpoint.Port }))
       {
         await test(client);
+        if (checkAnonymous)
+        {
+          if (access?.EndsWith("TCP without TLS, SCRAM or anonymous", StringComparison.Ordinal) != true)
+            throw new InvalidDataException("Missing transport and login settings at startup.");
+          await using var guest = await ZoneTreeBlobClient.ConnectAsync(new()
+          {
+            Port = endpoint.Port, Anonymous = true, AllowUnencryptedTcp = true
+          });
+          var shared = await guest.CreateContainerAsync("shared");
+          await shared.UploadAsync("sample", "shared"u8.ToArray());
+          if (!(await guest.GetContainerNamesAsync()).SequenceEqual(["shared"]) ||
+              (await client.GetContainerPermissionsAsync("shared")).Everyone != (BlobPermissions.Read | BlobPermissions.Write))
+            throw new InvalidDataException("Unexpected anonymous container grants.");
+        }
         if (scrape != null)
           await scrape(metrics ?? throw new InvalidDataException("The daemon printed no address for its metrics."));
         if (crash)

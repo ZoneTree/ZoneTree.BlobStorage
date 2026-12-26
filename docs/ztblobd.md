@@ -301,7 +301,7 @@ finish an append while general requests are waiting. WAL sync, backups and
 compaction use general handlers.
 
 For upload bodies from 80 KiB through 4 MiB, the server checks access and
-pulls the bytes over the authenticated connection into pooled buffers.
+pulls the bytes over the same connection into pooled buffers.
 Up to 64 general requests per connection can hold such a buffer. Streamed
 piece writers have their own 16 slots so waiting appends cannot consume
 all the buffers needed to finish an existing write.
@@ -385,9 +385,49 @@ curl http://127.0.0.1:9780/metrics
 For an installed instance, add the setting to `ztblobd.json` in its data root
 and restart the instance.
 
+### Anonymous access and unencrypted TCP
+
+The daemon normally requires a login and uses TLS outside loopback.
+Three settings control access to blob listeners. All default
+to `false`. Startup lists each listener's transport and login modes.
+
+| JSON setting | Switch | Effect |
+| --- | --- | --- |
+| `AllowUnencryptedTcp` | `--allow-unencrypted-tcp` | Permit TCP without TLS on network addresses. Set the same option on the client. |
+| `AllowAnonymousAccess` | `--allow-anonymous-access` | Accept [anonymous clients](client.md#anonymous-connections) alongside named logins. |
+| `AllowAnonymousContainerCreation` | `--allow-anonymous-container-creation` | Let anonymous clients create containers. Requires anonymous access. |
+
+Use the switches with `init`, `run`, `restore` or a new system service
+installation. Environment overrides for the daemon are
+`ZTBLOBD_ALLOW_UNENCRYPTED_TCP`, `ZTBLOBD_ALLOW_ANONYMOUS_ACCESS` and
+`ZTBLOBD_ALLOW_ANONYMOUS_CONTAINER_CREATION`.
+
+For a home server at `192.168.1.10`, initialize a shared store and start the daemon.
+
+```sh
+ztblobd init --data ./home --listen 192.168.1.10:7800 \
+  --allow-unencrypted-tcp --allow-anonymous-access --allow-anonymous-container-creation
+ztblobd run --data ./home
+```
+
+Initialization still sets up a named administrator. Anonymous connections
+use only the `Everyone` grants of each container, including existing grants.
+Check those grants before enabling access. `Write` includes overwriting and
+deleting blobs. `Administer` includes changing permissions and deleting the
+container. Anonymous creation defaults to `Read | Write` for everyone.
+Server administration and explicit WAL sync still require a login.
+
+Anyone who can reach the listener can request anonymous access. Plain TCP
+carries blob data and metadata in cleartext. Use it only on a trusted network
+or inside an encrypted tunnel, and restrict who can reach the port.
+To keep encryption, omit `AllowUnencryptedTcp` and configure a server
+certificate. Mandatory client certificates are incompatible with anonymous
+access. Unix sockets with `UnixPeerLogins` always require a matching account.
+[Metrics](metrics.md) retain their separate TLS and token requirements.
+
 ### TLS
 
-TCP outside loopback requires TLS. For PEM files set `Certificate` and
+TCP outside loopback requires TLS by default. For PEM files set `Certificate` and
 `PrivateKey` in the configuration, or pass `--tls-certificate` and
 `--tls-key`. Use absolute PEM paths during service installation and grant
 read access to the service account. For PKCS#12 use `TlsPfx` or
@@ -411,7 +451,7 @@ For TCP, configure the server certificate above and set
 
 | Mode | Client requirements |
 | --- | --- |
-| `none` (default) | SCRAM password. Omit the client CA file. |
+| `none` (default) | SCRAM password or explicitly enabled anonymous access. Omit the client CA file. |
 | `verify-ca` | Password and a valid client certificate issued by a CA in the PEM bundle. |
 | `verify-full` | The certificate must also name the user. Password accounts still require SCRAM. |
 

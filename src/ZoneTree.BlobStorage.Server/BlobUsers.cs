@@ -6,8 +6,10 @@ namespace ZoneTree.BlobStorage.Server;
 
 /// <summary>Credential lookup reads a snapshot. Registration rechecks the login
 /// identity under the account writer gate before admitting a connection.</summary>
-internal sealed class BlobUsers(BlobDatabase database, IEnumerable<ZoneTreeBlobUser> users, bool persist, ConnectionCounts counts)
+internal sealed class BlobUsers(BlobDatabase database, IEnumerable<ZoneTreeBlobUser> users, bool persist,
+    ConnectionCounts counts, ZoneTreeBlobUser anonymous = null)
 {
+  internal ZoneTreeBlobUser Anonymous { get; } = anonymous;
   readonly AsyncGate gate = new();
   volatile ImmutableDictionary<string, ZoneTreeBlobUser> logins = users.ToImmutableDictionary(u => u.Name, StringComparer.Ordinal);
   internal readonly ConcurrentDictionary<SocketPeer, BlobSession> Connections = new();
@@ -28,8 +30,9 @@ internal sealed class BlobUsers(BlobDatabase database, IEnumerable<ZoneTreeBlobU
   {
     using var held = await gate.EnterAsync(token).ConfigureAwait(false);
     var identity = peer.RemoteNodeId;
-    if (stopped || draining || identity.Length <= 32 || !logins.TryGetValue(identity[32..], out var user) ||
-        user.IsDisabled || !identity.AsSpan(0, 32).SequenceEqual(user.Identity))
+    // Only the server authenticator can issue the anonymous identity, which has no name suffix.
+    var user = identity == Anonymous?.Identity ? Anonymous : logins.GetValueOrDefault(ZoneTreeBlobUser.NameOf(identity) ?? string.Empty);
+    if (stopped || draining || user == null || user.IsDisabled || !identity.AsSpan(0, 32).SequenceEqual(user.Identity))
       throw new UnauthorizedAccessException("Login changed during authentication.");
     Connections[peer] = new BlobSession(user, maxUploads, peer);
     // Seal can race registration. Either the drain sees this connection in its

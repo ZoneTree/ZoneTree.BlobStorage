@@ -204,7 +204,10 @@ internal sealed partial class BlobDatabase : IAsyncDisposable
     var id = checked(Metadata.Last + 1);
     while (Path.Exists(Volumes.DirectoryOf(id)))
       id = checked(id + 1);
-    var item = new ContainerRecord(id, name, excluded, settings, permissions ?? ObjectPermissions.Private(session.Principal));
+    permissions ??= session.Principal == null
+        ? new ObjectPermissions { Everyone = BlobPermissions.Read | BlobPermissions.Write }
+        : ObjectPermissions.Private(session.Principal);
+    var item = new ContainerRecord(id, name, excluded, settings, permissions);
     // Shared WAL replay preserves the sequence advance before the catalog insert.
     Metadata.Advance(id);
     var entry = NewEntry(item);

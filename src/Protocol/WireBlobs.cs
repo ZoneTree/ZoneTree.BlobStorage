@@ -7,6 +7,8 @@ namespace ZoneTree.BlobStorage.Protocol;
 
 internal static class WireBlobs
 {
+  // Control characters are forbidden in account and permission names.
+  internal const string AnonymousNode = "\u0001anonymous";
   internal const string Service = "zonetree.blob.v1";
   internal const string UploadService = "zonetree.blob.upload.v1";
   internal const string ReadUploadBody = "blob.upload.read";

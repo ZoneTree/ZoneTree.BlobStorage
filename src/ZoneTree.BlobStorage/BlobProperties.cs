@@ -63,7 +63,7 @@ public sealed class BlobContainerOptions
   /// <summary>What the container deletes by itself; null for nothing.</summary>
   public BlobContainerRetention Retention { get; init; }
 
-  /// <summary>Who may do what with the container; null for its creator alone.</summary>
+  /// <summary>Grants for the container. Defaults to private for a named creator or shared read and write for anonymous creation.</summary>
   public ObjectPermissions Permissions { get; init; }
 }
 

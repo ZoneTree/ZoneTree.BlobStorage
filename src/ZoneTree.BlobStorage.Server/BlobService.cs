@@ -51,7 +51,8 @@ internal sealed class BlobService
           new(creation.Versioning, creation.Quota, creation.Retention), creation.Permissions, token).ConfigureAwait(false);
       return (item.Id, item.Name);
     });
-    ServeStep(SyncWal, BlobTarget.None, null, (_, _, token) => database.Maintenance.SyncWalAsync(token));
+    ServeStep(SyncWal, BlobTarget.None, null, (request, _, token) => request.Session.Principal != null
+        ? database.Maintenance.SyncWalAsync(token) : throw new UnauthorizedAccessException("Sync requires a login."));
     ServeStep(WireBlobCalls.Backup, BlobTarget.None, null, (request, name, token) => request.Session.Admin
         ? database.BackupAsync(name, token) : throw new UnauthorizedAccessException("Backup requires administrator access."));
     ServeNow(GetContainer, BlobTarget.Named, BlobPermissions.None, (request, _) => (request.Store.Id, request.Store.Name));

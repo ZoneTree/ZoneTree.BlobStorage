@@ -396,6 +396,9 @@ sealed partial class CliTerminal
       Item("--max-concurrent-handlers <n>", "General handlers per connection, 1 to 1024 [256]", 27);
       Item("--max-uploads-per-connection <n>", "Concurrent uploads per connection [128]", 27);
     }
+    Item("--allow-unencrypted-tcp", "Allow TCP without TLS outside loopback.", 38);
+    Item("--allow-anonymous-access", "Accept anonymous clients with Everyone grants.", 38);
+    Item("--allow-anonymous-container-creation", "Let anonymous clients create containers. Requires --allow-anonymous-access.", 38);
     Item("--unix-peer-logins", "Require matching Linux user names on Unix sockets. Password optional.", 32);
     Item("--tls-client-certificates <mode>", "none (default), verify-ca or verify-full", 34);
     Item("--tls-client-ca <pem>", "Trusted client CA bundle for either verification mode.", 32);
@@ -404,7 +407,7 @@ sealed partial class CliTerminal
         ? "Repeat for multiple addresses. Omit for a free loopback port starting at 7800. Supply only unix:/absolute/path for a socket without TCP."
         : "Repeat for multiple addresses. Use instead of --port and --unix. Run overrides replace the saved listeners.", 27);
     Detail("Examples include 127.0.0.1:7800, [::1]:7800, *:7800 and unix:/run/ztblobd.sock.");
-    Item("--tls-certificate <pem>", "Server certificate for TCP. Required outside loopback.", 27);
+    Item("--tls-certificate <pem>", "Server certificate for TCP. Required outside loopback by default.", 27);
     Item("--tls-key <pem>", "Private key for the server certificate.", 27);
     if (!install)
     {

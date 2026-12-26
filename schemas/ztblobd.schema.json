@@ -13,7 +13,7 @@
     "Listen": {
       "minItems": 1,
       "type": "array",
-      "description": "TCP addresses and Unix sockets. Non-loopback TCP requires TLS. Socket activation overrides this list.",
+      "description": "TCP addresses and Unix sockets. Non-loopback TCP requires TLS by default. Socket activation overrides this list.",
       "default": ["127.0.0.1:7800"],
       "items": {
         "type": "string",
@@ -38,6 +38,9 @@
     "UnixSocket": { "type": ["string", "null"], "description": "Optional socket path when Listen is absent." },
     "Certificate": { "type": "string", "minLength": 1, "description": "PEM certificate file for TCP." },
     "PrivateKey": { "type": "string", "minLength": 1, "description": "PEM key file. Defaults to the certificate file." },
+    "AllowUnencryptedTcp": { "type": "boolean", "default": false, "description": "Allow blob TCP without TLS outside loopback." },
+    "AllowAnonymousAccess": { "type": "boolean", "default": false, "description": "Accept anonymous clients with Everyone grants." },
+    "AllowAnonymousContainerCreation": { "type": "boolean", "default": false, "description": "Allow anonymous clients to create containers." },
     "UnixPeerLogins": { "type": "boolean", "default": false, "description": "Require the Linux peer account name on Unix sockets." },
     "DrainTimeoutSeconds": { "type": "integer", "minimum": 0, "maximum": 2147483647, "default": 30 },
     "TlsClientCertificates": { "enum": ["none", "verify-ca", "verify-full"], "default": "none" },
@@ -55,6 +58,20 @@
   "if": { "required": ["TlsClientCertificates"], "properties": { "TlsClientCertificates": { "enum": ["verify-ca", "verify-full"] } } },
   "then": { "required": ["TlsClientCa"], "anyOf": [{ "required": ["Certificate"] }, { "required": ["TlsPfx"] }] },
   "else": { "not": { "required": ["TlsClientCa"] } },
+  "allOf": [
+    {
+      "if": { "required": ["AllowUnencryptedTcp"], "properties": { "AllowUnencryptedTcp": { "const": true } } },
+      "then": { "not": { "anyOf": [{ "required": ["Certificate"] }, { "required": ["TlsPfx"] }] } }
+    },
+    {
+      "if": { "required": ["AllowAnonymousAccess"], "properties": { "AllowAnonymousAccess": { "const": true } } },
+      "then": { "properties": { "TlsClientCertificates": { "const": "none" } } }
+    },
+    {
+      "if": { "required": ["AllowAnonymousContainerCreation"], "properties": { "AllowAnonymousContainerCreation": { "const": true } } },
+      "then": { "required": ["AllowAnonymousAccess"], "properties": { "AllowAnonymousAccess": { "const": true } } }
+    }
+  ],
   "dependencies": { "PrivateKey": ["Certificate"] },
   "not": { "required": ["TlsPfx", "Certificate"] },
   "definitions": {

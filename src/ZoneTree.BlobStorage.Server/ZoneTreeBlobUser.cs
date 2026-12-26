@@ -29,7 +29,13 @@ public sealed class ZoneTreeBlobUser
   internal static string NameOf(string identity) => identity is { Length: > 32 } ? identity[32..] : null;
 
   /// <summary>Only a matching certificate on a VerifyFull listener can log in.</summary>
-  public bool IsCertificateOnly => Credential == null;
+  public bool IsCertificateOnly => Name != null && Credential == null;
+
+  // A session-only identity. A null name selects only Everyone permissions and
+  // cannot match an account, even one literally named "anonymous".
+  internal static ZoneTreeBlobUser Anonymous(bool canCreate) => new(canCreate);
+
+  private ZoneTreeBlobUser(bool canCreate) => CanCreate = canCreate;
 
   /// <summary>Creates a certificate-only login without a password or stored private key.</summary>
   public static ZoneTreeBlobUser CreateForCertificate(string name, bool isAdmin = false, bool canCreate = false)

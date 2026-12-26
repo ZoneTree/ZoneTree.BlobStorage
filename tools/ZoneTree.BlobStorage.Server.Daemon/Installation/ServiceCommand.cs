@@ -204,6 +204,7 @@ sealed class ServiceOptions
       known.AddRange([("bin-dir", false, false), ("data", false, false), ("grant-data-access", true, false),
           ("admin", false, false), ("admin-password-file", false, false), ("listen", false, true),
           ("tls-certificate", false, false), ("tls-key", false, false), ("tls-client-certificates", false, false),
+          ("allow-unencrypted-tcp", true, false), ("allow-anonymous-access", true, false), ("allow-anonymous-container-creation", true, false),
           ("tls-client-ca", false, false), ("unix-peer-logins", true, false), ("drain-timeout", false, false),
           ("no-start", true, false), ("no-autostart", true, false)]);
     if (command == "install")

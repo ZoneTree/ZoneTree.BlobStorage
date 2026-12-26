@@ -40,7 +40,7 @@ streamed extents. Both uploads and downloads allow 120 seconds of inactivity
 on an open stream. Each chunk resets the timer, so transfers can run longer.
 
 For Unix sockets, set `UnixSocket` to the absolute path. Remote TCP connections
-use TLS and validate the certificate against `Host`. Set `UseTls = true` for
+use TLS by default and validate the certificate against `Host`. Set `UseTls = true` for
 a TLS listener on loopback. For [mutual TLS](ztblobd.md#mutual-tls), set
 `TlsClientCertificate` to an `X509Certificate2` with its private key.
 To trust a private server CA in place of system roots, set `TlsRootCertificate`.
@@ -60,6 +60,33 @@ This example uses `System.Security.Cryptography.X509Certificates` and a
 certificate-only account. For a password account supply `Password` too.
 With [Linux peer login](ztblobd.md#linux-peer-login), set `UnixSocket` and
 `UserName = Environment.UserName` and omit the password and TLS options.
+
+### Anonymous connections
+
+For the [home server example](ztblobd.md#anonymous-access-and-unencrypted-tcp),
+connect without a user name or password and create a shared container.
+
+```csharp
+await using var guest = await ZoneTreeBlobClient.ConnectAsync(new()
+{
+    Host = "192.168.1.10",
+    Anonymous = true,
+    AllowUnencryptedTcp = true
+});
+var shared = await guest.GetOrCreateContainerAsync("shared");
+await shared.UploadAsync("hello.txt", "hello"u8.ToArray());
+```
+
+`Anonymous` selects only the container's `Everyone` permissions. Omit
+`UserName`, `Password` and `TlsClientCertificate`. If anonymous creation is
+disabled, use `GetContainerAsync` with a container shared by its owner.
+A failed named login never falls back to anonymous access.
+
+Omit `AllowUnencryptedTcp` for a remote TLS listener. Anonymous connections
+can also use `TlsRootCertificate` to validate a private server CA. To use
+SCRAM over an unencrypted connection, keep `AllowUnencryptedTcp`, omit
+`Anonymous` and supply the account name and password. The client never
+retries a failed TLS connection in plaintext.
 
 ## Write, read a range and update safely
 

@@ -64,7 +64,8 @@ sealed record InstallPlan(ServiceUnit Unit, DaemonConfig Configuration, string A
       ui.Note("Existing data found. Keep all users, containers and current settings.");
       if (options.Listen != null || options.Get("tls-certificate") != null || options.Get("tls-key") != null ||
           options.Get("tls-client-certificates") != null || options.Get("tls-client-ca") != null ||
-          options.Get("unix-peer-logins") != null || options.Get("drain-timeout") != null ||
+          options.Get("allow-unencrypted-tcp") != null || options.Get("allow-anonymous-access") != null ||
+          options.Get("allow-anonymous-container-creation") != null || options.Get("unix-peer-logins") != null || options.Get("drain-timeout") != null ||
           options.Get("admin") != null || options.Get("admin-password-file") != null)
         throw new ArgumentException("Admin and listener options only apply to new data. Omit them to reuse the existing directory.");
     }
@@ -90,6 +91,7 @@ sealed record InstallPlan(ServiceUnit Unit, DaemonConfig Configuration, string A
           ui.Note($"For a Unix socket without TCP, enter {socket}");
       }
       var listen = options.Listen ?? [ui.Ask("Listen address", InstanceCatalog.Suggest(host, ui), value => DaemonConfig.Describe(ParseEndpoint(value, data)))];
+      var allowUnencrypted = options.Switch("allow-unencrypted-tcp");
       var needsTls = false;
       var seen = new HashSet<EndPoint>();
       foreach (var address in listen)
@@ -97,7 +99,7 @@ sealed record InstallPlan(ServiceUnit Unit, DaemonConfig Configuration, string A
         var endpoint = ParseEndpoint(address, data);
         if (!seen.Add(endpoint) && (!ui.Interactive || endpoint is not IPEndPoint))
           throw new ArgumentException($"Duplicate listen endpoint {address}.");
-        needsTls |= DaemonConfig.ExposureError(endpoint, false) != null;
+        needsTls |= !allowUnencrypted && DaemonConfig.IsNetwork(endpoint);
       }
       var certificate = options.Get("tls-certificate");
       var key = options.Get("tls-key");
@@ -111,12 +113,15 @@ sealed record InstallPlan(ServiceUnit Unit, DaemonConfig Configuration, string A
       }
       config = DaemonConfig.SampleModel(data, listen, certificate == null ? null : PemFile(certificate), key == null ? null : PemFile(key)) with
       {
+        AllowUnencryptedTcp = allowUnencrypted,
+        AllowAnonymousAccess = options.Switch("allow-anonymous-access"),
+        AllowAnonymousContainerCreation = options.Switch("allow-anonymous-container-creation"),
         UnixPeerLogins = options.Switch("unix-peer-logins"),
         TlsClientCertificates = options.Get("tls-client-certificates") ?? "none",
         TlsClientCa = options.Get("tls-client-ca") is { } ca ? PemFile(ca) : null,
         DrainTimeoutSeconds = options.Get("drain-timeout") is { } seconds ? int.Parse(seconds) : 30
       };
-      config.ValidateTransport();
+      config.EndPoints(data);
     }
     if (ui.Interactive && (!options.Switch("no-start") || !options.Switch("no-autostart")))
       ui.Section("Startup");
@@ -198,6 +203,10 @@ sealed record InstallPlan(ServiceUnit Unit, DaemonConfig Configuration, string A
         ui.Row("TLS", Configuration.Tls.Certificate);
       if (Configuration.TlsClientCa != null)
         ui.Row("Client certificates", $"{Configuration.TlsClientCertificates} ({Configuration.TlsClientCa})");
+      if (Configuration.AllowUnencryptedTcp)
+        ui.Row("TCP", "Without TLS");
+      if (Configuration.AllowAnonymousAccess)
+        ui.Row("Anonymous access", Configuration.AllowAnonymousContainerCreation ? "Everyone grants and container creation" : "Everyone grants");
       if (Configuration.UnixPeerLogins)
         ui.Row("Unix authentication", "Linux peer credentials");
       ui.Row("Drain timeout", $"{Configuration.DrainTimeoutSeconds} seconds");
@@ -224,6 +233,12 @@ sealed record InstallPlan(ServiceUnit Unit, DaemonConfig Configuration, string A
       args.AddRange(["--tls-certificate", tls.Certificate, "--tls-key", tls.Key]);
     if (Configuration.TlsClientCa != null)
       args.AddRange(["--tls-client-certificates", Configuration.TlsClientCertificates, "--tls-client-ca", Configuration.TlsClientCa]);
+    if (Configuration.AllowUnencryptedTcp)
+      args.Add("--allow-unencrypted-tcp");
+    if (Configuration.AllowAnonymousAccess)
+      args.Add("--allow-anonymous-access");
+    if (Configuration.AllowAnonymousContainerCreation)
+      args.Add("--allow-anonymous-container-creation");
     if (Configuration.UnixPeerLogins)
       args.Add("--unix-peer-logins");
     if (Configuration.DrainTimeoutSeconds != 30)
@@ -252,6 +267,8 @@ sealed record InstallPlan(ServiceUnit Unit, DaemonConfig Configuration, string A
         ui.Row("Client host", host);
         ui.Row("Client port", ip.Port.ToString());
         ui.Row("Use TLS", Configuration.Tls == null ? "false" : "true");
+        if (Configuration.AllowUnencryptedTcp)
+          ui.Row("AllowUnencryptedTcp", "true");
       }
       else if (endpoint is UnixDomainSocketEndPoint socket)
         ui.Row("Client socket", socket.ToString());
