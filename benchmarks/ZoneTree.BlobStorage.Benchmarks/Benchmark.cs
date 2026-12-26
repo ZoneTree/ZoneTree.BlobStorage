@@ -79,13 +79,19 @@ sealed class Benchmark(ZoneTreeBlobClient client, Process process, Process daemo
     // Each worker reads its share of the names as one enumeration. Its blobs share replies, so they have no latency of their own.
     await MeasureAsync("download-many", count, size, false, null, many: async indices =>
     {
-      await foreach (var (_, opened) in files.DownloadManyAsync(indices.Select(i => names[i])))
+      var expected = indices.Select(i => names[i]).ToArray();
+      var read = 0;
+      await foreach (var (name, opened) in files.DownloadManyAsync(expected))
       {
+        if (name != expected[read++])
+          throw new InvalidDataException("Unexpected blob in a batch.");
         await using var download = opened;
         await download.Content.CopyToAsync(Stream.Null);
         if (download.Content.Position != size)
           throw new InvalidDataException("Incomplete download.");
       }
+      if (read != expected.Length)
+        throw new InvalidDataException("Incomplete batch.");
     });
   }
 

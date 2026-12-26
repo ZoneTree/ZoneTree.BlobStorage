@@ -14,7 +14,6 @@ internal sealed class BlobBatchReader(RemoteBlobContainer container)
 {
   const int Depth = 4;
   const int FirstNames = 64;
-  const int MaximumNames = 4096;
   const int TargetBytes = 1024 * 1024;
   const int BufferBytes = 256 * 1024;
 
@@ -73,7 +72,7 @@ internal sealed class BlobBatchReader(RemoteBlobContainer container)
             yield return new BlobDownloadItem(name, entry.Separate
                 ? await DownloadAsync(name, cancellationToken).ConfigureAwait(false) : entry.Download);
           }
-          size = (int)Math.Clamp(TargetBytes * (long)reply.Entries.Count / Math.Max(1, reply.Bytes), 1, MaximumNames);
+          size = (int)Math.Clamp(TargetBytes * (long)reply.Entries.Count / Math.Max(1, reply.Bytes), 1, WireBlobs.MaximumBatchNames);
           if (reply.Entries.Count == reply.Names.Count)
             break;
           // The reply reached its limit before its names ended.
@@ -143,7 +142,7 @@ internal sealed class BlobBatchReader(RemoteBlobContainer container)
         while (end - start >= sizeof(int))
         {
           var length = BinaryPrimitives.ReadInt32LittleEndian(buffer.Memory.Span[start..]);
-          if (length is <= 0 or > WireBlobs.MaxPayloadBytes || entries.Count == names.Count)
+          if (length is <= 0 or > WireBlobs.MaximumEntryBytes || entries.Count == names.Count)
             throw FormatReader.Malformed();
           needed = sizeof(int) + length;
           if (end - start < needed)
@@ -190,6 +189,8 @@ internal sealed class BlobBatchReader(RemoteBlobContainer container)
         var properties = WireBlobs.ReadProperties(ref reader, container.Name, name);
         var bytes = reader.ReadBytes();
         reader.EnsureEnd();
+        if (bytes.Length != properties.Size)
+          throw new BlobCorruptionException($"The download of blob '{name}' has {bytes.Length} of its {properties.Size} bytes.");
         return new Entry(new BlobDownload(properties, 0, bytes.Length,
             new BlobBytesStream(name, bytes, properties.Checksum, buffer.Share())), Separate: false);
       default:

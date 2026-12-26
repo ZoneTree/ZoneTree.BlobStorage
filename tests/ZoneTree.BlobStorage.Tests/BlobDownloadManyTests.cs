@@ -241,6 +241,49 @@ public sealed class BlobDownloadManyTests
     await Assert.ThrowsAsync<BlobContainerNotFoundException>(() => ReadManyAsync(files, ["a"]));
   }
 
+  [Test]
+  public async Task ABlobWithTheLongestPropertiesFitsABatch()
+  {
+    await using var host = await TestServer.StartAsync(root.FullName);
+    var files = await host.Storage.CreateContainerAsync("files");
+    var content = Bytes(Limit, 5);
+    // Each name is one char of three bytes, so the names and the lengths around them take the most bytes there can be.
+    var options = new BlobUploadOptions
+    {
+      ContentType = new string('\u4e00', BlobNames.MaximumContentTypeLength),
+      Metadata = Enumerable.Range(0, BlobNames.MaximumMetadataLength).ToDictionary(i => ((char)('\u4e00' + i)).ToString(), _ => "")
+    };
+    await files.UploadAsync("blob", content, options);
+    using (var output = WireOutput.Take())
+    {
+      Assert.That(host.Store("files").Downloads.WriteEntry(output, "blob"), Is.EqualTo(Limit), "The entry must hold the blob's bytes.");
+      Assert.That(output.Written.Length, Is.LessThanOrEqualTo(WireBlobs.MaximumEntryBytes));
+    }
+    await foreach (var (_, download) in files.DownloadManyAsync(["blob", "blob"]))
+    {
+      Assert.That(download.Properties.ContentType, Is.EqualTo(options.ContentType));
+      Assert.That(download.Properties.Metadata.OrderBy(entry => entry.Key, StringComparer.Ordinal).SequenceEqual(options.Metadata), Is.True);
+      Assert.That((await ReadAllAsync(download)).AsSpan().SequenceEqual(content), Is.True);
+    }
+  }
+
+  [Test]
+  public async Task TheServerRefusesABatchOfTooManyNames()
+  {
+    await using var host = await TestServer.StartAsync(root.FullName);
+    var files = await host.Storage.CreateContainerAsync("files");
+    // The client never asks for so many, so the test calls the request below its own limit.
+    var type = typeof(ZoneTreeBlobClient).Assembly.GetType("ZoneTree.BlobStorage.Client.BlobBatchReader", throwOnError: true);
+    var reader = Activator.CreateInstance(type, BindingFlags.Instance | BindingFlags.NonPublic | BindingFlags.Public, null, [files], null);
+    Task RequestAsync(int count) => (Task)type.GetMethod("RequestAsync", BindingFlags.Instance | BindingFlags.NonPublic)
+        .Invoke(reader, [new ArraySegment<string>(Enumerable.Repeat("name", count).ToArray()), CancellationToken.None]);
+    await RequestAsync(WireBlobs.MaximumBatchNames);
+    var error = await Assert.CatchAsync(() => RequestAsync(WireBlobs.MaximumBatchNames + 1));
+    TestContext.Out.WriteLine($"{error.GetType()}: {error.Message}");
+    Assert.That(error, Is.InstanceOf<InvalidDataException>());
+    Assert.That(await ReadManyAsync(files, ["name"]), Has.Count.EqualTo(1), "The connection stays usable.");
+  }
+
   sealed class GatedStream : MemoryStream
   {
     internal readonly TaskCompletionSource Entered = new(), Released = new();

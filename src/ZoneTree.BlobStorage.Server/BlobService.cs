@@ -177,7 +177,7 @@ internal sealed class BlobService
     session.Demand(container.Item, BlobPermissions.Read);
     if (request.Operation == WireBlobs.DownloadMany)
     {
-      var names = reader.ReadStrings();
+      var names = reader.ReadStrings(WireBlobs.MaximumBatchNames);
       reader.EnsureEnd();
       if (names.Contains(null))
         throw new ArgumentNullException(nameof(request), "A batch download names no blob.");

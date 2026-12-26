@@ -124,10 +124,11 @@ internal struct FormatReader(ReadOnlyMemory<byte> data)
 
   public Guid ReadGuid() => new(Take(16).Span);
 
-  /// <summary>Reads strings, as <see cref="FormatWriter.WriteStrings"/> wrote them.</summary>
-  public string[] ReadStrings()
+  /// <summary>Reads strings, as <see cref="FormatWriter.WriteStrings"/> wrote them. More than the maximum are malformed.</summary>
+  public string[] ReadStrings(int maximum = int.MaxValue)
   {
-    var values = new string[ReadCount()];
+    var count = ReadCount();
+    var values = count <= maximum ? new string[count] : throw Malformed();
     for (var i = 0; i < values.Length; ++i)
       values[i] = ReadString();
     return values;

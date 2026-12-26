@@ -104,13 +104,16 @@ internal sealed class BlobDownloads(BlobStoreCore core, BlobVersions versions) :
         writer.WriteByte(WireBlobs.BatchedBytes);
         WireBlobs.WriteProperties(writer, record.Properties(null, null, null));
         writer.WriteVarUInt((ulong)size);
-        var bytes = output.GetSpan(size)[..size];
-        if (record.IsInline)
-          record.Bytes.Span.CopyTo(bytes);
-        if (record.IsInline || TryReadExtents(record, key, 0, bytes))
+        if (output.Written.Length - start + size <= WireBlobs.MaximumEntryBytes)
         {
-          output.Advance(size);
-          return size;
+          var bytes = output.GetSpan(size)[..size];
+          if (record.IsInline)
+            record.Bytes.Span.CopyTo(bytes);
+          if (record.IsInline || TryReadExtents(record, key, 0, bytes))
+          {
+            output.Advance(size);
+            return size;
+          }
         }
       }
     }
