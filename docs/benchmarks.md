@@ -74,12 +74,11 @@ flushes after each group of 16 writes. The CSV separates the final flush
 from the write loop for both. The fixed group size illustrates the cost of
 sync frequency. Actual volume flush batches vary with request timing.
 
-Blob uploads also pay for TCP framing, checksums and metadata. Under
-[Normal durability](storage.md#write-durability), a 64 KiB volume write
-can log a second copy in the shared WAL while the volume flush runs in the
-background. This reduces waits at the cost of extra bytes written. Larger
-extents wait for a shared volume flush before publishing metadata. A final
-`SyncWalAsync()` protects the completed batch in either case.
+Blob uploads also pay for TCP framing, checksums and metadata. In revision
+`fcfc432`, a 64 KiB volume write could log a second copy in the shared WAL
+while the volume flush ran in the background. Larger extents waited for
+a shared volume flush before publishing metadata. See [adaptive volume
+writes](#adaptive-volume-writes) for measurements on the current policy.
 
 ## Full suite
 
@@ -134,6 +133,37 @@ This run measures 500,000 uploads and 500,000 downloads per size per round.
 | download | 1 KiB | 500,000 | 247,045 | 241.25 | 0.045 | 0.137 | 0.241 | — |
 | upload | 4 KiB | 500,000 | 138,641 | 541.57 | 0.088 | 0.237 | 0.385 | 16.619 |
 | download | 4 KiB | 500,000 | 155,031 | 605.59 | 0.062 | 0.179 | 0.341 | — |
+
+## Adaptive volume writes
+
+[Revision 10730ba](https://github.com/ZoneTree/ZoneTree.BlobStorage/commit/10730ba4bb1639d14792fdc4dbe2fe7f51f85649)
+ran this separate test on the same host with 16 workers and normal durability.
+The [volume CSV](benchmarks/volume-linux-x64.csv) includes all three rounds.
+Peak RSS was 150.8 MiB for the client and 575.3 MiB for the daemon.
+
+In [normal mode](storage.md#write-durability), extents up to 64 KiB can
+use a temporary WAL copy during the volume flush. For larger extents
+through 512 KiB, the server uses that option if the previous flush on the
+volume took at least 2 ms. Above 512 KiB, the writer waits for the volume
+flush before publishing metadata.
+
+Each column shows the median across rounds. The second upload rate includes
+the final `SyncWalAsync()` in each round. The extra WAL traffic can increase
+the cost of this sync. Downloads use warm caches.
+
+| Payload | Upload MiB/s | Upload incl. sync MiB/s | Download MiB/s | Upload p99 ms | Sync ms |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| 64 KiB | 1,312.46 | 1,161.92 | 2,207.12 | 2.982 | 58.895 |
+| 65 KiB | 1,308.76 | 1,218.38 | 2,140.61 | 6.575 | 58.036 |
+| 128 KiB | 1,907.38 | 1,693.23 | 3,045.56 | 7.285 | 67.900 |
+| 256 KiB | 2,033.60 | 1,693.35 | 4,333.56 | 12.197 | 78.783 |
+| 512 KiB | 1,756.34 | 1,552.95 | 5,006.45 | 33.827 | 58.581 |
+| 513 KiB | 1,360.14 | 1,355.55 | 5,036.99 | 9.740 | 2.554 |
+| 1,024 KiB | 2,287.43 | 2,274.64 | 5,201.16 | 12.145 | 2.519 |
+
+```sh
+./scripts/benchmark.sh --workload transfer --rounds 3 --sizes-kib 64,65,128,256,512,513,1024 --mib 1024
+```
 
 ## What the runner measures
 
