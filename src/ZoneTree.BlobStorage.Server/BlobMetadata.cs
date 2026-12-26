@@ -165,8 +165,8 @@ internal sealed class BlobMetadata : IDisposable
 
   /// <summary>Makes the writes completed before the call durable, in one disk sync with those of concurrent callers.</summary>
   /// <remarks>
-  /// The tree itself takes the callers of its sync one by one, each with a disk sync of its own, and blocks their
-  /// threads meanwhile. So only the coalescer calls it.
+  /// The tree syncs on the calling thread and blocks the threads of the callers that wait for it. So only the
+  /// coalescer calls it, and many writers wait without a thread each.
   /// A caller cannot give up waiting: its write is already stored, and the tree must outlive the sync.
   /// </remarks>
   internal Task SyncAsync() => Syncs.FlushAsync(0);

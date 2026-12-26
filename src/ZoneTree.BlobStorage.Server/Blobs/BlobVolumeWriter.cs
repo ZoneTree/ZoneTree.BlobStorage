@@ -17,8 +17,12 @@ internal sealed class BlobVolumeWriter(BlobDatabase blobs, long container, BlobV
 
   internal long Container => container;
 
+  /// <summary>
+  /// Writes an extent and protects it, so a record can point at it. The extents of a batch, which its caller writes
+  /// before one sync of the WAL, share the flush of their volume.
+  /// </summary>
   internal async Task<BlobExtentLocation> AppendAsync(ReadOnlyMemory<byte> header, ReadOnlyMemory<byte> payload, BlobVolumeHolds holds,
-      CancellationToken cancellationToken)
+      CancellationToken cancellationToken, bool batched = false)
   {
     var length = header.Length + payload.Length;
     var failures = 0;
@@ -35,7 +39,7 @@ internal sealed class BlobVolumeWriter(BlobDatabase blobs, long container, BlobV
       try
       {
         holds.Hold(volume);
-        await volume.WriteAsync(offset, header, payload, cancellationToken).ConfigureAwait(false);
+        await volume.WriteAsync(offset, header, payload, batched, cancellationToken).ConfigureAwait(false);
         return new BlobExtentLocation(volume.Number, offset, header.Length, payload.Length);
       }
       catch (Exception error) when (error is IOException && !cancellationToken.IsCancellationRequested)
@@ -102,8 +106,8 @@ internal sealed class BlobWriterVolume(BlobDatabase blobs, long container, long 
     return false;
   }
 
-  internal Task WriteAsync(long offset, ReadOnlyMemory<byte> header, ReadOnlyMemory<byte> payload, CancellationToken cancellationToken)
-      => blobs.Volumes.WriteAsync(container, number, size, offset, header, payload, cancellationToken);
+  internal Task WriteAsync(long offset, ReadOnlyMemory<byte> header, ReadOnlyMemory<byte> payload, bool batched, CancellationToken cancellationToken)
+      => blobs.Volumes.WriteAsync(container, number, size, offset, header, payload, batched, cancellationToken);
 
   // The writer adds a hold while it still owns the reservation.
   internal void Hold() => Interlocked.Increment(ref references);

@@ -252,7 +252,7 @@ internal sealed class BlobCompaction(BlobStoreCore core) : BlobStorePart(core)
           break;
         }
       }
-      var copy = await Core.Writer.AppendAsync(extent[..header.Length], extent[header.Length..], batch.Holds, cancellationToken).ConfigureAwait(false);
+      var copy = await Core.Writer.AppendAsync(extent[..header.Length], extent[header.Length..], batch.Holds, cancellationToken, batched: true).ConfigureAwait(false);
       return new Move(key, header.WriteId, header.Index, location, copy);
     }
     finally

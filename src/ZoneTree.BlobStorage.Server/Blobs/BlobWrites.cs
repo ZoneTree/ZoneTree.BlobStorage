@@ -70,7 +70,7 @@ internal sealed class BlobWrites(BlobStoreCore core, BlobVersions versions) : Bl
       {
         var key = CheckPut(name, options);
         writes[index] = new(key, options?.Conditions,
-            await PrepareAsync(key, options, checksum, content, link: null, holds[index] = NewHolds(content), cancellationToken).ConfigureAwait(false));
+            await PrepareAsync(key, options, checksum, content, link: null, holds[index] = NewHolds(content), batched: true, cancellationToken).ConfigureAwait(false));
       }
       catch (Exception error) when (WireErrors.IsRefusal(error))
       {
@@ -185,7 +185,7 @@ internal sealed class BlobWrites(BlobStoreCore core, BlobVersions versions) : Bl
   {
     // The volumes stay open until the record points at the extents, so compaction cannot retire them first.
     using var holds = NewHolds(content);
-    var values = await PrepareAsync(key, options, checksum, content, link, holds, cancellationToken).ConfigureAwait(false);
+    var values = await PrepareAsync(key, options, checksum, content, link, holds, batched: false, cancellationToken).ConfigureAwait(false);
     return await CommitAsync(key, options?.Conditions, values, cancellationToken).ConfigureAwait(false);
   }
 
@@ -199,7 +199,7 @@ internal sealed class BlobWrites(BlobStoreCore core, BlobVersions versions) : Bl
   /// points at them yet. The values of a small blob point at the request's bytes, which its record's encoding copies.
   /// </summary>
   async ValueTask<BlobRecordValues> PrepareAsync(byte[] key, BlobUploadOptions options, string checksum, ReadOnlyMemory<byte> content, BlobLink? link,
-      BlobVolumeHolds holds, CancellationToken cancellationToken)
+      BlobVolumeHolds holds, bool batched, CancellationToken cancellationToken)
   {
     if (content.Length > WireBlobs.MaximumPieceBytes)
       throw new ArgumentException($"A blob in one request has at most {WireBlobs.MaximumPieceBytes} bytes.", nameof(content));
@@ -218,7 +218,7 @@ internal sealed class BlobWrites(BlobStoreCore core, BlobVersions versions) : Bl
     {
       var payload = BlobExtentFormat.PayloadOf(content, index);
       var header = BlobExtentFormat.CreateHeader(key, writeId, index, payload.Span);
-      extents[index] = await writer.AppendAsync(header, payload, holds, cancellationToken).ConfigureAwait(false);
+      extents[index] = await writer.AppendAsync(header, payload, holds, cancellationToken, batched).ConfigureAwait(false);
     }
     return values with { Extents = extents };
   }

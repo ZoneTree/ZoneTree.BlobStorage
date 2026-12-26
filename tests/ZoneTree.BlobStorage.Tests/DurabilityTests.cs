@@ -1,3 +1,5 @@
+using System.Reflection;
+
 namespace ZoneTree.BlobStorage.Server.Tests;
 
 public sealed class DurabilityTests
@@ -106,6 +108,144 @@ public sealed class DurabilityTests
       Assert.That(syncs, Is.InRange(2, Writers / 2));
     }
     finally { release.Set(); }
+  }
+
+  [Test]
+  public async Task AFullWriteNeedsOnlyTheWalSyncWhichProtectsItsVolumeBytes()
+  {
+    var timeout = TimeSpan.FromSeconds(10);
+    var payload = new byte[60001];
+    new Random(42).NextBytes(payload);
+    string path;
+    long offset;
+    await using (var host = await TestServer.StartAsync(root.FullName, new() { Synchronous = SynchronousMode.Full }))
+    {
+      var files = await host.Storage.CreateContainerAsync("files");
+      var volume = await OpenVolumeAsync(host, files, payload);
+      path = volume.Path;
+      using var release = new ManualResetEventSlim();
+      SetFlusher(volume, new FlushCoalescer(() =>
+      {
+        release.Wait(timeout * 3);
+        throw new IOException("Injected flush failure");
+      }));
+
+      // What each sync covers is what the tree held when it started.
+      var records = host.Store("files").Core.Records;
+      var metadata = host.Database.Metadata;
+      var covered = new List<(bool Record, int Copies)>();
+      metadata.Syncs = new FlushCoalescer(() =>
+      {
+        covered.Add((records.TryGet(BlobKeys.OfBlob("sample"), out _), CountCopies(records)));
+        metadata.Tree.SyncWalAsync().GetAwaiter().GetResult();
+      });
+      try
+      {
+        // The volume is not flushed until the write is acknowledged, and never succeeds.
+        await files.UploadAsync("sample", payload).WaitAsync(timeout);
+        Assert.That(covered, Is.EqualTo(new[] { (true, 1) }));
+      }
+      finally { release.Set(); }
+      offset = host.Store("files").Core.Find(BlobKeys.OfBlob("sample")).Extents.Single().Offset;
+    }
+
+    // Lose the volume bytes that no flush made durable.
+    using (var file = File.OpenWrite(path))
+      file.SetLength(offset);
+    await using var recovered = await TestServer.StartAsync(root.FullName, new() { Synchronous = SynchronousMode.Full });
+    Assert.That(CountCopies(recovered.Store("files").Core.Records), Is.Zero);
+    await using var opened = await (await recovered.Storage.GetContainerAsync("files")).DownloadAsync("sample");
+    using var result = new MemoryStream();
+    await opened.Content.CopyToAsync(result);
+    Assert.That(result.ToArray(), Is.EqualTo(payload));
+  }
+
+  [Test]
+  public async Task AFullBatchWaitsForTheVolumeFlushItsExtentsShare()
+  {
+    const int Blobs = 8;
+    var timeout = TimeSpan.FromSeconds(10);
+    await using var host = await TestServer.StartAsync(root.FullName, new() { Synchronous = SynchronousMode.Full });
+    var files = await host.Storage.CreateContainerAsync("files");
+    var volume = await OpenVolumeAsync(host, files, new byte[60001]);
+    var started = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+    using var release = new ManualResetEventSlim();
+    SetFlusher(volume, new FlushCoalescer(() =>
+    {
+      started.TrySetResult();
+      if (!release.Wait(timeout * 3))
+        throw new TimeoutException();
+    }));
+
+    var records = host.Store("files").Core.Records;
+    var upload = files.UploadManyAsync(Enumerable.Range(0, Blobs).Select(i => new BlobUploadContent($"batch-{i}", new byte[60001])));
+    try
+    {
+      await started.Task.WaitAsync(timeout);
+      Assert.That(CountCopies(records), Is.Zero);
+      Assert.That(Enumerable.Range(0, Blobs).Any(i => records.TryGet(BlobKeys.OfBlob($"batch-{i}"), out _)), Is.False);
+      Assert.That(upload.IsCompleted, Is.False);
+    }
+    finally { release.Set(); }
+    await upload.WaitAsync(timeout);
+    Assert.That(Enumerable.Range(0, Blobs).All(i => records.TryGet(BlobKeys.OfBlob($"batch-{i}"), out _)), Is.True);
+  }
+
+  [Test]
+  public async Task FullWritesOverABlockGetNoCopyWhileManyBytesWaitForTheVolume()
+  {
+    var timeout = TimeSpan.FromSeconds(10);
+    await using var host = await TestServer.StartAsync(root.FullName, new() { Synchronous = SynchronousMode.Full });
+    var files = await host.Storage.CreateContainerAsync("files");
+    var volume = await OpenVolumeAsync(host, files, new byte[60001]);
+    using var release = new ManualResetEventSlim();
+    var flushes = 0;
+    var flusher = new FlushCoalescer(() =>
+    {
+      // A slow flush first, after which medium writes can use a copy.
+      if (Interlocked.Increment(ref flushes) == 1)
+        Thread.Sleep(5);
+      else if (!release.Wait(timeout * 3))
+        throw new TimeoutException();
+    });
+    await flusher.FlushAsync(0);
+    SetFlusher(volume, flusher);
+    Task waiting;
+    try
+    {
+      // Seven copies of 512 KiB fit in 4 MiB with their headers.
+      for (var i = 0; i < 7; ++i)
+        await files.UploadAsync($"medium-{i}", new byte[VolumeRecovery.MaxPayload]).WaitAsync(timeout);
+      var copies = CountCopies(host.Store("files").Core.Records);
+      waiting = files.UploadAsync("waiting", new byte[VolumeRecovery.MaxPayload]);
+      await files.UploadAsync("small", new byte[60001]).WaitAsync(timeout);
+      Assert.That(CountCopies(host.Store("files").Core.Records), Is.EqualTo(copies + 1));
+      Assert.That(waiting.IsCompleted, Is.False);
+    }
+    finally { release.Set(); }
+    await waiting.WaitAsync(timeout);
+  }
+
+  /// <summary>Stores a blob in a volume and returns the volume, once no recovery copy is left.</summary>
+  static async Task<BlobVolume> OpenVolumeAsync(TestServer host, IBlobContainer files, byte[] payload)
+  {
+    await files.UploadAsync("first", payload);
+    var store = host.Store("files");
+    await TestServer.WaitUntilAsync(() => CountCopies(store.Core.Records) == 0);
+    return host.Database.Volumes.Find(store.Id, store.Core.Find(BlobKeys.OfBlob("first")).Extents.Single().Volume);
+  }
+
+  static void SetFlusher(BlobVolume volume, FlushCoalescer flusher)
+      => typeof(BlobVolume).GetField("Flusher", BindingFlags.Instance | BindingFlags.NonPublic).SetValue(volume, flusher);
+
+  static int CountCopies(BlobRecords records)
+  {
+    using var cursor = records.CreateIterator();
+    cursor.Seek(BlobKeys.EveryRecovery.Lower);
+    var count = 0;
+    while (cursor.Next() && BlobKeys.EveryRecovery.Contains(cursor.CurrentKey))
+      ++count;
+    return count;
   }
 
   [TestCase(SynchronousMode.Normal)]

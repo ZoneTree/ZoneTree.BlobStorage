@@ -6,19 +6,24 @@ namespace ZoneTree.BlobStorage.Server;
 /// A small extent can be published as soon as the shared WAL holds its bytes.
 /// The WAL orders the recovery copy before any reference and its deletion after
 /// the volume flush. Larger writes and backpressure use the direct flush path.
+/// In full mode the sync that acknowledges the write covers the copy too.
 /// </summary>
 internal sealed class VolumeRecovery(BlobDatabase database)
 {
   const int BlockSize = BlobExtentFormat.BlockSize;
   internal const int MaxPayload = 8 * BlockSize;
   const int MaxPendingBytes = 32 * 1024 * 1024;
+
+  // In full mode writers wait for the disk to take the copies. Once this many bytes
+  // are pending, a medium write waits longer for its copy than for a shared flush.
+  const int MaxPendingBytesOfMediumFullWrites = 4 * 1024 * 1024;
   readonly TaskCompletionSource drained = new(TaskCreationOptions.RunContinuationsAsynchronously);
   long pending = 1; // One owner until shutdown, plus the bytes of outstanding copies.
   volatile bool failed;
 
   internal bool TryLog(BlobVolume volume, long offset, ReadOnlyMemory<byte> header, ReadOnlyMemory<byte> payload, FlushCoalescer flusher)
   {
-    if (payload.Length is 0 or > MaxPayload || database.Options.Synchronous == SynchronousMode.Full || failed)
+    if (payload.Length is 0 or > MaxPayload || failed)
       return false;
     // Keep medium writes on the direct path until this volume actually
     // experiences slow flushes. Reconsider after each completed batch.
@@ -26,7 +31,9 @@ internal sealed class VolumeRecovery(BlobDatabase database)
       return false;
     var blocks = BlobExtentFormat.Blocks(payload.Length);
     var length = blocks * header.Length + payload.Length;
-    if (Interlocked.Add(ref pending, length) > MaxPendingBytes + 1)
+    var limit = payload.Length > BlockSize && database.Options.Synchronous == SynchronousMode.Full
+        ? MaxPendingBytesOfMediumFullWrites : MaxPendingBytes;
+    if (Interlocked.Add(ref pending, length) > limit + 1)
     {
       Release(length);
       return false;

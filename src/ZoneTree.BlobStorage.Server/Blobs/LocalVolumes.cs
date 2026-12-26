@@ -83,10 +83,13 @@ internal sealed class LocalVolumes : IDisposable
 
   /// <summary>Writes an extent of a volume at the place its writer reserved, creating the copy first.</summary>
   internal async Task WriteAsync(long container, long number, long size, long offset, ReadOnlyMemory<byte> header, ReadOnlyMemory<byte> payload,
-      CancellationToken cancellationToken)
+      bool batched, CancellationToken cancellationToken)
   {
     var volume = Find(container, number) ?? Create(container, number, size);
-    await volume.WriteAsync(offset, header, payload, cancellationToken, Database.Recovery).ConfigureAwait(false);
+    // In full mode a write waits for the WAL to reach the disk. A copy there saves a single write the wait for the
+    // volume as well. The extents of a batch share that wait, which costs less than syncing a copy of each.
+    var recovery = batched && Database.Options.Synchronous == SynchronousMode.Full ? null : Database.Recovery;
+    await volume.WriteAsync(offset, header, payload, cancellationToken, recovery).ConfigureAwait(false);
     Interlocked.Add(ref bytesWritten, payload.Length);
   }
 

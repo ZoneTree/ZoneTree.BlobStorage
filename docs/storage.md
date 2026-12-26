@@ -59,21 +59,25 @@ staging, version changes and deletes. Inline bytes use the WAL with their
 metadata. For volume data the server protects each extent before publishing
 a reference to it.
 
-- In `normal` mode, the server can publish an extent after logging a temporary
-  copy in the shared WAL. Extents up to 64 KiB qualify immediately. For extents
-  over 64 KiB through 512 KiB the server uses this path only when the last
-  flush on that volume took at least 2 ms. A faster flush switches these
-  writes back to waiting for the volume.
+- The server can publish an extent after logging a temporary copy in the
+  shared WAL. In `full` mode the sync that acknowledges the write also covers
+  the copy, so the write waits for one disk sync rather than two. Extents up
+  to 64 KiB qualify immediately. For extents over 64 KiB through 512 KiB the
+  server uses this path only when the last flush on that volume took at least
+  2 ms. A faster flush switches these writes back to waiting for the volume.
 - Each recovery record holds the extent header and up to 64 KiB of payload.
   The server logs all blocks before publishing the reference and removes
   them only after a successful volume flush. A WAL sync therefore protects
   the data even during that flush. Startup checks each remaining block,
   rewrites the required ranges and flushes them before removing the copies.
 - This reduces time spent waiting for disk at the cost of writing the payload
-  twice. Pending copies share a 32 MiB budget per database. Larger extents,
-  writes over budget and all `full` writes wait for the volume flush before
-  publication. A failed background flush leaves the copies in place and
-  switches subsequent writes to direct flushing until restart.
+  twice. Pending copies share a 32 MiB budget per database. In `full` mode
+  extents over 64 KiB get no copy once 4 MiB is pending, as a shared flush is
+  faster on a busy disk. Larger extents and writes over budget wait for the
+  volume flush before publication. So do batch uploads and compaction in
+  `full` mode, as their extents share a flush.
+  A failed background flush leaves the copies in place and switches subsequent
+  writes to direct flushing until restart.
 
 Concurrent writes to one volume share flushes. A background batch can gather
 up to 8 MiB or wait up to 5 ms. A direct writer wakes it immediately. After
