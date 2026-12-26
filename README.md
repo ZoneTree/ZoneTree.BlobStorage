@@ -8,6 +8,7 @@ data directory. Clients connect over TCP or a Unix socket.
 [Client guide](https://github.com/ZoneTree/ZoneTree.BlobStorage/blob/main/docs/client.md) ·
 [Daemon and systemd](https://github.com/ZoneTree/ZoneTree.BlobStorage/blob/main/docs/ztblobd.md) ·
 [Storage and recovery](https://github.com/ZoneTree/ZoneTree.BlobStorage/blob/main/docs/storage.md) ·
+[Metrics](https://github.com/ZoneTree/ZoneTree.BlobStorage/blob/main/docs/metrics.md) ·
 [Benchmarks](https://github.com/ZoneTree/ZoneTree.BlobStorage/blob/main/docs/benchmarks.md) ·
 [Build and release](https://github.com/ZoneTree/ZoneTree.BlobStorage/blob/main/docs/releasing.md)
 
@@ -29,6 +30,7 @@ data directory. Clients connect over TCP or a Unix socket.
 | Maintain metadata | Configure ZoneTree disk segments, caches and automatic checkpoints. Inspect and control merges from the CLI, client or embedded host. |
 | Reclaim space | Inline small objects, verify checksums on reads, and compact volumes automatically or [on demand](docs/storage.md#storage-maintenance) while readers hold leases. |
 | Operate a server | Named systemd services, installation previews, startup controls, logs, socket activation and executable upgrades with rollback. |
+| [Monitor a server](https://github.com/ZoneTree/ZoneTree.BlobStorage/blob/main/docs/metrics.md) | Scrape Prometheus metrics from the daemon, or collect the same metrics from an embedded host through OpenTelemetry. |
 | Back up online | Capture one metadata snapshot, exclude disposable data, and restore into a fresh root. |
 
 The storage and transfer code comes from ZoneTree.Distributed. Each server

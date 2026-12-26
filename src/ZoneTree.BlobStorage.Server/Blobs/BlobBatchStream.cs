@@ -9,13 +9,15 @@ namespace ZoneTree.BlobStorage.Server;
 /// little-endian bytes, then the entry <see cref="BlobDownloads.WriteEntry"/> writes. The stream ends early once it
 /// carried <see cref="WireBlobs.BatchBytes"/>, so its reader can always take it whole. It then asks for the rest.
 /// </summary>
-internal sealed class BlobBatchStream(BlobContainerStore store, BlobContainerStore.Lease lease, string[] names, BlobActivity activity = null) : Stream
+internal sealed class BlobBatchStream(BlobContainerStore store, BlobContainerStore.Lease lease, string[] names,
+    BlobActivity activity = null, StreamCount count = default) : Stream
 {
   readonly WireOutput output = WireOutput.Take();
   int next;
   int at;
   long carried;
   bool disposed;
+  string failure;
 
   public override bool CanRead => true;
   public override bool CanSeek => false;
@@ -38,7 +40,7 @@ internal sealed class BlobBatchStream(BlobContainerStore store, BlobContainerSto
     }
     catch (Exception error) when (error is not SocketProtocolException)
     {
-      throw new SocketProtocolException(WireErrors.CodeOf(error), error.Message);
+      throw new SocketProtocolException(failure = WireErrors.CodeOf(error), error.Message);
     }
     var ready = output.Written.Span[at..];
     var count = Math.Min(ready.Length, destination.Length);
@@ -83,6 +85,7 @@ internal sealed class BlobBatchStream(BlobContainerStore store, BlobContainerSto
     if (disposing && !disposed)
     {
       disposed = true;
+      count.End(failure, at == output.Written.Length && (next == names.Length || carried >= WireBlobs.BatchBytes));
       output.Dispose();
       lease.Dispose();
       activity?.End();

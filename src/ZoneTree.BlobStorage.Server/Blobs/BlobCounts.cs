@@ -148,6 +148,9 @@ internal sealed class BlobCounts(BlobStoreCore core)
 
   internal void Deleted() => Interlocked.Increment(ref deletes);
 
+  internal BlobTraffic Traffic => new(Interlocked.Read(ref uploads), Interlocked.Read(ref downloads), Interlocked.Read(ref deletes),
+      Interlocked.Read(ref bytesWritten), Interlocked.Read(ref bytesRead));
+
   internal BlobContainerStatistics Statistics(string container, long volumeBytes)
       => new(container, Interlocked.Read(ref blobs), Interlocked.Read(ref bytes), volumeBytes + InlineBytes,
           Interlocked.Read(ref bytesWritten), Interlocked.Read(ref bytesRead), Interlocked.Read(ref uploads),

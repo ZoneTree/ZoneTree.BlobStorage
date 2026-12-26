@@ -47,6 +47,8 @@ internal sealed partial class BlobDatabase : IAsyncDisposable
   internal BlobStorageOptions Options { get; }
   internal LocalVolumes Volumes { get; }
   internal VolumeRecovery Recovery { get; }
+  internal WorkCounts Work { get; } = new();
+  internal int UnavailableCount => unavailable.Count;
 
   BlobDatabase(string directory, BlobStorageOptions options, IZoneTreeLogger logger, BlobMetadata metadata)
   {
@@ -84,6 +86,7 @@ internal sealed partial class BlobDatabase : IAsyncDisposable
       }
       foreach (var id in dropped)
         database.ScheduleCleanup(id);
+      database.Work.LastBackup = LastBackup(directory);
       database.loaded = true;
       return database;
     }
@@ -253,7 +256,11 @@ internal sealed partial class BlobDatabase : IAsyncDisposable
     session.Demand(entry.Item, BlobPermissions.Administer);
     Metadata.Drop(entry.Item.Id);
     await Metadata.SyncAsync().ConfigureAwait(false);
-    catalog = catalog.Remove(entry.Item);
+    lock (traffic)
+    {
+      catalog = catalog.Remove(entry.Item);
+      leaving.Add(entry.Store);
+    }
     ScheduleCleanup(entry.Item.Id, entry.Store);
     entry.Store.Delete();
     return true;
@@ -278,6 +285,29 @@ internal sealed partial class BlobDatabase : IAsyncDisposable
     return new(stats.Length, stats.Sum(s => s.Blobs), stats.Sum(s => s.Bytes), Volumes.StoredBytes(), Volumes.BytesWritten, Volumes.BytesRead);
   }
 
+  // The traffic of deleted containers stays in the server's totals, which must never go down. A container's own
+  // requests can still count after its deletion, until the last of them releases its store.
+  readonly Lock traffic = new();
+  readonly HashSet<BlobContainerStore> leaving = [];
+  BlobTraffic departed;
+
+  /// <summary>The containers, and what the requests of all containers moved since startup.</summary>
+  internal (BlobContainerStore[] Stores, BlobTraffic Traffic) ReadStores()
+  {
+    lock (traffic)
+    {
+      var stores = Snapshot();
+      return (stores, stores.Concat(leaving).Aggregate(departed, static (total, store) => total + store.Core.Counts.Traffic));
+    }
+  }
+
+  void Depart(BlobContainerStore store)
+  {
+    lock (traffic)
+      if (leaving.Remove(store))
+        departed += store.Core.Counts.Traffic;
+  }
+
   BlobContainerStore[] Snapshot() => catalog.Entries.Values.Select(entry => entry.Store).ToArray();
 
   // A session can release a multipart writer after the container was dropped.
@@ -295,7 +325,10 @@ internal sealed partial class BlobDatabase : IAsyncDisposable
   async Task CleanupAsync(long id, BlobContainerStore store)
   {
     if (store != null)
+    {
       await store.Drained.ConfigureAwait(false);
+      Depart(store);
+    }
     else
       await Task.CompletedTask.ConfigureAwait(ConfigureAwaitOptions.ForceYielding);
     using var held = await reclaiming.EnterAsync().ConfigureAwait(false);
@@ -388,11 +421,13 @@ internal sealed partial class BlobDatabase : IAsyncDisposable
       catch (BlobContainerNotFoundException) when (store.IsDeleted) { }
       catch (Exception error) when (compaction != VolumeCompaction.Manual && !token.IsCancellationRequested)
       {
+        Interlocked.Increment(ref Work.FailedContainers);
         Logger.LogError($"Maintenance of '{store.Name}' failed.", error);
       }
     }
     if (compaction != VolumeCompaction.None || sweep)
       await Metadata.SyncAsync().ConfigureAwait(false);
+    Interlocked.Increment(ref Work.Rounds);
   }
 
   public async ValueTask DisposeAsync()

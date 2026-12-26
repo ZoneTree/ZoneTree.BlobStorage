@@ -43,6 +43,9 @@ internal static partial class Cli
       yield return ("tls-client-ca", false, false);
       yield return ("unix-peer-logins", true, false);
       yield return ("drain-timeout", false, false);
+      yield return ("metrics-listen", false, false);
+      yield return ("metrics-token-file", false, false);
+      yield return ("metrics-containers", true, false);
       foreach (var flag in new[] { "port", "unix", "tls-certificate", "tls-key", "max-connections", "max-concurrent-handlers", "max-uploads-per-connection" })
         yield return (flag, false, false);
     }
@@ -287,11 +290,15 @@ internal static partial class Cli
       TlsClientCa = Setting("tls-client-ca") ?? config.TlsClientCa,
       UnixPeerLogins = Setting("unix-peer-logins") is { } peer ? bool.Parse(peer) : config.UnixPeerLogins,
       DrainTimeoutSeconds = Integer("drain-timeout", config.DrainTimeoutSeconds),
+      MetricsListen = Setting("metrics-listen") ?? config.MetricsListen,
+      MetricsTokenFile = Setting("metrics-token-file") ?? config.MetricsTokenFile,
+      MetricsContainers = Setting("metrics-containers") is { } containers ? bool.Parse(containers) : config.MetricsContainers,
       MaxConnections = Integer("max-connections", config.MaxConnections),
       MaxConcurrentHandlers = Integer("max-concurrent-handlers", config.MaxConcurrentHandlers),
       MaxUploadsPerConnection = Integer("max-uploads-per-connection", config.MaxUploadsPerConnection)
     };
     config.ValidateTransport();
+    config.MetricsEndPoint(root.Root);
     ArgumentOutOfRangeException.ThrowIfNegativeOrZero(config.MaxConnections);
     ZoneTreeBlobServer.ValidateHandlerCount(config.MaxConcurrentHandlers);
     ArgumentOutOfRangeException.ThrowIfNegativeOrZero(config.MaxUploadsPerConnection);
@@ -338,6 +345,7 @@ internal static partial class Cli
       var endpoints = sockets.Count == 0 ? config.EndPoints(root.Root) : [];
       foreach (var unix in endpoints.OfType<UnixDomainSocketEndPoint>())
         await ClaimSocketFileAsync(unix.ToString());
+      await using var metrics = await ListenForMetricsAsync(root, config, certificate);
       await using var server = await ZoneTreeBlobServer.StartAsync(new()
       {
         DataDirectory = root.Data,
@@ -351,18 +359,30 @@ internal static partial class Cli
         MaxConnections = config.MaxConnections,
         MaxConcurrentHandlers = config.MaxConcurrentHandlers,
         MaxUploadsPerConnection = config.MaxUploadsPerConnection,
+        ContainerMetrics = config.MetricsContainers,
         Storage = config.Storage
       }, token);
+      metrics?.Serve(output =>
+      {
+        server.WriteMetrics(output);
+        ProcessMetrics.Write(output);
+      });
       if (ui.Interactive)
       {
         ui.Title("Serving blobs");
         ui.Row("Data", root.Root);
         foreach (var endpoint in server.LocalEndPoints)
           ui.Row("Listening", DaemonConfig.Describe(endpoint));
+        if (metrics != null)
+          ui.Row("Metrics", metrics.Address);
         ui.Note("Press Ctrl+C to stop.");
       }
       else
+      {
+        if (metrics != null)
+          Console.WriteLine($"ztblobd metrics on {metrics.Address}");
         Console.WriteLine($"ztblobd listening on {string.Join(", ", server.LocalEndPoints)}");
+      }
       var addresses = string.Join(", ", server.LocalEndPoints.Select(DaemonConfig.Describe));
       Systemd.Notify($"READY=1\nSTATUS=Serving {addresses.Replace('\n', ' ').Replace('\r', ' ')}");
       try { await server.Drained.WaitAsync(token); }
@@ -380,6 +400,16 @@ internal static partial class Cli
       foreach (var socket in sockets)
         socket.Dispose();
     }
+  }
+
+  static async Task<MetricsEndpoint> ListenForMetricsAsync(DataRoot root, DaemonConfig config, X509Certificate2 certificate)
+  {
+    if (config.MetricsEndPoint(root.Root) is not { } endpoint)
+      return null;
+    if (endpoint is UnixDomainSocketEndPoint unix)
+      await ClaimSocketFileAsync(unix.ToString());
+    // A collector on the same host needs no certificate to trust.
+    return new(endpoint, DaemonConfig.IsNetwork(endpoint) ? certificate : null, config.ReadMetricsToken(root.Root));
   }
 
   /// <summary>

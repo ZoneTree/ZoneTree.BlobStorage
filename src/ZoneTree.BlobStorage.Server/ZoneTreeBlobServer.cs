@@ -1,4 +1,5 @@
 using System.Collections.Concurrent;
+using System.Diagnostics;
 using System.Net;
 using System.Net.Sockets;
 using System.Runtime.CompilerServices;
@@ -44,6 +45,11 @@ public sealed class ZoneTreeBlobServerOptions
   public int MaxUploadsPerConnection { get; init; } = 128;
   /// <summary>Volume and maintenance settings.</summary>
   public BlobStorageOptions Storage { get; init; } = new();
+  /// <summary>
+  /// Report sizes, traffic and quotas for each container too, under its name. Adds up to 13 series per container to the
+  /// server's metrics. Off by default.
+  /// </summary>
+  public bool ContainerMetrics { get; init; }
   /// <summary>Receives diagnostics from the server.</summary>
   public IZoneTreeLogger Logger { get; init; } = new ConsoleLogger();
 }
@@ -63,6 +69,8 @@ public sealed partial class ZoneTreeBlobServer : IAsyncDisposable
   readonly Task maintenance;
   readonly BlobHandler handler;
   readonly BlobUsers users;
+  readonly ConnectionCounts connections = new();
+  readonly BlobMetrics metrics;
   int disposed;
 
   ZoneTreeBlobServer(ZoneTreeBlobServerOptions options, BlobDatabase database)
@@ -75,9 +83,10 @@ public sealed partial class ZoneTreeBlobServer : IAsyncDisposable
       database.Logger.LogError($"The login '{name}' is damaged and cannot sign in. Create it again, or reset its password offline.");
     if (accounts.Count == 0 && damaged.Count == 0)
       throw new InvalidDataException("No persisted accounts. Call ZoneTreeBlobServer.InitializeAsync or supply Users.");
-    users = new BlobUsers(database, accounts, persist: options.Users is null);
+    users = new BlobUsers(database, accounts, persist: options.Users is null, connections);
     drainTimeout = options.DrainTimeout;
     handler = new BlobHandler(database, users, options.MaxUploadsPerConnection, RequestDrainAsync);
+    metrics = new BlobMetrics(this, database, users, connections, handler.Operations, options.ContainerMetrics);
     maintenance = database.MaintainAsync(stopping.Token);
   }
 
@@ -171,6 +180,7 @@ public sealed partial class ZoneTreeBlobServer : IAsyncDisposable
           MaxDecompressedPayloadSizeBytes = WireBlobs.MaxMessageBytes,
           HandlerLanes = WireBlobs.HandlerLanes,
           StreamIdleTimeout = WireBlobs.StreamIdleTimeout,
+          Observer = server.connections,
           Authenticator = local ? unixAuth : auth,
           StreamFilter = local || tls == null ? NoSocketStreamFilter.Shared : tls
         };
@@ -224,6 +234,7 @@ public sealed partial class ZoneTreeBlobServer : IAsyncDisposable
     finally
     {
       stopping.Dispose();
+      metrics.Dispose();
       await database.DisposeAsync().ConfigureAwait(false);
     }
   }
@@ -250,7 +261,8 @@ internal sealed class BlobHandler(BlobDatabase database, BlobUsers users, int ma
     (WireBlobCalls.SyncWal.Service, WireBlobCalls.SyncWal.Name)
   ];
 
-  readonly BlobService service = new(database, users);
+  readonly BlobService service = new(database, users, drain);
+  internal IEnumerable<OperationCounts> Operations => service.Counts;
   internal ConcurrentDictionary<SocketPeer, BlobSession> Connections => users.Connections;
   readonly ConcurrentDictionary<SocketPeer, TaskCompletionSource> closing = new();
 
@@ -259,29 +271,32 @@ internal sealed class BlobHandler(BlobDatabase database, BlobUsers users, int ma
 
   public async ValueTask<SocketResponse> HandleRequestAsync(SocketPeer peer, SocketRequest request, CancellationToken cancellationToken)
   {
+    var operation = service.Find(request.Service, request.Operation);
+    var counts = operation.Counts;
     if (!Connections.TryGetValue(peer, out var session) || session.IsRevoked)
-      return SocketResponse.Failed(SocketProtocolError.ConnectionClosed, "Connection closed.");
+      return Refuse(counts, "Connection closed.");
+    var tracked = operation != service.Drain;
+    if (tracked && !session.Activity.TryBegin(users.Draining, request.Operation))
+      return Refuse(counts, "The server is draining.");
+    var started = Stopwatch.GetTimestamp();
     try
     {
-      if (request.Service == WireBlobCalls.Drain.Service && request.Operation == WireBlobCalls.Drain.Name)
-        return await drain(session, request).ConfigureAwait(false);
-      if (!session.Activity.TryBegin(users.Draining, request.Operation))
-        return SocketResponse.Failed(SocketProtocolError.ConnectionClosed, "The server is draining.");
-      try
+      var response = await operation.Invoke(session, request, cancellationToken).ConfigureAwait(false);
+      if (response.Succeeded)
+        counts.Succeeded(started);
+      else
       {
-        var response = await service.InvokeAsync(session, request, cancellationToken).ConfigureAwait(false);
-        if (!response.Succeeded)
+        counts.Failed(response.ErrorCode);
+        if (tracked)
           session.Activity.End();
-        return response;
       }
-      catch
-      {
-        session.Activity.End();
-        throw;
-      }
+      return response;
     }
     catch (Exception error)
     {
+      if (tracked)
+        session.Activity.End();
+      counts.Failed(OperationCounts.CodeOf(error));
       var code = WireErrors.CodeOf(error);
       if (code == SocketProtocolError.HandlerFailed)
         database.Logger.LogError($"Failed blob operation {request.Operation}.", error);
@@ -289,18 +304,31 @@ internal sealed class BlobHandler(BlobDatabase database, BlobUsers users, int ma
     }
   }
 
+  static SocketResponse Refuse(OperationCounts counts, string message)
+  {
+    counts.Failed(SocketProtocolError.ConnectionClosed);
+    return SocketResponse.Failed(SocketProtocolError.ConnectionClosed, message);
+  }
+
   public ValueTask<SocketStreamResponse> HandleStreamAsync(SocketPeer peer, SocketStreamRequest request, CancellationToken cancellationToken)
   {
+    var counts = service.Find(request.Service, request.Operation).Counts;
     if (!Connections.TryGetValue(peer, out var session) || session.IsRevoked)
-      return ValueTask.FromResult(SocketStreamResponse.Failed(SocketProtocolError.ConnectionClosed, "Connection closed."));
+      return ValueTask.FromResult(RefuseStream(counts, SocketProtocolError.ConnectionClosed, "Connection closed."));
     if (!session.Activity.TryBegin(users.Draining, request.Operation))
-      return ValueTask.FromResult(SocketStreamResponse.Failed(SocketProtocolError.ConnectionClosed, "The server is draining."));
-    try { return ValueTask.FromResult(service.OpenStream(session, request)); }
+      return ValueTask.FromResult(RefuseStream(counts, SocketProtocolError.ConnectionClosed, "The server is draining."));
+    try { return ValueTask.FromResult(service.OpenStream(session, request, new(counts, Stopwatch.GetTimestamp()))); }
     catch (Exception error)
     {
       session.Activity.End();
-      return ValueTask.FromResult(SocketStreamResponse.Failed(WireErrors.CodeOf(error), error.Message));
+      return ValueTask.FromResult(RefuseStream(counts, WireErrors.CodeOf(error), error.Message));
     }
+  }
+
+  static SocketStreamResponse RefuseStream(OperationCounts counts, string code, string message)
+  {
+    counts.Failed(code);
+    return SocketStreamResponse.Failed(code, message);
   }
 
   public ValueTask OnDisconnectedAsync(SocketPeer peer, Exception exception)

@@ -409,6 +409,10 @@ sealed partial class CliTerminal
     if (!install)
     {
       Item("--tls-pfx <file>", "PKCS#12 certificate. Use ZTBLOBD_TLS_PASSWORD for the password.", 27);
+      Section("Metrics");
+      Item("--metrics-listen <endpoint>", "Serve Prometheus metrics at /metrics on this address, such as 127.0.0.1:9780. Off by default.", 32);
+      Item("--metrics-token-file <file>", "Bearer token that requests need, on one line. Required with TLS outside loopback.", 32);
+      Item("--metrics-containers", "Report each container too, under its name.", 32);
       Section("Storage");
       Item("--storage-volume-size", "Volume target [1GiB, minimum 8MiB]", 33);
       Item("--storage-synchronous", "WAL sync policy [normal] or full for every blob write", 33);

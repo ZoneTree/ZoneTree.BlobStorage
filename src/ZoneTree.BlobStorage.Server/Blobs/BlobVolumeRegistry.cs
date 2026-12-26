@@ -157,6 +157,21 @@ internal sealed class BlobVolumeRegistry(BlobRecords records, string container)
     return total;
   }
 
+  /// <summary>The bytes the volumes take on disk, retired ones too until their files go, and those of them that nothing uses.</summary>
+  internal (long Stored, long Unused) Space()
+  {
+    var (stored, unused) = (0L, 0L);
+    foreach (var (_, entry) in Volumes)
+    {
+      var record = entry.Record;
+      var size = record.State == BlobVolumeState.Open ? entry.Reached : record.StoredSize;
+      stored += size;
+      // The header is no waste until the volume goes.
+      unused += Math.Max(0, size - entry.Live - (record.State == BlobVolumeState.Retired ? 0 : BlobVolume.HeaderSize));
+    }
+    return (stored, unused);
+  }
+
   internal BlobVolumeRecord Open(long size)
   {
     var record = new BlobVolumeRecord(Interlocked.Increment(ref last), BlobVolumeState.Open, size, -1, 0);

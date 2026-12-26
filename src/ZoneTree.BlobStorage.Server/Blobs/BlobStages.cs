@@ -85,6 +85,7 @@ internal sealed class BlobStages : BlobStorePart
       }
       Core.Apply(new BlobChanges().Delete(key));
       Counts.Deleted();
+      Interlocked.Increment(ref Blobs.Work.ExpiredStages);
     }
   }
 }

@@ -1,6 +1,6 @@
 # Storage, hosting and recovery
 
-[Overview](../README.md) · [Feature matrix](feature-matrix.md) · [Client guide](client.md) · [Daemon guide](ztblobd.md)
+[Overview](../README.md) · [Feature matrix](feature-matrix.md) · [Client guide](client.md) · [Daemon guide](ztblobd.md) · [Metrics](metrics.md)
 
 ## Data layout
 
@@ -192,7 +192,8 @@ counts current and staged bytes, retained versions and pending upload parts.
 Versions do not count toward the blob count. Reclaimed space can lag logical
 deletes while a reader has a lease or the volume is still open. Inspect
 `GetStatisticsAsync()` and the administrator's `GetServerStatisticsAsync()`
-to compare logical usage and stored volume bytes.
+to compare logical usage and stored volume bytes, or collect both as
+[metrics](metrics.md#storage).
 
 ### Metadata engine settings
 
@@ -413,6 +414,13 @@ is synced to the shared WAL. With a supplied `Users` list, changes to
 logins last for that run only. Container grants are always persistent, so
 deleting a temporary account also removes its explicit container grants.
 Use `DisconnectUserAsync` to end sessions while preserving those grants.
+
+### Metrics
+
+The server reports to the .NET meter `ZoneTreeBlobServer.MeterName`, which
+OpenTelemetry can collect. `server.WriteMetrics(output)` writes the same metrics
+as Prometheus text for an endpoint of your own. Set `ContainerMetrics` to include
+each container. See [examples](metrics.md#collect-from-an-embedded-host).
 
 ### Switch to the daemon
 

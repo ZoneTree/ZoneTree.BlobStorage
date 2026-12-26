@@ -6,7 +6,7 @@ namespace ZoneTree.BlobStorage.Server;
 
 /// <summary>Credential lookup reads a snapshot. Registration rechecks the login
 /// identity under the account writer gate before admitting a connection.</summary>
-internal sealed class BlobUsers(BlobDatabase database, IEnumerable<ZoneTreeBlobUser> users, bool persist)
+internal sealed class BlobUsers(BlobDatabase database, IEnumerable<ZoneTreeBlobUser> users, bool persist, ConnectionCounts counts)
 {
   readonly AsyncGate gate = new();
   volatile ImmutableDictionary<string, ZoneTreeBlobUser> logins = users.ToImmutableDictionary(u => u.Name, StringComparer.Ordinal);
@@ -39,6 +39,7 @@ internal sealed class BlobUsers(BlobDatabase database, IEnumerable<ZoneTreeBlobU
       Connections.TryRemove(peer, out _);
       throw new InvalidOperationException("The server is draining.");
     }
+    counts.Open();
   }
 
   internal async Task StopAsync()

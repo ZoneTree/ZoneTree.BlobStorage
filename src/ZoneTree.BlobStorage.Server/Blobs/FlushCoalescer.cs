@@ -6,7 +6,7 @@ namespace ZoneTree.BlobStorage.Server;
 /// Writers share the flushes of a volume or of the metadata journal. Each batch covers only writes completed
 /// before the flush starts.
 /// </summary>
-internal sealed class FlushCoalescer(Action flush)
+internal sealed class FlushCoalescer(Action flush, FlushCounts counts = null)
 {
   // Keep the wait short and skip it entirely for bulk writes.
   const int GatherMilliseconds = 1;
@@ -72,6 +72,10 @@ internal sealed class FlushCoalescer(Action flush)
       try { flush(); }
       catch (Exception error) { failure = error; }
       var slow = Stopwatch.GetElapsedTime(start).TotalMilliseconds >= 2 * GatherMilliseconds;
+      if (failure == null)
+        counts?.Durations.Record(start);
+      else
+        counts?.Failed();
 
       bool idle;
       lock (Gate)

@@ -43,6 +43,13 @@
     "TlsClientCertificates": { "enum": ["none", "verify-ca", "verify-full"], "default": "none" },
     "TlsClientCa": { "type": "string", "minLength": 1, "description": "PEM bundle of trusted client authorities." },
     "TlsPfx": { "type": "string", "minLength": 1, "description": "PKCS#12 file. Set the password through ZTBLOBD_TLS_PASSWORD." },
+    "MetricsListen": {
+      "type": ["string", "null"],
+      "description": "Address that serves Prometheus metrics at /metrics. Off when absent or empty. Outside loopback it requires TLS and MetricsTokenFile.",
+      "examples": ["127.0.0.1:9780", "unix:metrics.sock"]
+    },
+    "MetricsTokenFile": { "type": ["string", "null"], "description": "File with the bearer token that requests for metrics need, on one line." },
+    "MetricsContainers": { "type": "boolean", "default": false, "description": "Report the metrics of each container too, under its name." },
     "Storage": { "$ref": "#/definitions/storage" }
   },
   "if": { "required": ["TlsClientCertificates"], "properties": { "TlsClientCertificates": { "enum": ["verify-ca", "verify-full"] } } },

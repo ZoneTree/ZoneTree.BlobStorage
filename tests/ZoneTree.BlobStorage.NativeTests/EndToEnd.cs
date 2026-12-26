@@ -1,4 +1,7 @@
+using System.Buffers;
+using System.Diagnostics.Metrics;
 using System.Net;
+using System.Text;
 using ZoneTree.BlobStorage;
 using ZoneTree.BlobStorage.Client;
 using ZoneTree.BlobStorage.Server;
@@ -66,8 +69,29 @@ internal static class EndToEnd
       await range.Content.ReadExactlyAsync(result);
       if (!result.AsSpan().SequenceEqual(new byte[] { bytes[^1], 1, 2, 3 }))
         throw new InvalidDataException("Multipart range changed after restart.");
+      CheckMetrics(server);
     }
-    Console.WriteLine("Authenticated uploads, downloads, batches, overwrite, restart, resume, copy and range passed.");
+    Console.WriteLine("Authenticated uploads, downloads, batches, overwrite, restart, resume, copy, range and metrics passed.");
+  }
+
+  static void CheckMetrics(ZoneTreeBlobServer server)
+  {
+    const string blobs = "ztblob.blobs";
+    long listened = -1;
+    using var listener = new MeterListener();
+    listener.InstrumentPublished = (instrument, listener) =>
+    {
+      if (instrument.Meter.Name == ZoneTreeBlobServer.MeterName && instrument.Name == blobs)
+        listener.EnableMeasurementEvents(instrument);
+    };
+    listener.SetMeasurementEventCallback<long>((_, value, _, _) => listened = value);
+    listener.Start();
+    listener.RecordObservableInstruments();
+    var output = new ArrayBufferWriter<byte>();
+    server.WriteMetrics(output);
+    // The image, the completed upload and its copy.
+    if (listened != 3 || !Encoding.UTF8.GetString(output.WrittenSpan).Contains("\nztblob_blobs 3\n", StringComparison.Ordinal))
+      throw new InvalidDataException($"The metrics report {listened} blobs.");
   }
 
   static readonly BlobContainerRetention Rules = new() { MaximumVersions = 5, MaximumUploadIdleTime = TimeSpan.FromDays(1) };

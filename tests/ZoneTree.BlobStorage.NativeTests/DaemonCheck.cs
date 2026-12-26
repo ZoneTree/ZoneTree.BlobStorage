@@ -1,4 +1,5 @@
 using System.Diagnostics;
+using System.Globalization;
 using System.Net;
 using System.Security.Cryptography.X509Certificates;
 using ZoneTree.BlobStorage.Server.Tests;
@@ -16,6 +17,7 @@ internal sealed class DaemonCheck(string executable)
     var restored = Path.Combine(directory, "restored");
     await CommandAsync(true, "init", "--data", data, "--port", "0", "--unix", "s",
         "--max-concurrent-handlers", "1", "--storage-synchronous", "full",
+        "--metrics-listen", "127.0.0.1:0", "--metrics-containers",
         "--storage-disk-segment-options-default-sparse-array-step-size", "128",
         "--storage-maintainer-options-periodic-compaction-interval", "00:30:00",
         "--storage-write-ahead-log-options-maximum-chunk-size", "32MiB");
@@ -81,7 +83,7 @@ internal sealed class DaemonCheck(string executable)
       await CommandAsync(true, "compact", "--data", data);
       await CommandAsync(true, "backup", "--data", data, "--name", "live");
       await container.UploadAsync("sample", new byte[] { 1 });
-    }, hasReader: true);
+    }, CheckMetricsAsync, hasReader: true);
     var backup = Path.Combine(data, "storage", "backups", "live");
     await CommandAsync(true, "restore", "--from", backup, "--data", restored, "--port", "0");
     var writes = Enumerable.Range(0, 16).Select(i => (Name: $"volume-{i}", Bytes: content.AsMemory(i, 200003))).ToArray();
@@ -133,7 +135,7 @@ internal sealed class DaemonCheck(string executable)
     File.WriteAllText(Path.Combine(embedded, "ztblobd.json"), """{"Port":0}""");
     await ServeAsync(embedded, client => client.CreateContainerAsync("from-daemon"));
     await CheckTransportAsync(Path.Combine(directory, "auth"));
-    Console.WriteLine("Online account management, shared embedded and daemon accounts, exclusive lock, TCP, Unix socket, online backup, SIGTERM, restore and crash recovery passed.");
+    Console.WriteLine("Online account management, shared embedded and daemon accounts, exclusive lock, TCP, Unix socket, metrics, online backup, SIGTERM, restore and crash recovery passed.");
   }
 
   Process Start(params string[] args)
@@ -212,15 +214,41 @@ internal sealed class DaemonCheck(string executable)
     }
   }
 
-  async Task ServeAsync(string directory, Func<ZoneTreeBlobClient, Task> test, bool crash = false, bool hasReader = false)
+  static async Task CheckMetricsAsync(string address)
+  {
+    using var http = new HttpClient { Timeout = Timeout };
+    var samples = (await http.GetStringAsync(address)).Split('\n').Where(line => line.Length > 0 && line[0] != '#')
+        .Select(line => line.Split(' ')).ToDictionary(parts => parts[0], parts => double.Parse(parts[1], CultureInfo.InvariantCulture));
+    foreach (var (name, value) in new Dictionary<string, double>
+    {
+      ["ztblob_requests_total{operation=\"blob.put\",result=\"ok\"}"] = 3,
+      ["ztblob_request_duration_seconds_count{operation=\"blob.put\"}"] = 3,
+      ["ztblob_connections_refused_total{reason=\"login\"}"] = 0,
+      ["ztblob_backups_total{result=\"ok\"}"] = 1,
+      ["ztblob_container_blobs{container=\"docs\"}"] = 1,
+      ["ztblob_container_blobs_size_bytes{container=\"docs\"}"] = 1
+    })
+      if (samples.GetValueOrDefault(name, double.NaN) != value)
+        throw new InvalidDataException($"Expected {value} for {name}, not {samples.GetValueOrDefault(name, double.NaN)}.");
+    if (!(samples["process_resident_memory_bytes"] > 0 && samples["ztblob_disk_free_bytes"] > 0))
+      throw new InvalidDataException("The metrics lack the memory of the process or the space of the disk.");
+  }
+
+  async Task ServeAsync(string directory, Func<ZoneTreeBlobClient, Task> test, Func<string, Task> scrape = null, bool crash = false,
+      bool hasReader = false)
   {
     using var process = Start("run", "--data", directory);
     try
     {
       const string prefix = "ztblobd listening on ";
-      string line;
+      const string metricsPrefix = "ztblobd metrics on ";
+      string line, metrics = null;
       do
+      {
         line = await process.StandardOutput.ReadLineAsync().WaitAsync(Timeout) ?? throw new IOException("Daemon stopped before listening.");
+        if (line.StartsWith(metricsPrefix, StringComparison.Ordinal))
+          metrics = line[metricsPrefix.Length..];
+      }
       while (!line.StartsWith(prefix, StringComparison.Ordinal));
       var drain = process.StandardOutput.ReadToEndAsync();
       var endpoint = IPEndPoint.Parse(line[prefix.Length..].Split(',')[0]);
@@ -234,6 +262,8 @@ internal sealed class DaemonCheck(string executable)
       await using (var client = await ZoneTreeBlobClient.ConnectAsync(new() { UserName = "admin", Password = Password, Port = endpoint.Port }))
       {
         await test(client);
+        if (scrape != null)
+          await scrape(metrics ?? throw new InvalidDataException("The daemon printed no address for its metrics."));
         if (crash)
         {
           process.Kill();

@@ -200,7 +200,10 @@ internal sealed class BlobUploads(BlobStoreCore core, BlobVersions versions) : B
         // A part may have come since, or the rule gone.
         if (Core.Settings.Retention?.MaximumUploadIdleTime is { } current && Records.TryGet(key, out var value) &&
             Core.TryDecode(key, value, BlobUploadRecord.Decode)?.IsIdle(current, now) == true)
+        {
           End(BlobKeys.ParseUpload(key), key);
+          Interlocked.Increment(ref Blobs.Work.ExpiredUploads);
+        }
       }
     }
   }

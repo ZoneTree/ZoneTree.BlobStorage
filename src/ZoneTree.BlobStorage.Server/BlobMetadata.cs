@@ -29,6 +29,7 @@ internal sealed class BlobMetadata : IDisposable
 
   /// <summary>The disk syncs of the journal, which the writers of all containers share.</summary>
   internal FlushCoalescer Syncs { get; set; }
+  internal FlushCounts Flushes { get; } = new("journal");
 
   internal static ZoneTreeFactory<byte[], byte[]> Factory(string path, BlobStorageOptions storage = null, IZoneTreeLogger logger = null)
   {
@@ -56,7 +57,7 @@ internal sealed class BlobMetadata : IDisposable
   BlobMetadata(string directory)
   {
     ownership = new FileStream(Path.Combine(directory, "server.lock"), FileMode.OpenOrCreate, FileAccess.ReadWrite, FileShare.None);
-    Syncs = new FlushCoalescer(() => Tree.SyncWalAsync().GetAwaiter().GetResult());
+    Syncs = new FlushCoalescer(() => Tree.SyncWalAsync().GetAwaiter().GetResult(), Flushes);
   }
 
   internal static async Task<BlobMetadata> OpenAsync(string directory, bool requireExisting = false,

@@ -1,6 +1,6 @@
 # Operating ztblobd on Linux
 
-[Overview](../README.md) · [Feature matrix](feature-matrix.md) · [Client guide](client.md) · [Storage and backups](storage.md) · [Publishing](releasing.md)
+[Overview](../README.md) · [Feature matrix](feature-matrix.md) · [Client guide](client.md) · [Storage and backups](storage.md) · [Metrics](metrics.md) · [Publishing](releasing.md)
 
 ## Install the command
 
@@ -279,7 +279,7 @@ from the standalone archive.
 ```
 
 `Listen` takes precedence over `Address`, `Port` and `UnixSocket`.
-Relative certificate and socket paths resolve under the data root.
+Relative certificate, token and socket paths resolve under the data root.
 For settings such as `--storage-volume-size`, uppercase the name, replace
 hyphens with underscores and prepend `ZTBLOBD_`. For example,
 `ZTBLOBD_STORAGE_VOLUME_SIZE=512MiB` sets the target size. A comma-separated
@@ -371,6 +371,19 @@ readers or backups finish.
 Omit `--wait` to return as soon as the checkpoint starts. Use
 `ztblobd maintenance --help` for merge, wait and cancellation commands.
 See the [full command and API comparison](storage.md#storage-maintenance).
+
+### Metrics
+
+Set `MetricsListen` to serve [Prometheus metrics](metrics.md) at `/metrics`.
+The endpoint is off by default. Outside loopback it requires TLS and a token.
+
+```sh
+ztblobd run --data "$HOME/ztblob" --metrics-listen 127.0.0.1:9780
+curl http://127.0.0.1:9780/metrics
+```
+
+For an installed instance, add the setting to `ztblobd.json` in its data root
+and restart the instance.
 
 ### TLS
 

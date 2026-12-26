@@ -1,6 +1,6 @@
 # Client guide
 
-[Overview](../README.md) · [Feature matrix](feature-matrix.md) · [Daemon](ztblobd.md) · [Storage](storage.md)
+[Overview](../README.md) · [Feature matrix](feature-matrix.md) · [Daemon](ztblobd.md) · [Storage](storage.md) · [Metrics](metrics.md)
 
 The [public interfaces](../src/ZoneTree.BlobStorage/IBlobStorage.cs) define
 the storage operations. These examples use a new container on a local server.

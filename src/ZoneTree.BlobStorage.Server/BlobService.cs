@@ -8,14 +8,31 @@ internal enum BlobTarget { None, Named, Store, Write }
 
 internal readonly record struct BlobRequest(BlobSession Session, string Name, BlobContainerStore Store, (long Id, BlobPieceWriter Writer) Write);
 
+/// <summary>An operation the server answers, and the counts of its requests.</summary>
+internal sealed record BlobOperation(string Name, Func<BlobSession, SocketRequest, CancellationToken, ValueTask<SocketResponse>> Invoke)
+{
+  internal readonly OperationCounts Counts = new(Name);
+}
+
 internal sealed class BlobService
 {
   readonly BlobDatabase database;
-  readonly Dictionary<(string Service, string Name), Func<BlobSession, SocketRequest, CancellationToken, ValueTask<SocketResponse>>> operations = new();
+  readonly Dictionary<(string Service, string Name), BlobOperation> operations = new();
+  readonly BlobOperation unknown = new("unknown", static (_, _, _) =>
+      ValueTask.FromResult(SocketResponse.Failed(SocketProtocolError.UnsupportedOperation, "Unknown blob request.")));
 
-  internal BlobService(BlobDatabase database, BlobUsers users)
+  internal BlobOperation Drain { get; }
+
+  /// <summary>The counts of every operation, those of the names the server does not know under one.</summary>
+  internal IEnumerable<OperationCounts> Counts => operations.Values.Append(unknown).Distinct().Select(static operation => operation.Counts);
+
+  internal BlobService(BlobDatabase database, BlobUsers users, Func<BlobSession, SocketRequest, Task<SocketResponse>> drain)
   {
     this.database = database;
+    Drain = new(WireBlobCalls.Drain.Name, (session, request, _) => new(drain(session, request)));
+    operations.Add((WireBlobCalls.Drain.Service, WireBlobCalls.Drain.Name), Drain);
+    foreach (var stream in new[] { WireBlobs.ReadExtent, WireBlobs.DownloadMany })
+      operations.Add((WireBlobs.Service, stream), new(stream, unknown.Invoke));
     Serve(WireMaintenance.Status, BlobTarget.None, null, (request, _, token) => request.Session.Admin
         ? database.Maintenance.StatusAsync(token) : throw new UnauthorizedAccessException("Maintenance requires administrator access."));
     ServeStep(WireMaintenance.Execute, BlobTarget.None, null, (request, operation, token) => request.Session.Admin
@@ -168,12 +185,10 @@ internal sealed class BlobService
 
   }
 
-  internal ValueTask<SocketResponse> InvokeAsync(BlobSession session, SocketRequest request, CancellationToken token)
-      => operations.TryGetValue((request.Service, request.Operation), out var operation)
-          ? operation(session, request, token)
-          : ValueTask.FromResult(SocketResponse.Failed(SocketProtocolError.UnsupportedOperation, "Unknown blob request."));
+  /// <summary>The operation a request names, or one that refuses it.</summary>
+  internal BlobOperation Find(string service, string name) => operations.GetValueOrDefault((service, name), unknown);
 
-  internal SocketStreamResponse OpenStream(BlobSession session, SocketStreamRequest request)
+  internal SocketStreamResponse OpenStream(BlobSession session, SocketStreamRequest request, StreamCount count)
   {
     if (request.Service != WireBlobs.Service || request.Operation is not (WireBlobs.ReadExtent or WireBlobs.DownloadMany))
       throw new InvalidOperationException("Unknown stream.");
@@ -187,12 +202,13 @@ internal sealed class BlobService
       if (names.Contains(null))
         throw new ArgumentNullException(nameof(request), "A batch download names no blob.");
       // The stream reads records as it goes, so it holds the store until it ends.
-      return SocketStreamResponse.Success(new BlobBatchStream(container.Store, container.Store.Acquire(), names, session.Activity));
+      return SocketStreamResponse.Success(new BlobBatchStream(container.Store, container.Store.Acquire(), names, session.Activity, count));
     }
     using var lease = container.Store.Acquire();
-    var (key, writeId, index, extent, offset, count) = BlobExtentReadRequest.ReadFields(ref reader);
+    var (key, writeId, index, extent, offset, length) = BlobExtentReadRequest.ReadFields(ref reader);
     reader.EnsureEnd();
-    return SocketStreamResponse.Success(BlobExtentStream.Open(database.Volumes, container.Item.Id, key, writeId, index, extent, offset, count, session.Activity));
+    return SocketStreamResponse.Success(BlobExtentStream.Open(database.Volumes, container.Item.Id, key, writeId, index, extent, offset, length,
+        session.Activity, count));
   }
 
   void Serve<T, R>(WireCall<T, R> call, BlobTarget target, BlobPermissions? required, Func<BlobRequest, T, CancellationToken, Task<R>> handler)
@@ -200,7 +216,7 @@ internal sealed class BlobService
 
   void Register<T, R>(WireCall<T, R> call, BlobTarget target, BlobPermissions? required, Func<BlobRequest, T, CancellationToken, ValueTask<R>> handler)
   {
-    operations.Add((call.Service, call.Name), async (session, request, token) =>
+    var operation = new BlobOperation(call.Name, async (session, request, token) =>
     {
       var reader = new FormatReader(request.Payload);
       var streamed = request.Service == WireBlobs.UploadService;
@@ -250,8 +266,9 @@ internal sealed class BlobService
       }
       finally { slots?.Release(); }
     });
+    operations.Add((call.Service, call.Name), operation);
     if (call.Content != null)
-      operations.Add((WireBlobs.UploadService, call.Name), operations[(call.Service, call.Name)]);
+      operations.Add((WireBlobs.UploadService, call.Name), operation);
   }
 
   void ServeNow<T, R>(WireCall<T, R> call, BlobTarget target, BlobPermissions? required, Func<BlobRequest, T, R> handler)

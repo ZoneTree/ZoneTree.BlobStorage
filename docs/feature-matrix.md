@@ -1,6 +1,6 @@
 # Feature matrix
 
-[Overview](../README.md) · [Client guide](client.md) · [Daemon guide](ztblobd.md) · [Storage and recovery](storage.md) · [Build and release](releasing.md)
+[Overview](../README.md) · [Client guide](client.md) · [Daemon guide](ztblobd.md) · [Storage and recovery](storage.md) · [Metrics](metrics.md) · [Build and release](releasing.md)
 
 ZoneTree.BlobStorage runs on **one Linux server**. Both `ztblobd` and an embedded .NET 11 host run the same engine. One process owns the storage directory at a time. Multiple clients can connect concurrently.
 
@@ -21,6 +21,7 @@ Each column shows the **direct entry point**. A dash means that interface has no
 | [Manage live accounts](#accounts-and-sessions) | `IBlobUserManagement` | `IBlobUserManagement` | `user` subcommands |
 | [Recover a password offline](#accounts-and-sessions) | — | — | `user --user <name>` |
 | [Inspect usage and activity](#statistics-and-limits) | Container and server statistics | `ConnectionCount` | `status`, `logs` |
+| [Collect metrics](metrics.md) | — | `WriteMetrics`, meter `ZoneTree.BlobStorage.Server`, `ContainerMetrics` | `--metrics-listen`, `--metrics-token-file`, `--metrics-containers` |
 | [Create an online backup](#backup-and-restore) | `BackupAsync` | Via client | `backup` |
 | [Restore into a new directory](#backup-and-restore) | — | `RestoreAsync` | `restore` |
 | [Configure storage](storage.md#metadata-engine-settings) | — | `BlobStorageOptions` | `Storage`, `--storage-*`, `ZTBLOBD_STORAGE_*` |
@@ -160,6 +161,7 @@ Both `ZoneTreeBlobClient` and `ZoneTreeBlobServer` implement [`IBlobUserManageme
 | Container statistics | `GetStatisticsAsync` · Read | Current and staged blobs, logical bytes, stored volume bytes, history, pending part bytes and activity counters. |
 | Server statistics | `GetServerStatisticsAsync` · Server administrator | Containers, blobs, logical bytes, volume file sizes and volume I/O since startup. |
 | Metadata statistics | `Maintenance.GetStatusAsync` · Host or server administrator | Merge activity, records in memory and on disk, frozen segment count and per-bottom-segment record counts. |
+| [Metrics](metrics.md) | `/metrics` on `ztblobd`, `WriteMetrics`, .NET meter | Requests and latency by operation, connections, traffic, storage, disk flushes, maintenance and backups. Optionally each container. |
 | Connections and diagnostics | `ConnectionCount`, `Logger` | Embedded host access to authenticated connection count and server diagnostics. |
 | Byte quota | `MaximumBytes` | Sum of `Bytes`, `VersionBytes` and `UploadBytes`. Physical space can be reclaimed later. |
 | Object quota | `MaximumBlobs` | Current and staged blobs count. Earlier versions do not. |

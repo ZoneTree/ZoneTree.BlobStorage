@@ -121,6 +121,9 @@ internal sealed class BlobActivity
   int active;
   internal readonly Action Sent;
 
+  // Zero for an idle session that a drain ended, whose counter holds a sentinel.
+  internal int Active => Math.Max(0, Volatile.Read(ref active));
+
   internal BlobActivity() => Sent = End;
   internal void BeginDownload() => Interlocked.Increment(ref active);
   internal void End() => Interlocked.Decrement(ref active);

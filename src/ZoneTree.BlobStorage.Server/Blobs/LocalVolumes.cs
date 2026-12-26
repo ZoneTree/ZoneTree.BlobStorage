@@ -23,6 +23,9 @@ internal sealed class LocalVolumes : IDisposable
   /// <summary>The bytes of a volume's file as they are on disk; zero for none.</summary>
   internal long FileLength(long container, long number) => new FileInfo(PathOf(container, number)) is { Exists: true } file ? file.Length : 0;
 
+  /// <summary>The flushes of every volume.</summary>
+  internal FlushCounts Flushes { get; } = new("volume");
+
   internal long BytesWritten => Interlocked.Read(ref bytesWritten);
 
   internal long BytesRead => Interlocked.Read(ref bytesRead);
@@ -50,13 +53,13 @@ internal sealed class LocalVolumes : IDisposable
     var path = PathOf(container, number);
     return Database.FileStreamProvider.FileExists(path)
         ? OpenVolumes.GetOrAdd((container, number), new Lazy<BlobVolume>(
-            () => BlobVolume.Open(Database.FileStreamProvider, path, container, number, Database.Logger, OnDeleted)))
+            () => BlobVolume.Open(Database.FileStreamProvider, path, container, number, Database.Logger, OnDeleted, Flushes)))
         : null;
   }
 
   BlobVolume Create(long container, long number, long size)
       => Resolve(container, number, OpenVolumes.GetOrAdd((container, number), new Lazy<BlobVolume>(
-          () => BlobVolume.Create(Database.FileStreamProvider, DirectoryOf(container), container, number, size, OnDeleted))));
+          () => BlobVolume.Create(Database.FileStreamProvider, DirectoryOf(container), container, number, size, OnDeleted, Flushes))));
 
   // Open and create compete for the same entry. Only its winning factory runs.
   BlobVolume Resolve(long container, long number, Lazy<BlobVolume> opening)

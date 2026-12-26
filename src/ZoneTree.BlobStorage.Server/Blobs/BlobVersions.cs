@@ -235,7 +235,10 @@ internal sealed class BlobVersions(BlobStoreCore core) : BlobStorePart(core)
         }
       }
       foreach (var key in expired)
+      {
         Core.Apply(new BlobChanges().Delete(key));
+        Interlocked.Increment(ref Blobs.Work.ExpiredVersions);
+      }
       return expired.Count == ExpiryBatch;
     }
   }

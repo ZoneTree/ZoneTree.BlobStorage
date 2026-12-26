@@ -154,7 +154,7 @@ public sealed class OnlineUserTests
     var old = ZoneTreeBlobUser.Create("owner", Secret, isAdmin: true);
     var next = ZoneTreeBlobUser.Create("owner", "new", isAdmin: true);
     await using var stale = new BlobSession(old, 1);
-    var accounts = new BlobUsers(server.Database, [next], persist: false);
+    var accounts = new BlobUsers(server.Database, [next], persist: false, new());
     await Assert.ThrowsAsync<UnauthorizedAccessException>(() => accounts.ListAsync(stale, default));
     stale.Revoke();
     Assert.That(stale.TryUpdate(old, next), Is.False);

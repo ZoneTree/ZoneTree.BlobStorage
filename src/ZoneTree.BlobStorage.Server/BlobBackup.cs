@@ -83,6 +83,13 @@ internal sealed partial class BlobDatabase
       FileStreamProvider.SyncDirectory(pending);
       Directory.Move(pending, target);
       FileStreamProvider.SyncDirectory(root);
+      Interlocked.Increment(ref Work.Backups);
+      Interlocked.Exchange(ref Work.LastBackup, DateTimeOffset.UtcNow.ToUnixTimeSeconds());
+    }
+    catch
+    {
+      Interlocked.Increment(ref Work.FailedBackups);
+      throw;
     }
     finally
     {
@@ -90,6 +97,23 @@ internal sealed partial class BlobDatabase
         source.Dispose();
       if (Directory.Exists(pending))
         Directory.Delete(pending, recursive: true);
+    }
+  }
+
+  /// <summary>When the newest backup in the data directory completed, in seconds since 1970; zero for none.</summary>
+  static long LastBackup(string directory)
+  {
+    try
+    {
+      var root = new DirectoryInfo(Path.Combine(directory, "backups"));
+      return !root.Exists ? 0 : root.EnumerateDirectories().Where(static backup => backup.Name[0] != '.')
+          .Select(static backup => new FileInfo(Path.Combine(backup.FullName, "manifest"))).Where(static manifest => manifest.Exists)
+          .Select(static manifest => new DateTimeOffset(manifest.LastWriteTimeUtc).ToUnixTimeSeconds()).DefaultIfEmpty().Max();
+    }
+    catch (Exception error) when (error is IOException or UnauthorizedAccessException)
+    {
+      // Backups are no part of the storage, which opens without them.
+      return 0;
     }
   }
 

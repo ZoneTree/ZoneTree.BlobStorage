@@ -13,6 +13,9 @@ internal sealed class BlobDamage(string container, IZoneTreeLogger logger)
   readonly ConcurrentDictionary<string, byte> Reported = new();
   readonly ConcurrentDictionary<string, byte[]> NotCounted = new();
 
+  /// <summary>The damaged records met that no write replaced or deleted.</summary>
+  internal int Count => Reported.Count;
+
   /// <summary>The keys of the damaged records whose bytes no count holds.</summary>
   internal byte[][] Uncounted => [.. NotCounted.Values];
 

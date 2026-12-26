@@ -55,7 +55,36 @@ internal sealed record DaemonConfig
   public int MaxConnections { get; init; } = 1024;
   public int MaxConcurrentHandlers { get; init; } = ZoneTreeBlobServerOptions.DefaultMaxConcurrentHandlers;
   public int MaxUploadsPerConnection { get; init; } = 128;
+  public string MetricsListen { get; init; }
+  public string MetricsTokenFile { get; init; }
+  public bool MetricsContainers { get; init; }
   public BlobStorageOptions Storage { get; init; } = new();
+
+  /// <summary>Where the daemon serves metrics; null for nowhere, which an empty setting asks for too.</summary>
+  /// <exception cref="ArgumentException">The endpoint is invalid, or open to a network without TLS and a token.</exception>
+  internal EndPoint MetricsEndPoint(string root)
+  {
+    if (string.IsNullOrWhiteSpace(MetricsListen))
+      return null;
+    if (!TryParseEndPoint(AbsoluteSocket(MetricsListen, root), out var endpoint, out var error, defaultPort: null))
+      throw new ArgumentException($"Metrics endpoint: {error}");
+    if (IsNetwork(endpoint) && (Certificate == null && TlsPfx == null || string.IsNullOrWhiteSpace(MetricsTokenFile)))
+      throw new ArgumentException($"{endpoint} is a network address. Metrics there require TLS and a token. " +
+          "Supply --tls-certificate, --tls-key and --metrics-token-file, or use a loopback address.");
+    return endpoint;
+  }
+
+  /// <summary>The token that requests for metrics need; null for none.</summary>
+  internal string ReadMetricsToken(string root)
+  {
+    if (string.IsNullOrWhiteSpace(MetricsTokenFile))
+      return null;
+    var token = File.ReadAllText(Path.GetFullPath(MetricsTokenFile, root)).TrimEnd('\r', '\n');
+    return token.Length != 0 && token.All(static c => c is > ' ' and < '\x7f') ? token
+        : throw new ArgumentException("The metrics token file needs a single line of printable ASCII without spaces.");
+  }
+
+  internal static bool IsNetwork(EndPoint endpoint) => endpoint is IPEndPoint ip && !IPAddress.IsLoopback(ip.Address);
 
   internal sealed record Pem(string Certificate, string Key);
   internal Pem Tls => Certificate == null ? null : new(Certificate, PrivateKey ?? Certificate);
@@ -88,19 +117,22 @@ internal sealed record DaemonConfig
     foreach (var endpoint in endpoints)
       if (ExposureError(endpoint, Certificate != null || TlsPfx != null) is { } problem)
         throw new ArgumentException(problem);
+    if (MetricsEndPoint(root) is { } metrics && endpoints.Any(endpoint => InstanceCatalog.Conflict(endpoint, metrics)))
+      throw new ArgumentException($"{metrics} is a blob listener. Choose another address for the metrics.");
     return [.. endpoints];
   }
 
   internal static string ExposureError(EndPoint endpoint, bool tls) =>
-      endpoint is IPEndPoint ip && !IPAddress.IsLoopback(ip.Address) && !tls
+      IsNetwork(endpoint) && !tls
           ? $"{endpoint} is a network address and requires TLS. Supply --tls-certificate and --tls-key."
           : null;
 
   /// <summary>
   /// An endpoint: <c>unix:/path</c> for a Unix socket; <c>host:port</c> for TCP, where the host is an IP address
-  /// (IPv6 in brackets), <c>localhost</c> or <c>*</c> (every address), and the port defaults to 7800.
+  /// (IPv6 in brackets), <c>localhost</c> or <c>*</c> (every address), and the port defaults to 7800
+  /// or, without a default, is required.
   /// </summary>
-  public static bool TryParseEndPoint(string text, out EndPoint endpoint, out string error)
+  public static bool TryParseEndPoint(string text, out EndPoint endpoint, out string error, int? defaultPort = DefaultPort)
   {
     endpoint = null;
     error = null;
@@ -130,7 +162,7 @@ internal sealed record DaemonConfig
       return true;
     }
     string host;
-    var port = DefaultPort;
+    var port = defaultPort ?? -1;
     string portText = null;
     if (text.StartsWith('['))
     {
@@ -149,7 +181,7 @@ internal sealed record DaemonConfig
       var colon = text.LastIndexOf(':');
       if (colon >= 0 && text.IndexOf(':') != colon)
       {
-        error = $"'{text}': write an IPv6 address in brackets, as [::1]:{DefaultPort}.";
+        error = $"'{text}': write an IPv6 address in brackets, as [::1]:{defaultPort ?? 9780}.";
         return false;
       }
       host = colon < 0 ? text : text[..colon];
@@ -159,6 +191,11 @@ internal sealed record DaemonConfig
     if (portText != null && (!int.TryParse(portText, NumberStyles.None, CultureInfo.InvariantCulture, out port) || port > IPEndPoint.MaxPort))
     {
       error = $"'{text}' has no port from 0 to 65535.";
+      return false;
+    }
+    if (port < 0)
+    {
+      error = $"'{text}' names no port.";
       return false;
     }
     IPAddress address;

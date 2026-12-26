@@ -11,14 +11,22 @@ internal sealed class BlobDatabaseMaintenance(BlobDatabase database)
   void Enter(CancellationToken token)
   {
     token.ThrowIfCancellationRequested();
+    ObjectDisposedException.ThrowIf(!TryEnter(), this);
+  }
+
+  /// <summary>Keeps the database open until <see cref="Leave"/>; false once it closes.</summary>
+  internal bool TryEnter()
+  {
     lock (lifetime)
     {
-      ObjectDisposedException.ThrowIf(closing, this);
+      if (closing)
+        return false;
       ++active;
+      return true;
     }
   }
 
-  void Leave()
+  internal void Leave()
   {
     lock (lifetime)
       if (--active == 0 && closing)
@@ -44,14 +52,16 @@ internal sealed class BlobDatabaseMaintenance(BlobDatabase database)
   internal Task<BlobMaintenanceStatus> StatusAsync(CancellationToken token)
   {
     Enter(token);
-    try
-    {
-      var tree = database.Metadata.Tree.Maintenance;
-      return Task.FromResult(new BlobMaintenanceStatus(tree.IsMerging || tree.IsBottomSegmentsMerging,
-          tree.InMemoryRecordCount, tree.ReadOnlySegmentsCount, tree.DiskSegment.Length,
-          tree.BottomSegments.Select(segment => segment.Length).ToArray()));
-    }
+    try { return Task.FromResult(Status()); }
     finally { Leave(); }
+  }
+
+  /// <summary>The state of the metadata tree, for a caller that entered.</summary>
+  internal BlobMaintenanceStatus Status()
+  {
+    var tree = database.Metadata.Tree.Maintenance;
+    return new(tree.IsMerging || tree.IsBottomSegmentsMerging, tree.InMemoryRecordCount, tree.ReadOnlySegmentsCount,
+        tree.DiskSegment.Length, tree.BottomSegments.Select(segment => segment.Length).ToArray());
   }
 
   internal async Task ExecuteAsync(MaintenanceRequest request, CancellationToken token)

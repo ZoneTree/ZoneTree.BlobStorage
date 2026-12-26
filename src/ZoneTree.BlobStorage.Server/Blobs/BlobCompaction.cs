@@ -40,6 +40,7 @@ internal sealed class BlobCompaction(BlobStoreCore core) : BlobStorePart(core)
     if (Volumes.Retire(number) == null)
       return false;
     await Records.SyncWalAsync().ConfigureAwait(false);
+    Interlocked.Increment(ref Blobs.Work.CompactedVolumes);
     return true;
   }
 
@@ -177,6 +178,7 @@ internal sealed class BlobCompaction(BlobStoreCore core) : BlobStorePart(core)
   {
     batch.Moves.Add(await CopyAsync(batch, volume, key, header, location, cancellationToken).ConfigureAwait(false));
     batch.Bytes += location.StoredLength;
+    Interlocked.Add(ref Blobs.Work.MovedBytes, location.StoredLength);
     if (batch.Bytes >= CompactionBatch)
       await PointAsync(batch, cancellationToken).ConfigureAwait(false);
   }

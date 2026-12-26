@@ -24,6 +24,8 @@ internal sealed class BlobExtentStream : Stream
   int bufferLength;
   int disposed;
   BlobActivity activity;
+  StreamCount count;
+  string failure;
 
   BlobExtentStream(LocalVolumes volumes, BlobVolume volume, byte[] key, Guid writeId, int index, BlobExtentLocation location, long offset, long count)
   {
@@ -38,7 +40,7 @@ internal sealed class BlobExtentStream : Stream
   }
 
   internal static BlobExtentStream Open(LocalVolumes volumes, long container, byte[] key, Guid writeId, int index, BlobExtentLocation location,
-      long offset, long count, BlobActivity activity = null)
+      long offset, long count, BlobActivity activity = null, StreamCount counted = default)
   {
     if (!BlobKeys.IsBlobKey(key))
       throw new ArgumentException("A read of an extent names the key its blob's extents name, as its layout gave it.", nameof(key));
@@ -49,7 +51,7 @@ internal sealed class BlobExtentStream : Stream
         ?? throw new BlobCorruptionException($"Missing volume {location.Volume} of container {container}.");
     if (!volume.TryAcquire())
       throw new BlobCorruptionException($"Volume {location.Volume} of container {container} is being deleted.");
-    return new BlobExtentStream(volumes, volume, key, writeId, index, location, offset, count) { activity = activity };
+    return new BlobExtentStream(volumes, volume, key, writeId, index, location, offset, count) { activity = activity, count = counted };
   }
 
   /// <summary>Reads a range of an extent and checks the blocks it is in.</summary>
@@ -122,7 +124,7 @@ internal sealed class BlobExtentStream : Stream
     }
     catch (Exception error) when (error is not SocketProtocolException and not OperationCanceledException)
     {
-      throw new SocketProtocolException(WireErrors.CodeOf(error), error.Message);
+      throw new SocketProtocolException(failure = WireErrors.CodeOf(error), error.Message);
     }
   }
 
@@ -152,7 +154,7 @@ internal sealed class BlobExtentStream : Stream
     }
     catch (Exception error) when (error is not SocketProtocolException and not OperationCanceledException)
     {
-      throw new SocketProtocolException(WireErrors.CodeOf(error), error.Message);
+      throw new SocketProtocolException(failure = WireErrors.CodeOf(error), error.Message);
     }
   }
 
@@ -222,6 +224,7 @@ internal sealed class BlobExtentStream : Stream
     {
       Volume.Release();
       activity?.End();
+      count.End(failure, position >= End);
       if (buffer != null)
         ArrayPool<byte>.Shared.Return(buffer);
       buffer = null;

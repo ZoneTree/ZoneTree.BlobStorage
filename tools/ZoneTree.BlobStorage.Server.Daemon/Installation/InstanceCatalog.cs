@@ -136,7 +136,12 @@ static class InstanceCatalog
     using var reader = new StreamReader(stream);
     var config = JsonSerializer.Deserialize(reader.ReadToEnd(), ConfigJson.FileModel)
         ?? throw new InvalidDataException("Empty daemon configuration.");
-    return config.Addresses(Path.GetDirectoryName(path));
+    var root = Path.GetDirectoryName(path);
+    var addresses = config.Addresses(root);
+    // Another instance cannot take the address of the metrics either.
+    if (config.MetricsEndPoint(root) is { } metrics)
+      addresses.Add(DaemonConfig.Describe(metrics));
+    return addresses;
   }
 
   static List<EndPoint> Listeners(ServiceUnit unit, DaemonConfig model = null, bool allowSnapshot = false)

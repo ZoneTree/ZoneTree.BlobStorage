@@ -516,6 +516,19 @@ public sealed class ServiceTests
   }
 
   [Test]
+  public void TheMetricsAddressOfAnInstanceIsTaken()
+  {
+    Assert.That(Install("--no-start"), Is.Zero, output.ToString());
+    using var listener = new TcpListener(IPAddress.Loopback, 0);
+    listener.Start();
+    var config = unit.Root.ReadConfig() with { MetricsListen = listener.LocalEndpoint.ToString() };
+    File.WriteAllBytes(unit.Root.ConfigFile, System.Text.Json.JsonSerializer.SerializeToUtf8Bytes(config, ConfigJson.FileModel));
+    var error = Assert.Throws<ArgumentException>(() => InstanceCatalog.CheckListeners(host, unit, null,
+        new CliTerminal(output, output, null, null, false, false), starting: true));
+    Assert.That(error.Message, Does.Contain($"Listener {listener.LocalEndpoint} is in use"));
+  }
+
+  [Test]
   public void WizardRechecksExistingSettingsWithoutReplacingThem()
   {
     using var listener = new TcpListener(IPAddress.Loopback, 0);

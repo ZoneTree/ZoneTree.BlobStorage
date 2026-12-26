@@ -38,7 +38,7 @@ internal sealed class BlobVolume
   int closed;
 
   BlobVolume(VolumeFile file, string path, long containerId, long number, long size, long written, bool startSealed,
-      Action<BlobVolume> deleted)
+      Action<BlobVolume> deleted, FlushCounts flushes)
   {
     File = file;
     Path = path;
@@ -49,7 +49,7 @@ internal sealed class BlobVolume
     allocated = file.Length;
     sealedFlag = startSealed;
     Deleted = deleted;
-    Flusher = new FlushCoalescer(file.Flush);
+    Flusher = new FlushCoalescer(file.Flush, flushes);
   }
 
   internal long ContainerId { get; }
@@ -91,7 +91,7 @@ internal sealed class BlobVolume
 
   /// <summary>Creates a volume to write: its file with its header durable, and its name in the directory.</summary>
   internal static BlobVolume Create(IFileStreamProvider files, string directory, long containerId, long number, long size,
-      Action<BlobVolume> deleted)
+      Action<BlobVolume> deleted, FlushCounts flushes = null)
   {
     var path = System.IO.Path.Combine(directory, FileName(number));
     var file = VolumeFile.Open(files, path, create: true);
@@ -100,7 +100,7 @@ internal sealed class BlobVolume
       file.WriteAt(0, Header(containerId, number, size));
       file.Flush();
       files.SyncDirectory(directory);
-      return new BlobVolume(file, path, containerId, number, size, HeaderSize, startSealed: false, deleted);
+      return new BlobVolume(file, path, containerId, number, size, HeaderSize, startSealed: false, deleted, flushes);
     }
     catch
     {
@@ -113,7 +113,7 @@ internal sealed class BlobVolume
   /// Opens an existing volume. If the header is damaged, extents can still be read using their checksums.
   /// </summary>
   internal static BlobVolume Open(IFileStreamProvider files, string path, long containerId, long number, IZoneTreeLogger logger,
-      Action<BlobVolume> deleted)
+      Action<BlobVolume> deleted, FlushCounts flushes = null)
   {
     var file = VolumeFile.Open(files, path, create: false);
     try
@@ -130,7 +130,7 @@ internal sealed class BlobVolume
       if (!valid)
         logger.LogWarning($"The header of blob volume '{path}' cannot be read; its extents are read by their own checksums.");
       var size = valid ? BinaryPrimitives.ReadInt64LittleEndian(header.AsSpan(32)) : Math.Max(length, HeaderSize);
-      return new BlobVolume(file, path, containerId, number, size, Math.Max(length, HeaderSize), startSealed: false, deleted);
+      return new BlobVolume(file, path, containerId, number, size, Math.Max(length, HeaderSize), startSealed: false, deleted, flushes);
     }
     catch
     {
