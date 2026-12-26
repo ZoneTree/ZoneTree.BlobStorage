@@ -22,7 +22,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: ${{ fromJSON(inputs.release && '["ubuntu-24.04", "ubuntu-24.04-arm"]' || '["ubuntu-24.04"]') }}
+        os: ${{ fromJSON(inputs.release && '["ubuntu-26.04", "ubuntu-26.04-arm"]' || '["ubuntu-26.04"]') }}
     runs-on: ${{ matrix.os }}
     timeout-minutes: 45
     steps:
@@ -30,7 +30,7 @@ jobs:
       - uses: actions/setup-dotnet@v6
         with:
           dotnet-version: 11.0.x
-      - run: sudo apt-get update && sudo apt-get install -y clang zlib1g-dev
+      - run: sudo apt-get update && sudo apt-get install -y clang
       - name: Build and audit direct and transitive dependencies
         run: dotnet build -c Release -warnaserror -p:NuGetAuditMode=all
       - name: Check for newer stable versions of direct dependencies

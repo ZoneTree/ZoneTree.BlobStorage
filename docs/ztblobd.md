@@ -10,7 +10,7 @@ version, download the standalone Linux archive from
 or install the native tool with the .NET 11 SDK.
 
 ```sh
-dotnet tool install --global ZoneTree.BlobStorage.Server.Daemon --framework net11.0
+dotnet tool install --global ZoneTree.BlobStorage.Server.Daemon
 ztblobd --version
 ztblobd --help
 ztblobd help install
@@ -217,7 +217,7 @@ First [back up](backup.md) each instance, preferably to another disk or machine.
 Each system service keeps its own executable until you upgrade that instance.
 
 ```sh
-dotnet tool update --global ZoneTree.BlobStorage.Server.Daemon --framework net11.0
+dotnet tool update --global ZoneTree.BlobStorage.Server.Daemon
 ztblobd --version
 ztblobd instances
 ztblobd upgrade --name media --dry-run

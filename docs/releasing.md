@@ -5,7 +5,7 @@
 ## Verify a release locally
 
 Use Linux x64 or Arm64, the latest stable .NET 11 SDK satisfying
-[global.json](../global.json), Clang, zlib development headers, Bash,
+[global.json](../global.json), Clang, Bash,
 `file`, `unzip` and GNU core utilities. Run these commands from the repository root.
 Use a fresh output directory and package cache when retesting the same version.
 
@@ -47,7 +47,7 @@ runs manually. Pushing a commit starts ordinary CI only.
    version. Commit the change and push the release commit.
 2. In **Actions → Publish NuGet Packages → Run workflow**, select the release
    ref and leave **publish** off. Check both architectures and download
-   `packages-ubuntu-24.04` and `packages-ubuntu-24.04-arm` to inspect the
+   `packages-ubuntu-26.04` and `packages-ubuntu-26.04-arm` to inspect the
    results. This run skips NuGet authentication, package pushes and tagging.
 3. Verify that the publishing account has a NuGet.org trusted publishing
    policy for GitHub owner `ZoneTree`, repository `ZoneTree.BlobStorage`

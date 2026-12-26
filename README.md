@@ -52,7 +52,7 @@ the ZoneTree blob protocol.
 
 ## Start a server
 
-From source, use the .NET 11 SDK, Clang and zlib development headers.
+From source, use the .NET 11 SDK and Clang.
 On a Linux x64 host, run the following from the repository root.
 Use `linux-arm64` on Arm64.
 
@@ -62,7 +62,7 @@ export PATH="$PWD/artifacts/daemon:$PATH"
 ```
 
 For a published release, install the native tool with
-`dotnet tool install --global ZoneTree.BlobStorage.Server.Daemon --framework net11.0`
+`dotnet tool install --global ZoneTree.BlobStorage.Server.Daemon`
 or download a standalone archive from [Releases](https://github.com/ZoneTree/ZoneTree.BlobStorage/releases).
 
 ```sh

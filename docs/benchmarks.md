@@ -10,7 +10,7 @@ on a loopback port with generated credentials and removes its data on exit.
 ./scripts/benchmark.sh --help
 ```
 
-Use Linux x64 or Arm64 with the .NET 11 SDK, Clang, zlib development headers,
+Use Linux x64 or Arm64 with the .NET 11 SDK, Clang,
 Bash, `file` and `findmnt`. The script prints timings and saves a timestamped
 CSV in `artifacts/benchmarks/`. Use `--output path.csv` to select a new file.
 Set `ArtifactsPath` to an absolute directory to put builds and the temporary

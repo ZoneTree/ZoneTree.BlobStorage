@@ -16,7 +16,7 @@ for id in ZoneTree.BlobStorage ZoneTree.BlobStorage.Client ZoneTree.BlobStorage.
 done
 dotnet pack "$root/tools/$tool" -c Release --no-restore -warnaserror -o "$out/feed"
 echo '<configuration><packageSources><clear/><add key="local" value="feed"/></packageSources></configuration>' > "$out/daemon.config"
-dotnet tool install --framework net11.0 --tool-path "$out/installed" --configfile "$out/daemon.config" --version "$version" "$tool"
+dotnet tool install --tool-path "$out/installed" --configfile "$out/daemon.config" --version "$version" "$tool"
 daemon="$out/installed/ztblobd"
 file -L "$daemon" | grep 'ELF'
 "$daemon" --version | grep -F "ztblobd $version "
