@@ -35,7 +35,7 @@ public sealed partial class ZoneTreeBlobClient
   readonly UploadStreams uploads;
   internal SocketPeer Peer { get; }
   internal BackgroundWork Work { get; } = new("blob client", new ConsoleLogger(), TimeSpan.FromSeconds(10));
-  /// <summary>The batches that batch downloads may read ahead of their callers, all together.</summary>
+  /// <summary>The requests that batch downloads and batch uploads may have under way beyond the first of each, all together.</summary>
   internal SemaphoreSlim BatchesAhead { get; } = new(16);
   int disposed;
 

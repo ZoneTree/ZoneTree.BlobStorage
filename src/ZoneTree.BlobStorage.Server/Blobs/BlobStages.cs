@@ -35,7 +35,7 @@ internal sealed class BlobStages : BlobStorePart
     Core.ThrowUnlessWritable();
     BlobNames.ValidateStage(options);
     var key = BlobKeys.OfStage(Guid.NewGuid());
-    var record = await Writes.StoreAsync(key, options, checksum, content, NewLink(Options, DateTime.UtcNow.Ticks), cancellationToken)
+    var record = await Writes.StoreAsync(key, options, checksum, content, NewLink(Options, DateTime.UtcNow.Ticks), sync: true, cancellationToken)
         .ConfigureAwait(false);
     return StageOf(record, key);
   }

@@ -89,6 +89,15 @@ internal static class WireBlobCalls
       Properties,
       content: static x => x.Content, withContent: static (x, bytes) => x with { Content = bytes });
 
+  /// <summary>Stores many blobs, each on its own: the reply has an outcome for each, in their order.</summary>
+  internal static readonly WireCall<(int Count, ReadOnlyMemory<byte> Entries), WireUploadOutcome[]> PutMany = new(Service, WireBlobs.PutMany,
+      new WireFields<(int Count, ReadOnlyMemory<byte> Entries)>(static (writer, put) =>
+      {
+        writer.WriteVarUInt((ulong)put.Count);
+        writer.WriteBytes(put.Entries.Span);
+      }, static (ref FormatReader reader) => (reader.ReadInt(), reader.ReadBytes())), WireUploadOutcome.Fields,
+      content: static x => x.Entries, withContent: static (x, bytes) => x with { Entries = bytes });
+
   /// <exception cref="ArgumentNullException">The request names no blob.</exception>
   internal static readonly WireCall<string, BlobProperties> Head = new(Service, WireBlobs.Head,
       new WireFields<string>(static (writer, name) => writer.WriteString(name),

@@ -51,6 +51,12 @@ internal sealed class RemoteBlobContainer : IBlobContainer
     return (await Writer.WriteAsync(name, content, options, cancellationToken).ConfigureAwait(false)).Properties;
   }
 
+  public Task<IReadOnlyList<BlobProperties>> UploadManyAsync(IEnumerable<BlobUploadContent> blobs, CancellationToken cancellationToken = default)
+  {
+    ArgumentNullException.ThrowIfNull(blobs);
+    return new BlobBatchWriter(this, Writer).WriteAsync(blobs, cancellationToken);
+  }
+
   public async Task<BlobProperties> CopyAsync(string sourceName, string destinationName, BlobCopyOptions options = null,
       CancellationToken cancellationToken = default)
   {

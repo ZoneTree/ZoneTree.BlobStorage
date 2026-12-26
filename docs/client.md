@@ -77,6 +77,32 @@ needed. Starting another read on that stream while a read is pending throws
 `ReadAsync` in asynchronous code. Cancelling a pending read leaves its
 segment available for the next call.
 
+### Upload many small blobs
+
+Each `UploadAsync` call waits for its own reply, which limits the rate for
+small blobs. `UploadManyAsync` puts many of them in each request:
+
+```csharp
+try
+{
+    var stored = await files.UploadManyAsync(
+        records.Select(record => new BlobUploadContent($"records/{record.Id}", record.Bytes)));
+}
+catch (BlobUploadManyException error)
+{
+    foreach (var failed in error.Results.Where(result => result.Error != null))
+        Console.WriteLine($"{failed.Name}: {failed.Error.Message}");
+}
+```
+
+It returns the properties of the blobs in the order given. Each blob has its
+own options and is stored on its own, so the batch is not atomic. If some blobs
+fail, for example on a condition or a quota, the others are still stored and
+`BlobUploadManyException` reports the outcome of each. Blobs are stored in no
+particular order, so use each name once per call. Keep the bytes unchanged
+until the call ends. Blobs over 256 KiB go in requests of their own.
+The server must also support batch uploads, so upgrade it before its clients.
+
 ### Read many small blobs
 
 Each `DownloadAsync` call waits for its own reply, which limits the rate for

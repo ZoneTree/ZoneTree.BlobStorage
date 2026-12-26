@@ -26,7 +26,7 @@ internal sealed class BlobCopies(BlobStoreCore core, BlobVersions versions, Blob
       Conditions = options?.Conditions
     };
     if (record.IsInline)
-      return (await writes.StoreAsync(key, copied, WireBlobs.ChecksumText(record.Checksum), record.Bytes, link: null, cancellationToken)
+      return (await writes.StoreAsync(key, copied, WireBlobs.ChecksumText(record.Checksum), record.Bytes, link: null, sync: true, cancellationToken)
           .ConfigureAwait(false)).Properties(Name, key);
 
     var lease = Guid.NewGuid();
@@ -45,7 +45,7 @@ internal sealed class BlobCopies(BlobStoreCore core, BlobVersions versions, Blob
         for (var index = 0; index < extents.Length; ++index)
           extents[index] = await CopyExtentAsync(store.Id, record.Extents[index], record.WriteId, index, key, writeId, index,
               holds, cancellationToken).ConfigureAwait(false);
-        return (await writes.CommitAsync(key, copied.Conditions, values with { Extents = extents }, cancellationToken).ConfigureAwait(false))
+        return (await writes.CommitAsync(key, copied.Conditions, values with { Extents = extents }, sync: true, cancellationToken).ConfigureAwait(false))
             .Properties(Name, key);
       }
       var parts = record.IsAppendBlob ? store.Downloads.AppendsOf(record) : record.Parts;
@@ -64,7 +64,7 @@ internal sealed class BlobCopies(BlobStoreCore core, BlobVersions versions, Blob
           Core.Apply(new BlobChanges().Put(BlobKeys.OfPart(writeId, summary.Number), part with { Extents = extents }));
         }
         values = record.IsAppendBlob ? values with { Appends = record.Appends } : values with { Parts = parts };
-        return (await writes.CommitAsync(key, copied.Conditions, values, cancellationToken).ConfigureAwait(false)).Properties(Name, key);
+        return (await writes.CommitAsync(key, copied.Conditions, values, sync: true, cancellationToken).ConfigureAwait(false)).Properties(Name, key);
       }
       catch
       {

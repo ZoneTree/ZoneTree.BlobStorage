@@ -58,6 +58,8 @@ internal sealed class BlobService
     // Blobs.
     Serve(Put, BlobTarget.Store, BlobPermissions.Write,
         (request, put, token) => request.Store.Writes.PutAsync(put.Name, put.Options, put.Checksum, put.Content, token));
+    Serve(PutMany, BlobTarget.Store, BlobPermissions.Write,
+        (request, put, token) => request.Store.Writes.PutManyAsync(WireUploadEntry.ReadAll(put.Count, put.Entries), token));
     ServeNow(Head, BlobTarget.Store, BlobPermissions.Read, (request, name) => request.Store.Writes.Head(BlobKeys.OfBlob(name)));
     Serve(Delete, BlobTarget.Store, BlobPermissions.Write,
         (request, delete, token) => request.Store.Writes.DeleteAsync(delete.Name, delete.Conditions, token));

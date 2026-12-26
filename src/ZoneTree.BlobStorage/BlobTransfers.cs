@@ -13,6 +13,18 @@ public sealed class BlobUploadOptions
   public BlobConditions Conditions { get; init; }
 }
 
+/// <summary>A blob of a batch upload.</summary>
+/// <param name="Name">The blob's name.</param>
+/// <param name="Content">The blob's bytes, which stay as they are until the batch upload ends.</param>
+/// <param name="Options">How the blob is uploaded; null for the defaults.</param>
+public readonly record struct BlobUploadContent(string Name, ReadOnlyMemory<byte> Content, BlobUploadOptions Options = null);
+
+/// <summary>What became of a blob of a batch upload.</summary>
+/// <param name="Name">The blob's name.</param>
+/// <param name="Properties">The properties of the blob stored; null if it was not.</param>
+/// <param name="Error">Why the blob was not stored, as <see cref="IBlobContainer.UploadAsync(string, ReadOnlyMemory{byte}, BlobUploadOptions, CancellationToken)"/> would throw it; null if it was.</param>
+public readonly record struct BlobUploadResult(string Name, BlobProperties Properties, Exception Error);
+
 /// <summary>How bytes are appended to an append blob.</summary>
 public sealed class BlobAppendOptions
 {

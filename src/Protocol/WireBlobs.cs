@@ -34,6 +34,7 @@ internal static class WireBlobs
   internal const string ListContainers = "blob.container.list";
   internal const string ContainerProperties = "blob.container.properties";
   internal const string Put = "blob.put";
+  internal const string PutMany = "blob.put.many";
   internal const string Head = "blob.head";
   internal const string Delete = "blob.delete";
   internal const string List = "blob.list";
@@ -85,7 +86,7 @@ internal static class WireBlobs
   /// <summary>The bytes after which one reply of a batch download ends. Its last blob can pass them.</summary>
   internal const int BatchBytes = 4 * 1024 * 1024;
 
-  /// <summary>The most blobs one batch download names.</summary>
+  /// <summary>The most blobs one request of a batch download or a batch upload names.</summary>
   internal const int MaximumBatchNames = 4096;
 
   /// <summary>

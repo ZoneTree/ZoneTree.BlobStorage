@@ -76,6 +76,18 @@ sealed class Benchmark(ZoneTreeBlobClient client, Process process, Process daemo
       if (opened.Content.Position != size)
         throw new InvalidDataException("Incomplete download.");
     });
+    // Each worker uploads new names as one call. Its blobs share requests, so they have no latency of their own.
+    var manyNames = Names("many", names.Length);
+    await MeasureAsync("upload-many", count, size, true, null, many: async indices =>
+    {
+      var expected = indices.Select(i => manyNames[i]).ToArray();
+      var stored = await files.UploadManyAsync(expected.Select(name => new BlobUploadContent(name, payload)));
+      if (stored.Count != expected.Length)
+        throw new InvalidDataException("Incomplete batch.");
+      for (var i = 0; i < expected.Length; ++i)
+        if (stored[i].Name != expected[i] || stored[i].Size != size)
+          throw new InvalidDataException("Unexpected blob in a batch.");
+    });
     // Each worker reads its share of the names as one enumeration. Its blobs share replies, so they have no latency of their own.
     await MeasureAsync("download-many", count, size, false, null, many: async indices =>
     {

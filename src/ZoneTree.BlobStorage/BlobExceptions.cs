@@ -22,3 +22,21 @@ public sealed class BlobUploadNotFoundException(string message = null) : ZoneTre
 
 /// <summary>A write would take a container past a bound of its quota; it changed no blob.</summary>
 public sealed class BlobQuotaExceededException(string message = null) : ZoneTreeException(message);
+
+/// <summary>A batch upload ended, and some of its blobs were not stored. The others were.</summary>
+public sealed class BlobUploadManyException : ZoneTreeException
+{
+  /// <summary>Creates the exception from what became of each blob, of which at least one has an error.</summary>
+  public BlobUploadManyException(IReadOnlyList<BlobUploadResult> results) : base(Describe(results)) => Results = results;
+
+  /// <summary>What became of each blob, in the order they were given.</summary>
+  public IReadOnlyList<BlobUploadResult> Results { get; }
+
+  static string Describe(IReadOnlyList<BlobUploadResult> results)
+  {
+    ArgumentNullException.ThrowIfNull(results);
+    var failed = results.Where(result => result.Error != null).ToArray();
+    return failed.Length == 0 ? "A batch upload failed."
+        : $"{failed.Length} of {results.Count} blobs were not uploaded. The first is '{failed[0].Name}': {failed[0].Error.Message}";
+  }
+}

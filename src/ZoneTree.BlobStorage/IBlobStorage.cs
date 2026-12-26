@@ -103,6 +103,20 @@ public interface IBlobContainer
       CancellationToken cancellationToken = default);
 
   /// <summary>
+  /// Uploads many blobs, and returns their properties in the same order. Small blobs share requests, which is many times
+  /// faster than an upload for each. The blobs are taken from the enumeration as the upload goes.
+  /// </summary>
+  /// <remarks>
+  /// Each blob is stored on its own, as an upload of it alone would be: the batch is not atomic, and a blob that fails
+  /// keeps no other from being stored. Blobs are stored in no particular order, so name each only once.
+  /// If the upload is cancelled or loses its connection, any of the blobs may have been stored.
+  /// </remarks>
+  /// <exception cref="ArgumentNullException">The blobs are null.</exception>
+  /// <exception cref="BlobUploadManyException">Some of the blobs were not stored. It has the outcome of each.</exception>
+  /// <exception cref="BlobContainerNotFoundException">The container was deleted.</exception>
+  Task<IReadOnlyList<BlobProperties>> UploadManyAsync(IEnumerable<BlobUploadContent> blobs, CancellationToken cancellationToken = default);
+
+  /// <summary>
   /// Downloads a blob, or a range of its bytes: the properties of the version it reads, and its content
   /// as a stream, which reads that version even if the blob changes meanwhile.
   /// </summary>

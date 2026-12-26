@@ -1,5 +1,7 @@
 using System.IO.Hashing;
+using PureGate.Socket.Protocol;
 using ZoneTree.BlobStorage.Protocol;
+using ZoneTree.Logging;
 
 namespace ZoneTree.BlobStorage.Server;
 
@@ -35,17 +37,65 @@ internal sealed class BlobWrites(BlobStoreCore core, BlobVersions versions) : Bl
   internal async Task<BlobProperties> PutAsync(string name, BlobUploadOptions options, string checksum, ReadOnlyMemory<byte> content,
       CancellationToken cancellationToken)
   {
+    var stored = await PutAsync(name, options, checksum, content, sync: true, cancellationToken).ConfigureAwait(false);
+    return stored.Properties(Name, name, null);
+  }
+
+  /// <summary>
+  /// Stores many blobs, each as a request of its own would: a blob that fails leaves the others as they are, and
+  /// its outcome says why. They run at once, so those in volumes share flushes, and share one sync of the WAL.
+  /// </summary>
+  /// <exception cref="BlobContainerNotFoundException">The container was deleted.</exception>
+  internal async Task<WireUploadOutcome[]> PutManyAsync(WireUploadEntry[] entries, CancellationToken cancellationToken)
+  {
+    var outcomes = new WireUploadOutcome[entries.Length];
+
+    async Task PutOneAsync(int index)
+    {
+      var (name, options, checksum, content) = entries[index];
+      try
+      {
+        var stored = await PutAsync(name, options, checksum, content, sync: false, cancellationToken).ConfigureAwait(false);
+        outcomes[index] = new(stored.Properties(null, null, null), null, null);
+      }
+      catch (Exception error) when (error is not (OperationCanceledException or BlobContainerNotFoundException))
+      {
+        var code = WireErrors.CodeOf(error);
+        var failed = code == SocketProtocolError.HandlerFailed;
+        if (failed)
+          Blobs.Logger.LogError($"Failed to store a blob of a batch in container '{Name}'.", error);
+        outcomes[index] = new(null, code, failed ? "Storage operation failed." : error.Message);
+      }
+    }
+
+    var running = new List<Task>();
+    for (var index = 0; index < entries.Length; ++index)
+    {
+      var put = PutOneAsync(index);
+      if (!put.IsCompletedSuccessfully)
+        running.Add(put);
+    }
+    // The contents are in the request's buffer, so every write ends before the request does.
+    await Task.WhenAll(running).ConfigureAwait(false);
+    await SyncIfFullAsync(cancellationToken).ConfigureAwait(false);
+    return outcomes;
+  }
+
+  async Task<BlobRecord> PutAsync(string name, BlobUploadOptions options, string checksum, ReadOnlyMemory<byte> content, bool sync,
+      CancellationToken cancellationToken)
+  {
     Core.ThrowUnlessWritable(name);
     BlobNames.ValidateUpload(options);
     // The conditions are checked before any bytes are stored, and again when the record is.
     var key = BlobKeys.OfBlob(name);
-    BlobStoreCore.Check(options?.Conditions, Core.FindReplaced(key, out _), key);
-    return (await StoreAsync(key, options, checksum, content, link: null, cancellationToken).ConfigureAwait(false)).Properties(Name, key);
+    if (options?.Conditions != null)
+      BlobStoreCore.Check(options.Conditions, Core.FindReplaced(key, out _), key);
+    return await StoreAsync(key, options, checksum, content, link: null, sync, cancellationToken).ConfigureAwait(false);
   }
 
-  /// <summary>Stores a blob and returns its record.</summary>
+  /// <summary>Stores a blob and returns its record. Without the sync, the caller applies the WAL sync policy.</summary>
   internal async Task<BlobRecord> StoreAsync(byte[] key, BlobUploadOptions options, string checksum, ReadOnlyMemory<byte> content, BlobLink? link,
-      CancellationToken cancellationToken)
+      bool sync, CancellationToken cancellationToken)
   {
     if (content.Length > WireBlobs.MaximumPieceBytes)
       throw new ArgumentException($"A blob in one request has at most {WireBlobs.MaximumPieceBytes} bytes.", nameof(content));
@@ -56,7 +106,7 @@ internal sealed class BlobWrites(BlobStoreCore core, BlobVersions versions) : Bl
     // The quota is checked before the bytes are stored; the admission of the record decides.
     Core.ThrowUnlessRoomFor(() => versions.PlanReplacing(key, values));
     if (content.Length <= Options.InlineSize)
-      return await CommitAsync(key, options?.Conditions, values with { Bytes = content.ToArray() }, cancellationToken).ConfigureAwait(false);
+      return await CommitAsync(key, options?.Conditions, values with { Bytes = content.ToArray() }, sync, cancellationToken).ConfigureAwait(false);
     // The volumes stay open until the record points at the extents, so compaction cannot retire them first.
     using var holds = new BlobVolumeHolds();
     var extents = new BlobExtentLocation[BlobExtentFormat.Extents(content.Length)];
@@ -67,13 +117,15 @@ internal sealed class BlobWrites(BlobStoreCore core, BlobVersions versions) : Bl
       var header = BlobExtentFormat.CreateHeader(key, writeId, index, payload.Span);
       extents[index] = await writer.AppendAsync(header, payload, holds, cancellationToken).ConfigureAwait(false);
     }
-    return await CommitAsync(key, options?.Conditions, values with { Extents = extents }, cancellationToken).ConfigureAwait(false);
+    return await CommitAsync(key, options?.Conditions, values with { Extents = extents }, sync, cancellationToken).ConfigureAwait(false);
   }
 
   /// <summary>
-  /// Replaces the current blob if the conditions hold and returns the new record.
+  /// Replaces the current blob if the conditions hold and returns the new record. Without the sync, the caller applies
+  /// the WAL sync policy.
   /// </summary>
-  internal async Task<BlobRecord> CommitAsync(byte[] key, BlobConditions conditions, BlobRecordValues values, CancellationToken cancellationToken)
+  internal async Task<BlobRecord> CommitAsync(byte[] key, BlobConditions conditions, BlobRecordValues values, bool sync,
+      CancellationToken cancellationToken)
   {
     BlobRecord stored;
     using (await Records.LockAsync(key, cancellationToken).ConfigureAwait(false))
@@ -84,10 +136,12 @@ internal sealed class BlobWrites(BlobStoreCore core, BlobVersions versions) : Bl
       stored = values.Build(existing);
       Core.Apply(versions.Replace(new BlobChanges(), key, existing, stored, stored.ModifiedTicks));
     }
-    await SyncIfFullAsync(cancellationToken).ConfigureAwait(false);
+    if (sync)
+      await SyncIfFullAsync(cancellationToken).ConfigureAwait(false);
     Counts.Uploaded(stored.Size);
     return stored;
   }
+
   /// <summary>Reads the properties of the blob under a key.</summary>
   /// <exception cref="BlobNotFoundException">No blob is under the key.</exception>
   internal BlobProperties Head(byte[] key)
