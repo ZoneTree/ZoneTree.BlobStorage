@@ -52,6 +52,24 @@ public sealed class StorageCoordinationTests
   }
 
   [Test]
+  public async Task BackgroundMaintenanceGoesOnAfterItsSyncFailed()
+  {
+    await using var host = await TestServer.StartAsync(root.FullName, new() { CompactionInterval = TimeSpan.FromMilliseconds(20) });
+    var metadata = host.Database.Metadata;
+    var syncs = metadata.Syncs;
+    var failures = 0;
+    metadata.Syncs = new FlushCoalescer(() =>
+    {
+      Interlocked.Increment(ref failures);
+      throw new IOException("Injected sync failure");
+    });
+    await TestServer.WaitUntilAsync(() => Volatile.Read(ref failures) >= 2);
+    metadata.Syncs = syncs;
+    var rounds = Interlocked.Read(ref host.Database.Work.Rounds);
+    await TestServer.WaitUntilAsync(() => Interlocked.Read(ref host.Database.Work.Rounds) >= rounds + 2);
+  }
+
+  [Test]
   public async Task CopyHoldsItsSourcePartsAndVolumesPastTheClientLeaseTimeout()
   {
     await using var host = await TestServer.StartAsync(root.FullName);

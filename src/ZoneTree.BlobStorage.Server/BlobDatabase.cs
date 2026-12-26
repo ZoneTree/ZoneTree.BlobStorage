@@ -358,8 +358,16 @@ internal sealed partial class BlobDatabase : IAsyncDisposable
       var now = Environment.TickCount64;
       var compact = now >= nextCompact;
       var sweep = now >= nextSweep;
-      if (compact || sweep)
-        await RunRoundAsync(token, compact ? VolumeCompaction.Automatic : VolumeCompaction.None, sweep).ConfigureAwait(false);
+      try
+      {
+        if (compact || sweep)
+          await RunRoundAsync(token, compact ? VolumeCompaction.Automatic : VolumeCompaction.None, sweep).ConfigureAwait(false);
+      }
+      catch (Exception error) when (!token.IsCancellationRequested)
+      {
+        // The disk may take the sync of the next round.
+        Logger.LogError("A maintenance round failed. The next one tries again.", error);
+      }
       if (compact)
         nextCompact = Environment.TickCount64 + compactInterval;
       if (sweep)
