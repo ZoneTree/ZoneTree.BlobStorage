@@ -328,12 +328,14 @@ public sealed class MetricsTests
   [Test]
   public async Task ConnectionsThatAreRefusedSayWhy()
   {
+    // A connection is counted just before its place is free, so the two that end first may still take theirs.
+    const int most = 3;
     await using var server = await ZoneTreeBlobServer.StartAsync(new()
     {
       DataDirectory = root.FullName,
       EndPoints = [new IPEndPoint(IPAddress.Loopback, 0)],
       Users = [ZoneTreeBlobUser.Create("ops", "secret", isAdmin: true)],
-      MaxConnections = 1
+      MaxConnections = most
     });
     var port = ((IPEndPoint)server.LocalEndPoints[0]).Port;
     ValueTask<ZoneTreeBlobClient> Login(string password) => ZoneTreeBlobClient.ConnectAsync(new() { UserName = "ops", Password = password, Port = port });
@@ -345,10 +347,25 @@ public sealed class MetricsTests
       await probe.ConnectAsync(IPAddress.Loopback, port);
     await TestServer.WaitUntilAsync(() => Refused("closed") == 1);
     await using var first = await Login("secret");
-    await Assert.CatchAsync(async () => await Login("secret"));
-    await TestServer.WaitUntilAsync(() => Refused("limit") >= 1);
+    var opened = 1;
+    var others = new List<ZoneTreeBlobClient>();
+    try
+    {
+      await Assert.CatchAsync(async () =>
+      {
+        for (; opened <= most; ++opened)
+          others.Add(await Login("secret"));
+      });
+      await TestServer.WaitUntilAsync(() => Refused("limit") >= 1);
+    }
+    finally
+    {
+      foreach (var other in others)
+        await other.DisposeAsync();
+    }
+    Assert.That(opened, Is.LessThanOrEqualTo(most));
     var samples = Collect(server);
-    Assert.That(samples["ztblob_connections_opened_total"], Is.EqualTo(1));
+    Assert.That(samples["ztblob_connections_opened_total"], Is.EqualTo(opened));
     Assert.That(samples["""ztblob_connections_refused_total{reason="login"}"""], Is.EqualTo(1));
     Assert.That(samples["ztblob_draining"], Is.Zero);
     await server.DrainAsync(TimeSpan.Zero);
