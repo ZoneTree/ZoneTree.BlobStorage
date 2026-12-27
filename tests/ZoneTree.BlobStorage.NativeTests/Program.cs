@@ -4,10 +4,8 @@ using ZoneTree.AbstractFileStream;
 using ZoneTree.BlobStorage.Server;
 using ZoneTree.Logging;
 
-[assembly: System.Runtime.Versioning.SupportedOSPlatform("linux")]
-
-if (!OperatingSystem.IsLinux() || RuntimeFeature.IsDynamicCodeSupported)
-  throw new PlatformNotSupportedException("Run the published Linux Native AOT executable.");
+if (RuntimeFeature.IsDynamicCodeSupported)
+  throw new PlatformNotSupportedException("Run the published Native AOT executable.");
 
 var directory = Directory.CreateTempSubdirectory("blob-volume-");
 try

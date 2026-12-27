@@ -37,6 +37,8 @@ export ZTBLOBD_PASSWORD_FILE=~/.config/media-password
 ztblobd blob list media
 ```
 
+In PowerShell, set a variable with `$env:ZTBLOBD_SERVER = "media.example.com"`.
+
 Make the password file with [`ztblobd protect-password`](ztblobd.md#password-files).
 
 ## Upload
@@ -58,6 +60,8 @@ Links, pipes and devices in a directory are not uploaded. The command says so,
 uploads the rest and returns 1. Empty directories are left out, as folders exist
 only through the blobs in them.
 
+On Windows, `\` in the path of a file becomes `/` in the name of its blob.
+
 ## Download
 
 ```sh
@@ -71,7 +75,8 @@ Ctrl+C keeps the file that was there.
 
 Files with the same name are replaced, unless you add `--skip-existing`. In a
 folder, a blob whose name cannot be a file, such as `a/../b`, is reported and left
-out.
+out. On Windows that includes names with characters such as `:` or `?`, and the
+second of two names that differ only in upper and lower case.
 
 ## Use pipes
 
@@ -108,6 +113,10 @@ ztblobd blob download media/dumps/shop-pg.sql - | psql shop_copy
 Give the password for an upload with a file or a variable, as standard input has
 the content. In a script, use `set -o pipefail` to notice an error on either
 side. If the first program fails, the upload still stores what it received.
+
+On Windows, PowerShell 7.4 or later and the Command Prompt pass such content on
+unchanged. Older versions of PowerShell, such as the one that comes with Windows,
+treat it as text and damage it. Name a file instead of using `-` there.
 
 ## List, copy, rename and delete
 

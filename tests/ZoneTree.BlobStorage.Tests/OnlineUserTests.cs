@@ -4,7 +4,6 @@ using ZoneTree.BlobStorage.Server.Daemon;
 
 namespace ZoneTree.BlobStorage.Server.Tests;
 
-[System.Runtime.Versioning.SupportedOSPlatform("linux")]
 public sealed class OnlineUserTests
 {
   DirectoryInfo root;
@@ -167,8 +166,7 @@ public sealed class OnlineUserTests
     var port = ((IPEndPoint)server.LocalEndPoints[0]).Port;
     File.WriteAllText(Path.Combine(root.FullName, "ztblobd.json"), $"{{\"Port\":{port}}}");
     var newPassword = Path.Combine(root.FullName, "new-password");
-    File.WriteAllText(newPassword, "separate-password\n");
-    File.SetUnixFileMode(newPassword, UnixFileMode.UserRead | UnixFileMode.UserWrite);
+    TestFiles.WritePrivate(newPassword, "separate-password\n");
     Task<int> Run(params string[] args) => Cli.RunAsync(["user", .. args, "--data", root.FullName, "--admin", "owner"],
         key => key == "ZTBLOBD_ADMIN_PASSWORD" ? Secret : null, default);
     Assert.That(await Run("create", "worker", "--password-file", newPassword, "--create-containers"), Is.Zero);

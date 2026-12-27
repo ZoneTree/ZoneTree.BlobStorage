@@ -1,11 +1,9 @@
 using System.Net;
-using System.Runtime.Versioning;
 using ZoneTree.BlobStorage.Client;
 using ZoneTree.BlobStorage.Server.Daemon;
 
 namespace ZoneTree.BlobStorage.Server.Tests;
 
-[SupportedOSPlatform("linux")]
 public sealed class BlobCommandTests
 {
   string directory;
@@ -56,7 +54,7 @@ public sealed class BlobCommandTests
     {
       Console.SetOut(standard);
       Console.SetError(error);
-      (output, errors) = (writer.ToString(), errorWriter.ToString());
+      (output, errors) = (writer.ToString().ReplaceLineEndings("\n"), errorWriter.ToString().ReplaceLineEndings("\n"));
     }
   }
 
@@ -74,25 +72,18 @@ public sealed class BlobCommandTests
   {
     foreach (var name in new[] { "photos/a.jpg", "photos/.hidden", "photos/2026/b c.jpg", "photos/2026/empty", "one.txt" })
       Write(name, name.EndsWith("empty") ? "" : name);
-    File.CreateSymbolicLink(Local("photos/link"), Local("one.txt"));
-    Directory.CreateSymbolicLink(Local("photos/loop"), Local("photos"));
 
     Assert.That(await RunAsync("blob", "upload", Local("one.txt"), "media", "--content-type", "text/plain", "--metadata", "team=a=b", "--metadata", "x="), Is.Zero, errors);
     var one = await media.GetPropertiesAsync("one.txt");
     Assert.That((one.ContentType, one.Metadata["team"], one.Metadata["x"]), Is.EqualTo(("text/plain", "a=b", "")));
     Assert.That(await RunAsync("blob", "upload", Local("one.txt"), "media/full/name"), Is.Zero, errors);
     Assert.That(await RunAsync("blob", "upload", Local("one.txt"), "media/folder/"), Is.Zero, errors);
-    // Links in a directory are reported, and the other files go up.
-    Assert.That(await RunAsync("blob", "upload", Local("photos"), "media/pics"), Is.EqualTo(1));
-    Assert.That(errors, Does.Contain("photos/link: It is a link").And.Contain("photos/loop: It is a link").And.Contain("2 files failed"));
+    Assert.That(await RunAsync("blob", "upload", Local("photos"), "media/pics"), Is.Zero, errors);
     Assert.That(output, Does.Contain("Uploaded 4 files"));
     Assert.That(await NamesAsync(), Is.EqualTo(new[] { "folder/one.txt", "full/name", "one.txt", "pics/.hidden", "pics/2026/b c.jpg", "pics/2026/empty", "pics/a.jpg" }));
-    // A link that is named is followed.
-    Assert.That(await RunAsync("blob", "upload", Local("photos/link"), "media/linked"), Is.Zero, errors);
-    Assert.That(await TextAsync("linked"), Is.EqualTo("one.txt"));
 
     Assert.That(await RunAsync("blob", "download", "media/pics/", Local("back")), Is.Zero, errors);
-    Assert.That(Directory.GetFiles(Local("back"), "*", SearchOption.AllDirectories).Select(file => Path.GetRelativePath(Local("back"), file)),
+    Assert.That(Directory.GetFiles(Local("back"), "*", SearchOption.AllDirectories).Select(file => Path.GetRelativePath(Local("back"), file).Replace('\\', '/')),
         Is.EquivalentTo(new[] { "a.jpg", ".hidden", "2026/b c.jpg", "2026/empty" }));
     Assert.That(File.ReadAllText(Local("back/2026/b c.jpg")), Is.EqualTo("photos/2026/b c.jpg"));
     Assert.That(await RunAsync("blob", "download", "media", Local("all")), Is.Zero, errors);
@@ -100,6 +91,42 @@ public sealed class BlobCommandTests
     Assert.That(await RunAsync("blob", "download", "media/full/name", Local("back")), Is.Zero, errors);
     Assert.That(await RunAsync("blob", "download", "media/full/name", Local("new/directory/file")), Is.Zero, errors);
     Assert.That(File.ReadAllText(Local("back/name")) + File.ReadAllText(Local("new/directory/file")), Is.EqualTo("one.txtone.txt"));
+  }
+
+  [Test]
+  public async Task LinksAreFollowedOnlyWhenNamed()
+  {
+    Write("photos/a.jpg");
+    Write("one.txt");
+    TestFiles.Link(Local("photos/link"), Local("one.txt"));
+    TestFiles.Link(Local("photos/loop"), Local("photos"));
+    // Links in a directory are reported, and the other files go up.
+    Assert.That(await RunAsync("blob", "upload", Local("photos"), "media/pics"), Is.EqualTo(1));
+    Assert.That(errors, Does.Contain($"{Path.Combine("photos", "link")}: It is a link").And.Contain($"{Path.Combine("photos", "loop")}: It is a link")
+        .And.Contain("2 files failed"));
+    Assert.That(await NamesAsync(), Is.EqualTo(new[] { "pics/a.jpg" }));
+    Assert.That(await RunAsync("blob", "upload", Local("photos/link"), "media/linked"), Is.Zero, errors);
+    Assert.That(await TextAsync("linked"), Is.EqualTo("one.txt"));
+
+    // A download writes through a link, and a device stays one.
+    var kept = Write("kept", "before");
+    TestFiles.Link(Local("alias"), kept);
+    Assert.That(await RunAsync("blob", "download", "media/linked", Local("alias")), Is.Zero, errors);
+    Assert.That((File.ReadAllText(kept), new FileInfo(Local("alias")).LinkTarget), Is.EqualTo(("one.txt", kept)));
+    if (!OperatingSystem.IsLinux())
+      return;
+    TestFiles.Link(Local("null"), "/dev/null");
+    Assert.That(await RunAsync("blob", "download", "media/linked", Local("null")), Is.Zero, errors);
+  }
+
+  [Test, Platform("Win")]
+  public async Task ADownloadOfAFolderRefusesNamesThatWindowsReadsAsOthers()
+  {
+    foreach (var name in new[] { "f/good", "f/NUL", "f/com1.txt", "f/dot.", "f/space ", "f/a:stream", "f/back\\slash", "f/what?", "f/Good" })
+      await media.UploadAsync(name, "text"u8.ToArray());
+    Assert.That(await RunAsync("blob", "download", "media/f/", Local("out")), Is.EqualTo(1));
+    Assert.That(errors, Does.Contain("8 files failed").And.Contain("in other upper and lower case"));
+    Assert.That(Directory.GetFileSystemEntries(Local("out")), Has.Length.EqualTo(1));
   }
 
   [Test]
@@ -143,9 +170,11 @@ public sealed class BlobCommandTests
     new Random(1).NextBytes(big);
     await media.UploadAsync("big", big);
     var damaged = 0;
-    foreach (var volume in Directory.GetFiles(host.ContainerDirectory("media"), "*", SearchOption.AllDirectories))
+    var volumes = Directory.GetFiles(host.ContainerDirectory("media"), "*", SearchOption.AllDirectories);
+    await host.StopAsync();
+    foreach (var volume in volumes)
     {
-      using var file = new FileStream(volume, FileMode.Open, FileAccess.ReadWrite, FileShare.ReadWrite);
+      using var file = File.Open(volume, FileMode.Open);
       var stored = new byte[file.Length];
       file.ReadExactly(stored);
       if (stored.AsSpan().IndexOf(big.AsSpan(2 * 1024 * 1024, 64)) is >= 0 and var at)
@@ -156,16 +185,10 @@ public sealed class BlobCommandTests
       }
     }
     Assert.That(damaged, Is.EqualTo(1));
+    await host.StartAgainAsync();
     Assert.That(await RunAsync("blob", "download", "media/big", kept), Is.EqualTo(1), "The damage went unseen.");
     Assert.That(File.ReadAllText(kept), Is.EqualTo("before"));
     Assert.That(Directory.GetFiles(directory, ".ztblobd-*", SearchOption.AllDirectories), Is.Empty);
-
-    // A link is written through, and a device stays one.
-    File.CreateSymbolicLink(Local("alias"), kept);
-    Assert.That(await RunAsync("blob", "download", "media/d/good", Local("alias")), Is.Zero, errors);
-    Assert.That((File.ReadAllText(kept), new FileInfo(Local("alias")).LinkTarget), Is.EqualTo(("text", kept)));
-    File.CreateSymbolicLink(Local("null"), "/dev/null");
-    Assert.That(await RunAsync("blob", "download", "media/d/good", Local("null")), Is.Zero, errors);
   }
 
   [Test]
@@ -256,7 +279,7 @@ public sealed class BlobCommandTests
   {
     var (key, newKey) = (BlobEncryptionKey.Create("2026"), BlobEncryptionKey.Create("2027"));
     foreach (var (name, value) in new[] { ("key", key), ("new", newKey) })
-      File.SetUnixFileMode(Write(name, value.Export() + "\n"), UnixFileMode.UserRead);
+      TestFiles.WritePrivate(Local(name), value.Export() + "\n");
     string[] keys = ["--key-file", Local("new"), "--key-file", Local("key"), "--name-key-file", Local("key")];
     Write("in/x/plain", "secret text");
     await media.WithEncryption(new BlobEncryptionOptions { Key = key, NameKey = key }).UploadAsync("old", "old text"u8.ToArray());
@@ -305,7 +328,7 @@ public sealed class BlobCommandTests
   {
     var port = ((IPEndPoint)host.Server.LocalEndPoints[0]).Port;
     Write("site/ztblobd.json", $$"""{"Address":"127.0.0.1","Port":{{port}}}""");
-    File.SetUnixFileMode(Write("password", "ops-secret-0123456789"), UnixFileMode.UserRead);
+    TestFiles.WritePrivate(Local("password"), "ops-secret-0123456789");
     Task<int> Run(Dictionary<string, string> environment, params string[] args) => Cli.RunAsync(["container", "list", .. args], environment.GetValueOrDefault, default);
     string[] login = ["--user", "ops", "--password-file", Local("password")];
     Assert.That(await Run([], ["--data", Local("site"), .. login]), Is.Zero);

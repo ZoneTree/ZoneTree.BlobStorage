@@ -2,7 +2,7 @@
   <PropertyGroup>
     <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
     <GenerateDocumentationFile>true</GenerateDocumentationFile>
-    <Description>Single-server blob storage for Linux.</Description>
+    <Description>Single-server blob storage for Linux and Windows.</Description>
   </PropertyGroup>
   <ItemGroup>
     <Using Include="ZoneTree.BlobStorage.Protocol" />

@@ -48,6 +48,8 @@ internal static class BackupNames
     ValidatePoint(name);
     if (TryParseAutomatic(name, out _))
       throw new ArgumentException("Backups without a name of their own are named like this. Choose another name.");
+    if (OperatingSystem.IsWindows() && LocalFiles.IsReservedOnWindows(name))
+      throw new ArgumentException("Windows cannot use this name for a file. Choose another name.");
   }
 
   internal static string Point(string name) => Points + name;

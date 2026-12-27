@@ -2,7 +2,7 @@
 
 [Overview](../README.md) · [Client guide](client.md) · [Daemon guide](ztblobd.md) · [Storage and recovery](storage.md) · [Backup and restore](backup.md) · [Client encryption](encryption.md) · [Metrics](metrics.md) · [Build and release](releasing.md)
 
-ZoneTree.BlobStorage runs on **one Linux server**. Both `ztblobd` and an embedded .NET 11 host run the same engine. One process owns the storage directory at a time. Multiple clients can connect concurrently.
+ZoneTree.BlobStorage runs on **one Linux or Windows server**. Both `ztblobd` and an embedded .NET 11 host run the same engine. One process owns the storage directory at a time. Multiple clients can connect concurrently.
 
 ## Where to find each feature
 
@@ -11,7 +11,7 @@ Each column shows the **direct entry point**. A dash means that interface has no
 | Capability | .NET client | Embedded server | `ztblobd` CLI |
 | --- | --- | --- | --- |
 | [Initialize storage](#hosting-and-connections) | — | `InitializeAsync` | `init` |
-| [Start and stop a host](#hosting-and-connections) | — | `StartAsync`, `DisposeAsync` | `run`, systemd |
+| [Start and stop a host](#hosting-and-connections) | — | `StartAsync`, `DisposeAsync` | `run`, systemd, Windows service |
 | [Graceful drain](ztblobd.md#graceful-drain) | `DrainAsync` | `DrainAsync`, `Drained`, `DrainTimeout` | `drain --timeout <seconds>` |
 | [Connect and authenticate](#hosting-and-connections) | `ConnectAsync` | Configure listeners | Configure listeners |
 | [Containers, permissions and quotas](#containers-and-access) | `IBlobStorage` | Via client | `container`, without quotas and retention |
@@ -29,7 +29,7 @@ Each column shows the **direct entry point**. A dash means that interface has no
 | [Configure storage](storage.md#metadata-engine-settings) | — | `BlobStorageOptions` | `Storage`, `--storage-*`, `ZTBLOBD_STORAGE_*` |
 | [Sync completed writes](storage.md#write-durability) | `client.SyncWalAsync()` | `server.SyncWalAsync()` | `sync-wal` |
 | [Storage maintenance](storage.md#storage-maintenance) | `client.Maintenance` | `server.Maintenance` | `checkpoint`, `compact`, `maintenance` |
-| [Install, operate and upgrade services](#linux-services-and-cli) | — | — | Named systemd instances |
+| [Install, operate and upgrade services](#services-and-cli) | — | — | Named systemd or Windows services |
 | [Packages and release verification](#packages-and-releases) | Client library | Server library | Native tool and archive |
 | [Scope and exclusions](#scope-and-exclusions) | ZoneTree blob protocol | Single owner | Single owner per root |
 
@@ -49,7 +49,7 @@ Each column shows the **direct entry point**. A dash means that interface has no
 | [Unencrypted TCP](ztblobd.md#anonymous-access-and-unencrypted-tcp) | `AllowUnencryptedTcp` on both ends | Explicitly allow plaintext on a trusted network. Login policy is independent. |
 | [Anonymous connections](client.md#anonymous-connections) | Server `AllowAnonymousAccess`, client `Anonymous` | Only `Everyone` grants apply. `AllowAnonymousContainerCreation` separately enables creating containers. |
 | [Mutual TLS](ztblobd.md#mutual-tls) | `TlsClientCertificateMode`, `TlsClientCertificateRoots`, `TlsClientCertificate` | Require a trusted client certificate. VerifyFull binds its name to the account. |
-| [Linux peer login](ztblobd.md#linux-peer-login) | `UnixPeerLogins`, `--unix-peer-logins` | Match the kernel peer UID to an enabled Linux-named account on Unix sockets. |
+| [Linux peer login](ztblobd.md#linux-peer-login) | `UnixPeerLogins`, `--unix-peer-logins` | Linux only. Match the kernel peer UID to an enabled Linux-named account on Unix sockets. |
 | Login | `UserName`, `Password`, `ConnectTimeout` | SCRAM-SHA-256 with a server signature, salted verifiers and per-name backoff after failures. The default client handshake timeout is 15 seconds. |
 | Concurrent operations | `ZoneTreeBlobClient`, `CancellationToken` | Share one client across concurrent calls. Dispose clients and download streams when finished. |
 | Capacity | `MaxConnections`, `MaxUploadsPerConnection` | Defaults to 1,024 connections per listener and a limit of 128 per connection for active piece writers and temporary uploads. |
@@ -167,7 +167,7 @@ Both `ZoneTreeBlobClient` and `ZoneTreeBlobServer` implement [`IBlobUserManageme
 - **Administrator protection** prevents deleting, disabling or demoting the last enabled administrator. When a caller revokes its own session, the client closes after acknowledgement.
 - **Embedded credentials** can be derived from a password with `ZoneTreeBlobUser.Create` or loaded from an external SCRAM verifier with `ZoneTreeBlobUser.FromCredential`.
 - **Persisted accounts** load by default when `ZoneTreeBlobServerOptions.Users` is omitted or null. A nonempty list overrides logins in memory for that run. An empty list requires anonymous access. Container grant changes remain durable in both modes.
-- **[Password files](ztblobd.md#password-files)** can be encrypted for one machine with `ztblobd protect-password`, by systemd and the TPM where available. `--for` makes one for the account of an installed service. Files that other users can read are refused.
+- **[Password files](ztblobd.md#password-files)** can be encrypted for one machine with `ztblobd protect-password`, by systemd and the TPM where available, or by Windows. `--for` makes one for the account of an installed service. Files that other users can read are refused.
 - **Password inputs** are separate. Online commands use `--admin-password-file` for the caller and `--password-file` for a new password. Environment variables, hidden prompts and redirected input are also supported.
 - **[Offline recovery](ztblobd.md#offline-recovery)** uses `ztblobd user --data <root> --user <name>` with the server stopped. This form resets a password or creates a regular login after administrator initialization.
 
@@ -234,9 +234,9 @@ Both `ZoneTreeBlobClient` and `ZoneTreeBlobServer` implement [`IBlobUserManageme
 | Reestablish access | `InitializeAsync` or `ztblobd restore --admin <name>` | The CLI initializes an administrator. Review restored grants before reusing case-sensitive names. |
 | Limits | — | No replication. The server encrypts nothing at rest. Use [client encryption](encryption.md) or an encrypted disk. A loss costs the writes since the last backup. Compacted volumes are sent again. |
 
-## Linux services and CLI
+## Services and CLI
 
-[Install a service](ztblobd.md#install-a-system-service) · [Control an instance](ztblobd.md#control-a-named-instance) · [Upgrade](ztblobd.md#upgrade) · [Configuration](ztblobd.md#configuration)
+[Install a service](ztblobd.md#install-a-system-service) · [Windows](ztblobd.md#windows) · [Control an instance](ztblobd.md#control-a-named-instance) · [Upgrade](ztblobd.md#upgrade) · [Configuration](ztblobd.md#configuration)
 
 Commands below follow `ztblobd`. Use `--name <instance>` for a managed system service. Separate instances have independent data directories, processes and endpoints.
 
@@ -248,16 +248,16 @@ Commands below follow `ztblobd`. Use `--name <instance>` for a managed system se
 | Inspect versions | `--version`, `version` | Displays daemon, server and engine versions. |
 | Configure a host | `init`, `run`, `--data`, `--config` | Flags override `ZTBLOBD_*` environment settings, then JSON. Restart for configuration changes. See the [editor schema](../schemas/ztblobd.schema.json). |
 | Install a system service | `install`, `--dry-run`, `--non-interactive` | Wizard or unattended setup with a preview, port and path checks, service account and executable location options. |
-| Adopt existing data | `install --data`, `--grant-data-access`, `--take-system-ownership` | Reuse existing settings and accounts. Review [directory and file ownership](ztblobd.md#reuse-existing-data) before granting access. |
+| Adopt existing data | `install --data`, `--grant-data-access`, `--take-system-ownership` (Linux) | Reuse existing settings and accounts. Review [directory and file ownership](ztblobd.md#reuse-existing-data) before granting access. |
 | Discover and inspect | `instances`, `status` | Inspect paths, versions, endpoints, startup modes and process state. |
 | Manage lifecycle | `start`, `stop`, `restart` | Start, drain and stop, or restart with current configuration. |
 | Control boot and manual startup | `autostart on`, `autostart off`, `--no-start`, `--no-autostart` | Choose initial behavior at install. Later boot preference changes leave the running process alone. |
 | Block or allow starts | `disable`, `enable` | Disabling stops the instance and blocks starts. Enabling restores eligibility and preserves the boot preference. |
-| Read the journal | `logs`, `logs --follow` | Show the last 50 entries or follow live output. |
+| Read the log | `logs`, `logs --follow` | Show the last 50 entries or follow live output, from the journal or the Windows Application log. |
 | Upgrade an instance | `upgrade`, `upgrade --dry-run` | Replace the installed executable. Check readiness for a running service and attempt executable rollback on failure. A stopped service stays stopped. |
 | Remove an instance | `uninstall`, `uninstall --purge` | Default removal keeps data. Purge requires interactive path confirmation and erases the root, including local backups. |
-| Run a per-user service | `--user-service` | Supports install, start, stop, restart, status and uninstall. Uses the original executable path. |
-| Activate through systemd sockets | [Service and socket templates](ztblobd.md#user-services-and-socket-activation) | Accept inherited listeners and send readiness and shutdown notifications. Authentication and TLS rules still apply. |
+| Run a per-user service | `--user-service` | Linux only. Supports install, start, stop, restart, status and uninstall. Uses the original executable path. |
+| Activate through systemd sockets | [Service and socket templates](ztblobd.md#user-services-and-socket-activation) | Linux only. Accept inherited listeners and send readiness and shutdown notifications. Authentication and TLS rules still apply. |
 
 ## Packages and releases
 
@@ -265,16 +265,16 @@ Commands below follow `ztblobd`. Use `--name <instance>` for a managed system se
 | --- | --- | --- |
 | Shared contracts | `ZoneTree.BlobStorage` | Interfaces, result types, permissions, options, limits and exceptions. |
 | Client and host libraries | `ZoneTree.BlobStorage.Client`, `ZoneTree.BlobStorage.Server` | .NET 11 APIs compatible with Native AOT. |
-| Native daemon | `ZoneTree.BlobStorage.Server.Daemon` | Tool selector for Linux x64 and Arm64. Standalone archives include the executable, schema, service templates and [MIT license](../LICENSE). |
+| Native daemon | `ZoneTree.BlobStorage.Server.Daemon` | Tool selector for Linux and Windows on x64 and Arm64. Standalone archives include the executable, schema, service templates and [MIT license](../LICENSE). |
 | Local verification | [Verification script](../scripts/verify-packages.sh) | Install from a local NuGet feed, preview installation and exercise a Native AOT application against the packaged daemon. |
-| Continuous integration | [Build and test workflow](../.github/workflows/dotnet.yml) | Library, package and native integration checks, including systemd service tests on a disposable runner. |
+| Continuous integration | [Build and test workflow](../.github/workflows/dotnet.yml) | Library, package and native integration checks, including real systemd and Windows services on disposable runners. |
 | Publishing | [Release workflow](../.github/workflows/publish-nuget.yml) · [Release guide](releasing.md) | Manual verification or publishing with NuGet trusted publishing, symbol packages, tagged GitHub releases and archive checksums. |
 
 ## Scope and exclusions
 
 | Area | Current boundary |
 | --- | --- |
-| Deployment | Linux x64 and Arm64. The project provides no Windows, macOS or Docker deployment package. |
+| Deployment | Linux and Windows on x64 and Arm64. The project provides no macOS or Docker deployment package. |
 | Availability | One owner per storage directory. No cluster membership, replica placement, replication or automatic failover. |
 | Protocol | Clients use the ZoneTree blob protocol over TCP or Unix sockets. No S3 or HTTP REST endpoint. |
 | Transactions | Multi-key blob operations use internal recovery intents. There is no public cross-store transaction or transactional linking of staged blobs to database rows. |

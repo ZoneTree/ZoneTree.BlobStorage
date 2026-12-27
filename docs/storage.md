@@ -11,7 +11,7 @@ write-ahead log (WAL). The file names below are relative to the daemon root.
 | Path | Contents |
 | --- | --- |
 | `ztblobd.json` | Listener, connection and storage settings |
-| `storage/metadata/` | Private ZoneTree directory (0700) containing the container catalog, persisted logins, blob metadata, history, uploads and small inline payloads |
+| `storage/metadata/` | Private ZoneTree directory (0700, or permissions for one account on Windows) containing the container catalog, persisted logins, blob metadata, history, uploads and small inline payloads |
 | `storage/blobs/<id>/` | Volume files containing larger payloads in checksummed extents |
 | `storage/backups/` | [Backups](backup.md), unless they have another location |
 

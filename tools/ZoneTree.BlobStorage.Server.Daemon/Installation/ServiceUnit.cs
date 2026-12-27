@@ -9,7 +9,7 @@ sealed record ServiceUnit(ServiceInstance Instance, string BinDir, string Data, 
   public const string LinuxUser = "ztblobd";
   const string Marker = "# Managed by ztblobd install ";
   public string InfoPath => Path.Combine(BinDir, "ztblobd.info");
-  public string Executable => Path.Combine(BinDir, "ztblobd");
+  public string Executable => Path.Combine(BinDir, OperatingSystem.IsWindows() ? "ztblobd.exe" : "ztblobd");
   public DataRoot Root => new(Data);
 
   public static string DirectoryPath(string value)

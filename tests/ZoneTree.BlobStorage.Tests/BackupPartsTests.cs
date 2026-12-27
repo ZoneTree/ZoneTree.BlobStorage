@@ -4,7 +4,6 @@ using ZoneTree.BlobStorage.Server.Daemon;
 
 namespace ZoneTree.BlobStorage.Server.Tests;
 
-[System.Runtime.Versioning.SupportedOSPlatform("linux")]
 public sealed class BackupPartsTests
 {
   const long MiB = 1024 * 1024;
@@ -141,7 +140,7 @@ public sealed class BackupPartsTests
     Assert.That(BackupRetention.Expired(new() { KeepLast = 1 }, names), Has.None.EqualTo("before-upgrade"));
   }
 
-  [Test]
+  [Test, Platform("Linux")]
   public void ABlockThatTheDiskLostIsDamage()
   {
     // Nothing is mapped at the start of a process, and its memory file fails that read as a disk does for a bad block.

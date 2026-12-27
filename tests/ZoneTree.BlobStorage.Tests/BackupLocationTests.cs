@@ -4,7 +4,6 @@ using ZoneTree.BlobStorage.Client;
 namespace ZoneTree.BlobStorage.Server.Tests;
 
 /// <summary>Backups to a directory and to another server, which share everything but the location.</summary>
-[System.Runtime.Versioning.SupportedOSPlatform("linux")]
 [TestFixture(false)]
 [TestFixture(true)]
 public sealed class BackupLocationTests(bool remote)
@@ -423,14 +422,13 @@ public sealed class BackupLocationTests(bool remote)
     await host.Storage.Backups.CreateAsync("first");
     var name = (await ObjectsAsync(BackupNames.Volumes)).First();
     var path = Path.Combine(Vault, "main", name);
-    File.Move(path, path + ".aside");
-    File.CreateSymbolicLink(path, path);
-    var error = await Assert.ThrowsAsync<IOException>(() => location.VerifyAsync());
-    Assert.That(error, Is.Not.InstanceOf<InvalidDataException>());
-    await Assert.ThatAsync(() => host.Storage.Backups.VerifyAsync(removeDamaged: true), Throws.Exception);
-    Assert.That(new FileInfo(path).LinkTarget, Is.EqualTo(path), "It must not be deleted.");
-    File.Delete(path);
-    File.Move(path + ".aside", path);
+    using (new FileStream(path, FileMode.Open, FileAccess.ReadWrite, FileShare.None))
+    {
+      var error = await Assert.ThrowsAsync<IOException>(() => location.VerifyAsync());
+      Assert.That(error, Is.Not.InstanceOf<InvalidDataException>());
+      await Assert.ThatAsync(() => host.Storage.Backups.VerifyAsync(removeDamaged: true), Throws.Exception);
+    }
+    Assert.That(File.Exists(path), Is.True, "It must not be deleted.");
     await host.Storage.Backups.VerifyAsync();
   }
 
@@ -485,7 +483,10 @@ public sealed class BackupLocationTests(bool remote)
 
   static void Copy(string from, string to)
   {
-    Directory.CreateDirectory(to, File.GetUnixFileMode(from));
+    if (LocalFiles.IsPrivateDirectory(from))
+      LocalFiles.CreatePrivateDirectory(to);
+    else
+      Directory.CreateDirectory(to);
     foreach (var file in Directory.EnumerateFiles(from))
       File.Copy(file, Path.Combine(to, Path.GetFileName(file)));
     foreach (var directory in Directory.EnumerateDirectories(from))

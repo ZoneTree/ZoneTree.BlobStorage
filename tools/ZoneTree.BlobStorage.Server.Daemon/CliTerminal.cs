@@ -34,7 +34,7 @@ sealed partial class CliTerminal(TextWriter output, TextWriter errors, Func<stri
       output.WriteLine($"  {Muted("╰")}  {subtitle}");
   }
 
-  const string ServicePlatform = "Linux / systemd";
+  static string ServicePlatform => OperatingSystem.IsWindows() ? "Windows" : "Linux / systemd";
 
   public void Header(string title)
   {
@@ -110,6 +110,8 @@ sealed partial class CliTerminal(TextWriter output, TextWriter errors, Func<stri
     return exitCode;
   }
 
+  const string OpenAsAdministrator = "Open PowerShell as Administrator and run the command there.";
+
   public int NeedsAdministrator(string command, string[] args, bool purge)
   {
     var ui = Diagnostics();
@@ -135,6 +137,8 @@ sealed partial class CliTerminal(TextWriter output, TextWriter errors, Func<stri
       return exitCode;
     if (command is "install" or "uninstall" or "upgrade")
       ui.Command("Preview", $"{Cli.Executable}{arguments} --dry-run");
+    if (OperatingSystem.IsWindows())
+      ui.Detail(OpenAsAdministrator);
     ui.Command(command == "uninstall" ? "Remove" : "Run", $"{Cli.Elevated}{arguments}");
     ui.Blank();
     return 1;
@@ -148,6 +152,8 @@ sealed partial class CliTerminal(TextWriter output, TextWriter errors, Func<stri
     ui.Note(reason);
     if (OfferSudo(ui, command, args) is { } exitCode)
       return exitCode;
+    if (OperatingSystem.IsWindows())
+      ui.Detail(OpenAsAdministrator);
     ui.Command("Run", $"{Cli.Elevated} {command}" + string.Concat(args.Select(static arg => " " + Cli.Quote(arg))));
     ui.Blank();
     return 1;
@@ -172,13 +178,13 @@ sealed partial class CliTerminal(TextWriter output, TextWriter errors, Func<stri
     var ui = Diagnostics();
     if (interactive && !Console.IsErrorRedirected)
       ui.Title();
-    var rid = "linux-" + RuntimeInformation.ProcessArchitecture.ToString().ToLowerInvariant();
+    var rid = (OperatingSystem.IsWindows() ? "win-" : "linux-") + RuntimeInformation.ProcessArchitecture.ToString().ToLowerInvariant();
     ui.Blank();
     ui.Note("Service installation and upgrades require the native ztblobd executable.");
     ui.Detail("Run these commands from the ZoneTree.BlobStorage.Server.Daemon project directory.");
     ui.Blank();
     ui.Command("Publish", $"dotnet publish -c Release -r {rid}");
-    var exe = "ztblobd";
+    var exe = OperatingSystem.IsWindows() ? "ztblobd.exe" : "ztblobd";
     ui.Command("Run", $"{Cli.Elevate}./bin/Release/net11.0/{rid}/publish/{exe} {command} {instance.Argument}");
     ui.Blank();
     return 1;
@@ -278,6 +284,13 @@ sealed partial class CliTerminal(TextWriter output, TextWriter errors, Func<stri
       throw new ArgumentException("--purge requires an interactive terminal to confirm the data directory.");
     if (Read("Type the directory to erase", Warning(data)) != data)
       throw new OperationCanceledException();
+  }
+
+  public string ServicePassword(string user)
+  {
+    if (!interactive)
+      throw new ArgumentException("Supply --service-password-file or ZTBLOBD_SERVICE_PASSWORD for the Windows service account.");
+    return readSecret(Prompt($"Windows password for {user}", Muted("(hidden)")));
   }
 
   public string Password(string user)

@@ -12,9 +12,8 @@ sealed partial class SystemFiles : IDisposable
   [LibraryImport("libc", EntryPoint = "fchownat", StringMarshalling = StringMarshalling.Utf8, SetLastError = true)]
   private static partial int ChangeOwner(SafeFileHandle fd, string path, uint owner, uint group, int flags);
 
-  public sealed record Entry(string Path, ulong Mount, ulong Inode, uint Owner, uint Group, ushort Mode);
-  readonly List<(SafeFileHandle Handle, Entry Before)> entries = [];
-  public Entry[] Snapshot() => entries.Select(e => e.Before).ToArray();
+  readonly List<(SafeFileHandle Handle, SystemFile Before)> entries = [];
+  public SystemFile[] Snapshot() => entries.Select(e => e.Before).ToArray();
 
   public static SystemFiles Open(DataRoot root)
   {
@@ -41,12 +40,12 @@ sealed partial class SystemFiles : IDisposable
     if (info.Mount != mount || (info.Mode & 0xf000) != 0x8000 || info.Links != 1)
       throw new IOException($"Refusing to transfer a link, mount or special file at {path}.");
     var handle = File.OpenHandle(DataDirectory.PathOf(pinned), FileMode.Open, FileAccess.Read, FileShare.ReadWrite);
-    entries.Add((handle, new Entry(path, info.Mount, info.Inode, info.Owner, info.Group, info.Mode)));
+    entries.Add((handle, new SystemFile(path, info.Mount, info.Inode, info.Owner, info.Group, info.Mode)));
   }
 
   public void Transfer(ServiceAccount account, Action verify)
   {
-    var changed = new Stack<(SafeFileHandle Handle, Entry Before)>();
+    var changed = new Stack<(SafeFileHandle Handle, SystemFile Before)>();
     try
     {
       foreach (var (handle, before) in entries)

@@ -6,6 +6,9 @@
     <PackageVersion Include="ZoneTree" Version="2.2.9" />
     <PackageVersion Include="PureGate.Socket" Version="1.1.9" />
     <PackageVersion Include="System.IO.Hashing" Version="11.0.1" />
+    <PackageVersion Include="System.ServiceProcess.ServiceController" Version="11.0.0" />
+    <PackageVersion Include="System.Diagnostics.EventLog" Version="11.0.0" />
+    <PackageVersion Include="System.Security.Cryptography.ProtectedData" Version="11.0.1" />
   </ItemGroup>
   <ItemGroup Condition="'$(MSBuildProjectName)' == 'ZoneTree.BlobStorage.Tests'">
     <PackageVersion Include="Microsoft.NET.Test.Sdk" Version="18.13.0" />

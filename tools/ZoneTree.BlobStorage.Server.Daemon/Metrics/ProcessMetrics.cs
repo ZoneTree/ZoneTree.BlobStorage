@@ -20,12 +20,18 @@ static class ProcessMetrics
     text.Sample("process_start_time_seconds", Started);
     text.Family("dotnet_total_memory_bytes", "gauge", "Memory that managed objects take, in bytes.");
     text.Sample("dotnet_total_memory_bytes", GC.GetTotalMemory(forceFullCollection: false));
-    if (Read(static () => Directory.EnumerateFileSystemEntries("/proc/self/fd").LongCount()) is { } open)
+    if (OperatingSystem.IsWindows())
+    {
+      using var process = Process.GetCurrentProcess();
+      text.Family("process_open_handles", "gauge", "Handles the process has open.");
+      text.Sample("process_open_handles", process.HandleCount);
+    }
+    else if (Read(static () => Directory.EnumerateFileSystemEntries("/proc/self/fd").LongCount()) is { } open)
     {
       text.Family("process_open_fds", "gauge", "File descriptors the process has open.");
       text.Sample("process_open_fds", open);
     }
-    if (Read(DescriptorLimit) is { } limit)
+    if (OperatingSystem.IsLinux() && Read(DescriptorLimit) is { } limit)
     {
       text.Family("process_max_fds", "gauge", "File descriptors the process may have open.");
       text.Sample("process_max_fds", limit);

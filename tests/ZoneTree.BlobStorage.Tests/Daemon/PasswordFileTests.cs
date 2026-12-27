@@ -1,5 +1,6 @@
 namespace ZoneTree.BlobStorage.Server.Daemon.Tests;
 
+[Platform("Linux")]
 [System.Runtime.Versioning.SupportedOSPlatform("linux")]
 public sealed class PasswordFileTests
 {

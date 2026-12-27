@@ -22,7 +22,7 @@ internal static partial class Cli
   // Use the same executable for copyable examples. A PATH invocation may be from any working directory.
   public static string Executable { get; } = Invocation();
 
-  public static string Elevate => "sudo ";
+  public static string Elevate => OperatingSystem.IsWindows() ? "" : "sudo ";
 
   // sudo replaces PATH with its secure_path, which holds system directories only. A name found through a per-user
   // directory, such as ~/.dotnet/tools, needs its full path.
@@ -32,7 +32,7 @@ internal static partial class Cli
   /// This executable for a command that needs administrator rights: on Linux, sudo and the executable as
   /// sudo finds it.
   /// </summary>
-  public static string Elevated { get; } = "sudo " +
+  public static string Elevated { get; } = OperatingSystem.IsWindows() ? Executable : "sudo " +
       SudoInvocation(Executable, Environment.ProcessPath, File.Exists);
 
   public static string SudoInvocation(string executable, string processPath, Func<string, bool> exists)
@@ -48,7 +48,7 @@ internal static partial class Cli
   }
 
   /// <summary>Whether a command that needs root can offer to run this executable again through sudo.</summary>
-  public static bool CanRunWithSudo => IsNative && Environment.ProcessPath != null &&
+  public static bool CanRunWithSudo => OperatingSystem.IsLinux() && IsNative && Environment.ProcessPath != null &&
       File.Exists("/usr/bin/sudo");
 
   /// <summary>
@@ -77,6 +77,17 @@ internal static partial class Cli
     var separator = Path.DirectorySeparatorChar;
     if (file?.Contains($"{separator}.store{separator}zonetree.blobstorage.server.daemon{separator}", StringComparison.OrdinalIgnoreCase) == true)
       return "ztblobd";
+    if (OperatingSystem.IsWindows())
+    {
+      if (file == null || !Path.GetFileName(file).Equals("ztblobd.exe", StringComparison.OrdinalIgnoreCase))
+        return "ztblobd";
+      if (file.Equals(Path.GetFullPath("ztblobd.exe"), StringComparison.OrdinalIgnoreCase))
+        return @".\ztblobd.exe";
+      if (Environment.GetEnvironmentVariable("PATH")?.Split(Path.PathSeparator)
+          .Contains(Path.GetDirectoryName(file), StringComparer.OrdinalIgnoreCase) == true)
+        return "ztblobd";
+      return "& " + Quote(file);
+    }
     if (file == null || Path.GetFileName(file) != "ztblobd")
       return "ztblobd";
     if (file == Path.GetFullPath("ztblobd"))
@@ -87,9 +98,10 @@ internal static partial class Cli
     return Quote(relative.StartsWith("../", StringComparison.Ordinal) ? file : "./" + relative);
   }
 
+  /// <summary>A value as an argument of the shell: PowerShell on Windows.</summary>
   public static string Quote(string value) =>
-      value.Length > 0 && value.All(c => char.IsAsciiLetterOrDigit(c) || "-_./:@=".Contains(c))
-          ? value : "'" + value.Replace("'", "'\\''") + "'";
+      value.Length > 0 && value.All(c => char.IsAsciiLetterOrDigit(c) || "-_./:@=".Contains(c) || c == '\\' && OperatingSystem.IsWindows())
+          ? value : OperatingSystem.IsWindows() ? "'" + value.Replace("'", "''") + "'" : "'" + value.Replace("'", "'\\''") + "'";
 
   /// <summary>The command of the arguments: their first word, or <c>run</c>.</summary>
   public static string CommandOf(string[] args)
@@ -101,7 +113,8 @@ internal static partial class Cli
   /// <param name="args">The arguments.</param>
   /// <param name="environment">Reads an environment variable.</param>
   /// <param name="stop">Stops <c>run</c>, which drains first.</param>
-  public static async Task<int> RunAsync(string[] args, Func<string, string> environment, CancellationToken stop)
+  /// <param name="ready">Called once <c>run</c> serves.</param>
+  public static async Task<int> RunAsync(string[] args, Func<string, string> environment, CancellationToken stop, Action ready = null)
   {
     var noColor = args is ["--no-color", ..];
     if (noColor)
@@ -135,7 +148,7 @@ internal static partial class Cli
         terminal.Welcome();
         return 0;
       }
-      return await LocalAsync(command, flags, environment, stop, terminal, action, target).ConfigureAwait(false);
+      return await LocalAsync(command, flags, environment, stop, terminal, action, target, ready).ConfigureAwait(false);
     }
 
     noColor |= rest.Contains("--no-color");
@@ -169,7 +182,7 @@ internal static partial class Cli
     }
   }
 
-  internal static int ProtectPassword(string[] args, CliTerminal ui, Func<ServiceInstance, LinuxHost> hostFor = null)
+  internal static int ProtectPassword(string[] args, CliTerminal ui, Func<ServiceInstance, IServiceHost> hostFor = null)
   {
     const string command = "protect-password";
     var files = new List<string>();
@@ -188,17 +201,21 @@ internal static partial class Cli
       if (flags.TryGetValue("for", out var names))
       {
         var name = names.Single();
-        var host = ServiceInstance.Valid(name) ? (hostFor ?? (static instance => new LinuxHost(instance)))(new ServiceInstance(name)) : null;
-        if (host == null || !Path.Exists(host.UnitPath))
+        var host = ServiceInstance.Valid(name) ? (hostFor ?? ServiceCommand.HostFor)(new ServiceInstance(name)) : null;
+        service = OperatingSystem.IsWindows() ? host?.Read(preview: true) : null;
+        if (OperatingSystem.IsLinux() && host is LinuxHost linux && Path.Exists(linux.UnitPath))
+        {
+          service = ServiceUnit.Read(host.Instance, linux.UnitPath, requireManaged: false)
+              ?? throw new IOException($"{linux.UnitPath} is a manual or edited unit, so its account is not certain. Run this command as that account instead, without --for.");
+          account = linux.PasswordFileAccount(service, Path.GetFullPath(file));
+        }
+        if (service == null)
           return ui.Failure(command, $"Instance {name} is not installed.", example: $"{Executable} instances");
-        service = ServiceUnit.Read(host.Instance, host.UnitPath, requireManaged: false)
-            ?? throw new IOException($"{host.UnitPath} is a manual or edited unit, so its account is not certain. Run this command as that account instead, without --for.");
-        account = host.PasswordFileAccount(service, Path.GetFullPath(file));
         if (!Environment.IsPrivilegedProcess && Environment.UserName != service.User)
           return ui.NeedsAdministrator(command, args, $"The service {host.Instance.Name} runs as {service.User}. Only an administrator can make a password file for that account.");
       }
       // The one as root looks for the file, as this one may not even see it.
-      if (!Environment.IsPrivilegedProcess && DataDirectory.IsClosedToUs(directory))
+      if (OperatingSystem.IsLinux() && !Environment.IsPrivilegedProcess && DataDirectory.IsClosedToUs(directory))
         return ui.NeedsAdministrator(command, args,
             $"You cannot write to {directory}{(service == null && DataDirectory.OwnerName(directory) is { } owner ? $", which belongs to {owner}. As administrator, the password file is made for that account" : "")}.");
       if (Path.Exists(file) && !replace)
@@ -206,6 +223,15 @@ internal static partial class Cli
       var password = ReadPassword("Password to store: ");
       if (!PasswordFile.IsValid(password))
         return ui.Failure(command, "Supply a single non-empty password line.", 2);
+      if (OperatingSystem.IsWindows())
+      {
+        PasswordFile.WriteForWindows(file, password, replace, service == null ? null : WindowsAccount.Sid(service.User));
+        ui.Done(service == null ? $"Stored the password in {file}, encrypted by Windows for your account on this machine"
+            : $"Stored the password in {file}, encrypted by Windows for this machine. Only {service.User} and administrators can read the file");
+        return 0;
+      }
+      if (!OperatingSystem.IsLinux())
+        throw new PlatformNotSupportedException("Encrypted password files require Linux or Windows.");
       var problem = PasswordFile.Write(file, password, replace, account);
       ui.Done($"Stored the password in {file}, encrypted {(problem == null ? "by systemd for " + (service?.User ?? "the owner of the file") + " on" : "with the ID of")} this machine");
       if (problem != null)

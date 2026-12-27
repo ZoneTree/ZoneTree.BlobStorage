@@ -111,6 +111,7 @@ public sealed class TransportAuthenticationTests
 
   [TestCase(true)]
   [TestCase(false)]
+  [Platform("Linux")]
   public async Task UnixPeerNameIsMandatoryEvenWithAValidPasswordAndNeverAppliesToTcp(bool activated)
   {
     var user = Environment.UserName;
@@ -242,7 +243,7 @@ public sealed class TransportAuthenticationTests
     Assert.That(await reopened.DeleteAsync("example"), Is.True);
   }
 
-  [Test]
+  [Test, Platform("Linux")]
   public async Task AnonymousTcpAccessDoesNotOverrideUnixPeerLogins()
   {
     await using var server = await ZoneTreeBlobServer.StartAsync(new()

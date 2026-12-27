@@ -146,7 +146,7 @@ internal static partial class Cli
           throw new ArgumentException("Supply a password with --password-file, ZTBLOBD_PASSWORD, or a line of standard input.");
       }
     }
-    using var clientCertificate = certificate == null ? null : X509Certificate2.CreateFromPemFile(certificate, key ?? certificate);
+    using var clientCertificate = certificate == null ? null : PemCertificate.Load(certificate, key ?? certificate);
     using var rootCertificate = authority == null ? null : X509Certificate2.CreateFromPem(File.ReadAllText(authority));
     return await ZoneTreeBlobClient.ConnectAsync(new()
     {

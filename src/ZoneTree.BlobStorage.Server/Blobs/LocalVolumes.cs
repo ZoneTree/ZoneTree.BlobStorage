@@ -139,7 +139,7 @@ internal sealed class LocalVolumes : IDisposable
       if (Database.FileStreamProvider.FileExists(volume.Path))
         Database.FileStreamProvider.DeleteFile(volume.Path);
     }
-    catch (IOException error)
+    catch (Exception error) when (error is IOException or UnauthorizedAccessException)
     {
       Database.Logger.LogError($"Deleting the file of volume {volume.Number} of the container with id {volume.ContainerId} failed.", error);
     }

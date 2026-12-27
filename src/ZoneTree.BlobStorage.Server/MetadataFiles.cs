@@ -4,12 +4,12 @@ namespace ZoneTree.BlobStorage.Server;
 
 /// <summary>
 /// After SIGKILL the kernel can still hold a mapping of the shared WAL tail
-/// briefly after releasing server.lock. Retry just that file open while the
-/// server has exclusive ownership. Never reopen a partially recovered tree.
+/// briefly after releasing server.lock. On Windows, a virus scanner or indexer
+/// can hold any file for a moment. Retry just that file open while the server
+/// has exclusive ownership. Never reopen a partially recovered tree.
 /// </summary>
 internal sealed class MetadataFiles : IFileStreamProvider
 {
-  const int WouldBlock = 11; // Linux EAGAIN from flock(LOCK_NB)
   readonly LocalFileStreamProvider files = new();
 
   public IFileStream CreateFileStream(string path, FileMode mode, FileAccess access, FileShare share,
@@ -18,8 +18,8 @@ internal sealed class MetadataFiles : IFileStreamProvider
     for (var delay = 1; ; delay *= 2)
     {
       try { return files.CreateFileStream(path, mode, access, share, bufferSize, options); }
-      catch (IOException e) when (e.HResult == WouldBlock && delay <= 128 && share == FileShare.None &&
-          path.EndsWith(".wal.tail", StringComparison.Ordinal))
+      catch (IOException e) when (LocalFiles.IsHeld(e) && delay <= 128 &&
+          (OperatingSystem.IsWindows() || share == FileShare.None && path.EndsWith(".wal.tail", StringComparison.Ordinal)))
       {
         Thread.Sleep(delay);
       }

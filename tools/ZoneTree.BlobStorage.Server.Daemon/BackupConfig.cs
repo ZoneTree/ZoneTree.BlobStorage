@@ -114,7 +114,7 @@ internal abstract record BackupSettings
         AllowUnencryptedTcp = AllowUnencryptedTcp,
         TlsRootCertificate = authority,
         TlsClientCertificate = TlsClientCertificate == null ? null
-            : X509Certificate2.CreateFromPemFile(Path.GetFullPath(TlsClientCertificate, root), Path.GetFullPath(TlsClientKey ?? TlsClientCertificate, root))
+            : PemCertificate.Load(Path.GetFullPath(TlsClientCertificate, root), Path.GetFullPath(TlsClientKey ?? TlsClientCertificate, root))
       };
     }
     catch

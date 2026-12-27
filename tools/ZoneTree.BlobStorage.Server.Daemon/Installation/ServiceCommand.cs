@@ -98,7 +98,8 @@ static class ServiceCommand
       return 1;
     }
     catch (Exception e) when (e is IOException or UnauthorizedAccessException or ArgumentException or Win32Exception
-        or InvalidOperationException or System.Security.SecurityException)
+        or InvalidOperationException or System.Security.SecurityException or System.Security.Principal.IdentityNotMappedException
+        or System.ServiceProcess.TimeoutException or System.Diagnostics.Eventing.Reader.EventLogException)
     {
       terminal ??= CliTerminal.ConsoleTerminal(false, noColor, environment);
       return terminal.Failure(command, e.Message, e is ArgumentException ? 2 : 1);
@@ -139,8 +140,10 @@ static class ServiceCommand
   static bool Unreadable(Exception e) => e is IOException or UnauthorizedAccessException or ArgumentException or InvalidOperationException
       or Win32Exception or System.Security.SecurityException;
 
-  static IServiceHost HostFor(ServiceInstance instance) =>
-      new LinuxHost(instance);
+  internal static IServiceHost HostFor(ServiceInstance instance) =>
+      OperatingSystem.IsLinux() ? new LinuxHost(instance) :
+      OperatingSystem.IsWindows() ? new WindowsHost(instance) :
+      throw new IOException("Service management requires Linux with systemd, or Windows. Use ztblobd init and run on this system.");
 
   /// <summary>
   /// enable, disable and autostart: the boot setting and whether the server may start at all. Each repeats safely and
@@ -208,7 +211,7 @@ sealed class ServiceOptions
           ("tls-client-ca", false, false), ("unix-peer-logins", true, false), ("drain-timeout", false, false),
           ("no-start", true, false), ("no-autostart", true, false)]);
     if (command == "install")
-      known.Add(("take-system-ownership", true, false));
+      known.Add(OperatingSystem.IsWindows() ? ("service-password-file", false, false) : ("take-system-ownership", true, false));
     if (command == "install")
       known.Add(("service-user", false, false));
     if (command == "uninstall")

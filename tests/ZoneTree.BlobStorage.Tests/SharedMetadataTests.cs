@@ -4,7 +4,6 @@ using ZoneTree.Options;
 
 namespace ZoneTree.BlobStorage.Server.Tests;
 
-[System.Runtime.Versioning.SupportedOSPlatform("linux")]
 public sealed class SharedMetadataTests
 {
   DirectoryInfo root;

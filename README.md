@@ -4,10 +4,11 @@
 
 [![NuGet Server](https://img.shields.io/nuget/v/ZoneTree.BlobStorage.Server.svg?label=ZoneTree.BlobStorage.Server)](https://www.nuget.org/packages/ZoneTree.BlobStorage.Server/)
 [![NuGet Client](https://img.shields.io/nuget/v/ZoneTree.BlobStorage.Client.svg?label=ZoneTree.BlobStorage.Client)](https://www.nuget.org/packages/ZoneTree.BlobStorage.Client/)
-[![Linux Native AOT](https://github.com/ZoneTree/ZoneTree.BlobStorage/actions/workflows/dotnet.yml/badge.svg)](https://github.com/ZoneTree/ZoneTree.BlobStorage/actions/workflows/dotnet.yml)
+[![Build and test](https://github.com/ZoneTree/ZoneTree.BlobStorage/actions/workflows/dotnet.yml/badge.svg)](https://github.com/ZoneTree/ZoneTree.BlobStorage/actions/workflows/dotnet.yml)
 [![License](https://img.shields.io/badge/license-MIT-blue.svg)](https://github.com/ZoneTree/ZoneTree.BlobStorage/blob/main/LICENSE)
 ![.NET](https://img.shields.io/badge/.NET-11-512BD4.svg)
 ![Linux](https://img.shields.io/badge/Linux-x64%20%7C%20Arm64-334155.svg)
+![Windows](https://img.shields.io/badge/Windows-x64%20%7C%20Arm64-334155.svg)
 [![Join Discord](https://img.shields.io/badge/Discord-Join-5865F2?logo=discord&logoColor=white)](https://discord.gg/d9aDtzVNNv)
 
 **ZoneTree.BlobStorage is a high-performance object store for .NET with resumable uploads,
@@ -17,7 +18,7 @@ An editor can replace a video while someone is downloading it. The open download
 finishes with the original cut. New downloads get the replacement. With versioning
 enabled, you can bring back the original without uploading it again.
 
-Run `ztblobd` as a native Linux executable or [host the server in your .NET 11 application](https://github.com/ZoneTree/ZoneTree.BlobStorage/blob/main/docs/storage.md#embed-the-server).
+Run `ztblobd` as a native executable on Linux or Windows, or [host the server in your .NET 11 application](https://github.com/ZoneTree/ZoneTree.BlobStorage/blob/main/docs/storage.md#embed-the-server).
 The same executable doubles as a command-line client. From C#, share one connection
 across concurrent transfers over TCP or a Unix domain socket.
 
@@ -39,7 +40,8 @@ Use two terminals. The first runs the server. The second uses the same
 ### Start a server
 
 Build the Native AOT daemon with the .NET 11 SDK and Clang. Use `linux-arm64`
-in place of `linux-x64` on Arm64.
+in place of `linux-x64` on Arm64. On Windows, use `win-x64` or `win-arm64`, and the
+C++ build tools of Visual Studio instead of Clang.
 
 ```sh
 git clone https://github.com/ZoneTree/ZoneTree.BlobStorage.git
@@ -191,7 +193,7 @@ the chart. To regenerate the chart from the checked-in CSVs, run
 
 ## Storage and durability
 
-One process owns the storage directory on one Linux machine. Clients speak
+One process owns the storage directory on one Linux or Windows machine. Clients speak
 the ZoneTree blob protocol. All containers share one
 [ZoneTree](https://github.com/ZoneTree/ZoneTree) and a write-ahead log
 (WAL). By default, blobs up to 4 KiB live in the tree with their metadata.
@@ -259,6 +261,9 @@ ztblobd status --name media
 ztblobd logs --name media --follow
 ```
 
+On Windows, run `ztblobd install` in PowerShell as Administrator to install a
+[Windows service](https://github.com/ZoneTree/ZoneTree.BlobStorage/blob/main/docs/ztblobd.md#windows-service).
+
 The [daemon guide](https://github.com/ZoneTree/ZoneTree.BlobStorage/blob/main/docs/ztblobd.md)
 covers socket activation, graceful drain, upgrades and rollback. Scrape
 [Prometheus metrics](https://github.com/ZoneTree/ZoneTree.BlobStorage/blob/main/docs/metrics.md)
@@ -268,23 +273,23 @@ from the daemon or collect them through OpenTelemetry in an embedded host.
 
 | Package | Use it to |
 | --- | --- |
-| [`ZoneTree.BlobStorage.Server.Daemon`](https://www.nuget.org/packages/ZoneTree.BlobStorage.Server.Daemon/) | Install the native `ztblobd` command for Linux x64 or Arm64. |
+| [`ZoneTree.BlobStorage.Server.Daemon`](https://www.nuget.org/packages/ZoneTree.BlobStorage.Server.Daemon/) | Install the native `ztblobd` command for Linux or Windows on x64 or Arm64. |
 | [`ZoneTree.BlobStorage.Client`](https://www.nuget.org/packages/ZoneTree.BlobStorage.Client/) | Connect to a server from a .NET application. |
 | [`ZoneTree.BlobStorage.Server`](https://www.nuget.org/packages/ZoneTree.BlobStorage.Server/) | Host the storage engine and its listeners in your process. |
 | [`ZoneTree.BlobStorage`](https://www.nuget.org/packages/ZoneTree.BlobStorage/) | Reference shared interfaces, options and result types. Both libraries include this dependency. |
 
 ## Building from source
 
-Use the .NET 11 SDK on Linux x64 or Arm64. From the repository root, run the
+Use the .NET 11 SDK on Linux or Windows. From the repository root, run the
 build and the tests that leave system services alone.
 
 ```sh
 dotnet build -c Release
-dotnet test tests/ZoneTree.BlobStorage.Tests -c Release --no-build --filter 'TestCategory!=Systemd'
+dotnet test tests/ZoneTree.BlobStorage.Tests -c Release --no-build --filter 'TestCategory!=Service'
 ```
 
 See the [release guide](https://github.com/ZoneTree/ZoneTree.BlobStorage/blob/main/docs/releasing.md)
-for Native AOT checks, package verification and the systemd tests.
+for Native AOT checks, package verification and the tests with real services.
 
 ## Documentation and community
 

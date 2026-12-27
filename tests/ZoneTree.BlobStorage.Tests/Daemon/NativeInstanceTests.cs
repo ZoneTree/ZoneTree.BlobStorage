@@ -6,18 +6,18 @@ using ZoneTree.BlobStorage.Client;
 namespace ZoneTree.BlobStorage.Server.Daemon.Tests;
 
 /// <summary>Opt in on a disposable host. Only the two services created here are ever managed.</summary>
-[System.Runtime.Versioning.SupportedOSPlatform("linux")]
 public sealed class NativeInstanceTests
 {
-  [Test, Category("Systemd")]
+  [Test, Category("Service")]
   [NonParallelizable]
   public async Task NamedServicesRunInSeparateProcessesAndKeepSessionsIsolated()
   {
-    var executable = Environment.GetEnvironmentVariable("ZTBLOBD_TEST_LINUX_SERVICE");
+    var windows = OperatingSystem.IsWindows();
+    var executable = Environment.GetEnvironmentVariable(windows ? "ZTBLOBD_TEST_WINDOWS_SERVICE" : "ZTBLOBD_TEST_LINUX_SERVICE");
     if (string.IsNullOrEmpty(executable))
       Assert.Ignore("Requires the native service test environment on a disposable runner.");
     var names = new[] { "first", "second" }.Select(prefix => new ServiceInstance(prefix + Guid.NewGuid().ToString("N")[..8])).ToArray();
-    const string serviceUser = "ztblobd-ci";
+    var serviceUser = windows ? @"NT AUTHORITY\LocalService" : "ztblobd-ci";
     var passwords = names.Select(_ => Guid.NewGuid().ToString("N")).ToArray();
     var ports = new int[2];
     using (var first = new TcpListener(IPAddress.Loopback, 0))
@@ -32,11 +32,15 @@ public sealed class NativeInstanceTests
     Task<string> Run(int index, string command, params string[] args) => RunExpecting(0, index, command, args);
     async Task<string> RunExpecting(int exitCode, int index, string command, params string[] args)
     {
-      var start = new ProcessStartInfo("/usr/bin/sudo")
+      var start = new ProcessStartInfo(windows ? executable : "/usr/bin/sudo")
       {
-        RedirectStandardInput = true, RedirectStandardOutput = true, RedirectStandardError = true, UseShellExecute = false,
-        ArgumentList = { "-n", executable }
+        RedirectStandardInput = true, RedirectStandardOutput = true, RedirectStandardError = true, UseShellExecute = false
       };
+      if (!windows)
+      {
+        start.ArgumentList.Add("-n");
+        start.ArgumentList.Add(executable);
+      }
       start.ArgumentList.Add(command);
       if (command != "instances")
       {
@@ -73,10 +77,7 @@ public sealed class NativeInstanceTests
         var secret = Path.Combine(Path.GetTempPath(), $"zt-{Guid.NewGuid():N}.txt");
         try
         {
-          var options = new FileStreamOptions { Mode = FileMode.CreateNew, Access = FileAccess.Write };
-          options.UnixCreateMode = UnixFileMode.UserRead | UnixFileMode.UserWrite;
-          await using (var file = new FileStream(secret, options))
-            await file.WriteAsync(System.Text.Encoding.UTF8.GetBytes(passwords[i]));
+          Server.Tests.TestFiles.WritePrivate(secret, passwords[i]);
           await Run(i, "install", "--non-interactive", "--no-autostart", "--service-user", serviceUser, "--admin-password-file", secret,
               "--listen", $"127.0.0.1:{ports[i]}");
           installed.Push(i);

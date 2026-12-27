@@ -3,7 +3,6 @@ using System.Net.Sockets;
 
 namespace ZoneTree.BlobStorage.Server.Daemon.Tests;
 
-[System.Runtime.Versioning.SupportedOSPlatform("linux")]
 public sealed class InstanceTests
 {
   [TestCase("")]
@@ -44,6 +43,7 @@ public sealed class InstanceTests
   [TestCase("./ztblobd", "/srv/release/ztblobd", null, ExpectedResult = "./ztblobd")]
   [TestCase("ztblobd", "/usr/lib/dotnet/dotnet", null, ExpectedResult = "ztblobd")]
   [TestCase("ztblobd", null, null, ExpectedResult = "ztblobd")]
+  [Platform("Linux")]
   public string SudoRunsTheToolThroughAPathItFinds(string executable, string processPath, string link) =>
       Cli.SudoInvocation(executable, processPath, path => path == link);
 
@@ -54,7 +54,7 @@ public sealed class InstanceTests
     var ui = new CliTerminal(output, output, null, null, false, false);
     Assert.That(ServiceCommand.Run("install", ["--name", "sales", "--help"], _ => null, terminal: ui), Is.Zero);
     var instance = new ServiceInstance("sales");
-    var path = instance.LinuxData;
+    var path = OperatingSystem.IsWindows() ? instance.WindowsData : instance.LinuxData;
     var help = string.Join(' ', output.ToString().Split((char[])null, StringSplitOptions.RemoveEmptyEntries));
     Assert.That(help, Does.Contain(path).And.Contain("--name").And.Contain("--listen"));
   }

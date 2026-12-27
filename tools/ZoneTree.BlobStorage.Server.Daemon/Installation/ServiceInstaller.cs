@@ -108,7 +108,7 @@ static class ServiceInstaller
   }
 
   public static bool SamePath(string a, string b) =>
-      string.Equals(a, b, StringComparison.Ordinal);
+      string.Equals(a, b, OperatingSystem.IsWindows() ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal);
 
   public static string Temporary(string path) => $"{path}.{Guid.NewGuid():N}.tmp";
 
@@ -138,7 +138,10 @@ static class ServiceInstaller
         input.CopyTo(output);
         output.Flush(flushToDisk: true);
       }
-      File.SetUnixFileMode(temp, UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute |
+      if (OperatingSystem.IsWindows())
+        WindowsPaths.CheckExecutable(new FileInfo(temp));
+      else
+        File.SetUnixFileMode(temp, UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute |
             UnixFileMode.GroupRead | UnixFileMode.GroupExecute | UnixFileMode.OtherRead | UnixFileMode.OtherExecute);
       return temp;
     }

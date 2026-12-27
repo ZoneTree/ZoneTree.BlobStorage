@@ -1,6 +1,8 @@
 using System.ComponentModel;
 using System.Diagnostics;
+using System.Runtime.Versioning;
 using System.Security.Cryptography;
+using System.Security.Principal;
 using System.Text;
 
 namespace ZoneTree.BlobStorage.Server.Daemon;
@@ -16,12 +18,15 @@ internal sealed record PasswordKeys(string IdFile = "/etc/machine-id", string Cr
 /// <summary>A file with one password, as plain text or encrypted so that a copy of the file is of no use elsewhere.</summary>
 /// <remarks>
 /// systemd encrypts it for the account that owns the file, from version 256. Without that, the key comes from the ID of
-/// the machine, which every local program can read. The file says which of the two it is, and no other way is tried.
+/// the machine, which every local program can read. Windows encrypts it for the account that stores it. For a service it
+/// encrypts for the machine, and the permissions of the file keep others out. The file says which of these it is, and no
+/// other way is tried.
 /// </remarks>
 internal static class PasswordFile
 {
   const string SystemdMarker = "ztblobd-password-systemd:";
   const string MachineMarker = "ztblobd-password-machine:";
+  const string WindowsMarker = "ztblobd-password-windows:";
   const int SaltLength = 16;
   static readonly TimeSpan Patience = TimeSpan.FromSeconds(30);
   static readonly int NonceLength = AesGcm.NonceByteSizes.MaxSize;
@@ -36,15 +41,22 @@ internal static class PasswordFile
     string password;
     using (var file = File.OpenRead(path))
     {
+      if (OperatingSystem.IsWindows())
+      {
+        if (LocalFiles.IsOpenToUsers(new FileInfo(path).GetAccessControl()))
+          throw new ArgumentException($"Every user of this machine can read the password file {path}. Run icacls {Cli.Quote(path)} /inheritance:r /grant:r \"${{env:USERNAME}}:F\" in PowerShell, and change the password if others use the machine.");
+      }
       // Whatever puts secrets below /run guards them itself, and containers get theirs there with any mode.
-      if ((File.GetUnixFileMode(file.SafeFileHandle) & UnixFileMode.OtherRead) != 0 && !path.StartsWith("/run/", StringComparison.Ordinal))
+      else if ((File.GetUnixFileMode(file.SafeFileHandle) & UnixFileMode.OtherRead) != 0 && !path.StartsWith("/run/", StringComparison.Ordinal))
         throw new ArgumentException($"Every user of this machine can read the password file {path}. Run chmod 600 {Cli.Quote(path)}, and change the password if others use the machine.");
       using var reader = new StreamReader(file);
       password = reader.ReadToEnd().TrimEnd('\r', '\n');
       if (password.StartsWith(SystemdMarker, StringComparison.Ordinal))
-        password = AskSystemd(password[SystemdMarker.Length..], path, DataDirectory.Status(file.SafeFileHandle).Owner, keys);
+        password = AskSystemd(password[SystemdMarker.Length..], path, OperatingSystem.IsLinux() ? DataDirectory.Status(file.SafeFileHandle).Owner : 0, keys);
       else if (password.StartsWith(MachineMarker, StringComparison.Ordinal))
         password = Decrypt(password[MachineMarker.Length..], path, keys);
+      else if (password.StartsWith(WindowsMarker, StringComparison.Ordinal))
+        password = AskWindows(password[WindowsMarker.Length..], path);
     }
     return IsValid(password) ? password : throw new ArgumentException($"The password file {path} needs a single line that is not empty.");
   }
@@ -58,6 +70,7 @@ internal static class PasswordFile
   /// <param name="account">The account that gets the file. Without one, root gives it to the owner of its directory.</param>
   /// <param name="keys">What to encrypt with.</param>
   /// <returns>Why systemd could not encrypt it, so that the ID of the machine did; null if systemd did.</returns>
+  [SupportedOSPlatform("linux")]
   internal static string Write(string path, string password, bool replace, ServiceAccount account = null, PasswordKeys keys = null)
   {
     keys ??= PasswordKeys.Machine;
@@ -82,6 +95,49 @@ internal static class PasswordFile
     }
     finally { File.Delete(pending); }
   }
+
+  /// <summary>Writes a file with a password that Windows encrypts for this account, or for the machine if a service is to read it.</summary>
+  /// <param name="path">The file.</param>
+  /// <param name="password">The password.</param>
+  /// <param name="replace">Whether to replace a file that is there.</param>
+  /// <param name="service">The account of the service that gets the file, along with administrators.</param>
+  [SupportedOSPlatform("windows")]
+  internal static void WriteForWindows(string path, string password, bool replace, SecurityIdentifier service = null)
+  {
+    path = Path.GetFullPath(path);
+    var pending = path + "." + Guid.NewGuid().ToString("N");
+    try
+    {
+      // An account can only encrypt for itself, not for that of a service.
+      var encrypted = ProtectedData.Protect(Encoding.UTF8.GetBytes(password), Encoding.ASCII.GetBytes(WindowsMarker),
+          service == null ? DataProtectionScope.CurrentUser : DataProtectionScope.LocalMachine);
+      using (var file = LocalFiles.OpenPrivateFile(pending, FileMode.CreateNew, FileAccess.Write))
+      {
+        file.Write(Encoding.ASCII.GetBytes(WindowsMarker + Convert.ToBase64String(encrypted) + "\n"));
+        file.Flush(true);
+      }
+      if (service != null)
+        WindowsPaths.GrantFile(pending, service);
+      File.Move(pending, path, replace);
+    }
+    finally { File.Delete(pending); }
+  }
+
+  static string AskWindows(string encrypted, string path)
+  {
+    if (!OperatingSystem.IsWindows())
+      throw new ArgumentException($"The password file {path} was encrypted on Windows. {EnterAgain(path)}");
+    try
+    {
+      return Encoding.UTF8.GetString(ProtectedData.Unprotect(Convert.FromBase64String(encrypted), Encoding.ASCII.GetBytes(WindowsMarker), DataProtectionScope.CurrentUser));
+    }
+    catch (Exception error) when (error is FormatException or CryptographicException)
+    {
+      throw new ArgumentException($"Windows could not decrypt the password file {path}. It is damaged, or of another machine or account. {EnterAgain(path)}");
+    }
+  }
+
+  static string EnterAgain(string path) => $"Enter the password again with ztblobd protect-password --replace {Cli.Quote(path)}.";
 
   static (string Text, string Problem) EncryptWithSystemd(string password, uint owner, PasswordKeys keys)
   {
@@ -159,8 +215,7 @@ internal static class PasswordFile
       }
     }
     catch (Exception error) when (error is FormatException or AuthenticationTagMismatchException) { }
-    throw new ArgumentException($"The password file {path} was encrypted on another machine, or is damaged. " +
-        $"Enter the password again with ztblobd protect-password --replace {Cli.Quote(path)}.");
+    throw new ArgumentException($"The password file {path} was encrypted on another machine, or is damaged. {EnterAgain(path)}");
   }
 
   static byte[] Key(ReadOnlySpan<byte> salt, string machineIdFile)

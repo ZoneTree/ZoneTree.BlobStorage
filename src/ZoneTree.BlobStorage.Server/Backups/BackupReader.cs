@@ -203,7 +203,7 @@ internal static class BackupReader
       }
       files.SyncDirectory(pending);
       await CheckAsync(pending, storage).ConfigureAwait(false);
-      Directory.Move(pending, directory);
+      LocalFiles.MoveDirectory(pending, directory);
       files.SyncDirectory(Path.GetDirectoryName(directory));
       return manifest.Summary;
     }

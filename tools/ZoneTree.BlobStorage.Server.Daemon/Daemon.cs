@@ -107,6 +107,8 @@ internal static partial class Cli
   {
     if (command is not ("install" or "start" or "stop" or "restart" or "status" or "uninstall"))
       return ui.Failure(command, "This operation requires a system service.", 2);
+    if (!OperatingSystem.IsLinux())
+      return ui.Failure(command, "--user-service requires Linux with systemd. Install a service of the system, or use ztblobd run.", 2);
     List<(string, bool, bool)> known = [("name", false, false), ("user-service", true, false), ("no-color", true, false)];
     if (command == "install")
       known.Add(("data", false, false));
@@ -122,7 +124,7 @@ internal static partial class Cli
   }
 
   static async Task<int> LocalAsync(string command, Dictionary<string, List<string>> flags, Func<string, string> env,
-      CancellationToken token, CliTerminal ui, string action, string target)
+      CancellationToken token, CliTerminal ui, string action, string target, Action ready)
   {
     string Get(string flag) => flags.GetValueOrDefault(flag)?.Single();
     string Required(string flag) => !string.IsNullOrWhiteSpace(Get(flag)) ? Get(flag) : throw new ArgumentException($"Missing --{flag}.");
@@ -188,7 +190,7 @@ internal static partial class Cli
           throw new ArgumentException("Supply --tls-client-certificate.");
         if (certificateLogin && Get("admin-password-file") != null)
           throw new ArgumentException("Certificate-only login does not use a password.");
-        using var clientCertificate = cert == null ? null : X509Certificate2.CreateFromPemFile(cert, key ?? cert);
+        using var clientCertificate = cert == null ? null : PemCertificate.Load(cert, key ?? cert);
         using var serverRoot = ca == null ? null : X509Certificate2.CreateFromPem(File.ReadAllText(ca));
         var address = ServerAddress.Of(config, root.Root, tcpOnly: cert != null || ca != null || bool.Parse(Get("tcp") ?? "false"));
         if (address.PeerLogin && Get("admin") == null)
@@ -278,7 +280,7 @@ internal static partial class Cli
         return 0;
       }
       var settings = Configure(root, root.ReadConfig(file), flags, env);
-      await ServeAsync(root, settings, env, ui, token);
+      await ServeAsync(root, settings, env, ui, ready, token);
       return 0;
     }
     catch (OperationCanceledException) when (token.IsCancellationRequested) { return 0; }
@@ -362,7 +364,7 @@ internal static partial class Cli
     if (config.TlsPfx != null)
       return X509CertificateLoader.LoadPkcs12FromFile(Path.GetFullPath(config.TlsPfx, root.Root), env("ZTBLOBD_TLS_PASSWORD"));
     return config.Tls is { } tls ?
-        X509Certificate2.CreateFromPemFile(Path.GetFullPath(tls.Certificate, root.Root), Path.GetFullPath(tls.Key, root.Root)) : null;
+        PemCertificate.Load(Path.GetFullPath(tls.Certificate, root.Root), Path.GetFullPath(tls.Key, root.Root)) : null;
   }
 
   sealed class ClientAuthorities : IDisposable
@@ -413,7 +415,18 @@ internal static partial class Cli
     }
   }
 
-  static async Task ServeAsync(DataRoot root, DaemonConfig config, Func<string, string> env, CliTerminal ui, CancellationToken token)
+  /// <summary>Creates a new server for the installer, which has the settings and the password of the administrator.</summary>
+  internal static async Task InitializeAsync(DataRoot root, DaemonConfig config, string admin, string password)
+  {
+    using var ownership = root.Lock();
+    root.RequireNew();
+    config.EndPoints(root.Root);
+    using var check = Certificate(root, config, Environment.GetEnvironmentVariable);
+    using var roots = new ClientAuthorities(root, config);
+    await root.InitializeAsync(config, ZoneTreeBlobUser.Create(admin, password, isAdmin: true)).ConfigureAwait(false);
+  }
+
+  static async Task ServeAsync(DataRoot root, DaemonConfig config, Func<string, string> env, CliTerminal ui, Action ready, CancellationToken token)
   {
     using var certificate = Certificate(root, config, env);
     using var roots = new ClientAuthorities(root, config);
@@ -481,6 +494,7 @@ internal static partial class Cli
       }
       var addresses = string.Join(", ", server.LocalEndPoints.Select(DaemonConfig.Describe));
       Systemd.Notify($"READY=1\nSTATUS=Serving {addresses.Replace('\n', ' ').Replace('\r', ' ')}");
+      ready?.Invoke();
       try { await server.Drained.WaitAsync(token); }
       catch (OperationCanceledException) when (token.IsCancellationRequested) { }
       finally
@@ -517,8 +531,9 @@ internal static partial class Cli
     Directory.CreateDirectory(Path.GetDirectoryName(path));
     if (!File.Exists(path))
       return;
-    using var pinned = DataDirectory.Open(path, metadataOnly: true);
-    if ((DataDirectory.Status(pinned).Mode & 0xf000) != 0xc000)
+    // Windows keeps a socket as an empty file with a reparse point.
+    using var pinned = OperatingSystem.IsLinux() ? DataDirectory.Open(path, metadataOnly: true) : null;
+    if (OperatingSystem.IsLinux() ? (DataDirectory.Status(pinned).Mode & 0xf000) != 0xc000 : !File.GetAttributes(path).HasFlag(FileAttributes.ReparsePoint))
       throw new IOException($"Refusing to replace a non-socket at {path}.");
     using (var probe = new Socket(AddressFamily.Unix, SocketType.Stream, ProtocolType.Unspecified))
     {
@@ -537,9 +552,12 @@ internal static partial class Cli
         throw new IOException($"Cannot listen on {path}: {e.Message}", e);
       }
     }
-    using var current = DataDirectory.Open(path, metadataOnly: true);
-    if (DataDirectory.Status(pinned).Inode != DataDirectory.Status(current).Inode)
-      throw new IOException($"Socket changed at {path}.");
+    if (OperatingSystem.IsLinux())
+    {
+      using var current = DataDirectory.Open(path, metadataOnly: true);
+      if (DataDirectory.Status(pinned).Inode != DataDirectory.Status(current).Inode)
+        throw new IOException($"Socket changed at {path}.");
+    }
     File.Delete(path);
   }
 }

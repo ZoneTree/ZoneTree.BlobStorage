@@ -7,7 +7,6 @@ using System.Text;
 namespace ZoneTree.BlobStorage.Server.Daemon.Tests;
 
 /// <summary>The daemon's scrape endpoint: what it answers, to whom, and that no client can hold it up.</summary>
-[System.Runtime.Versioning.SupportedOSPlatform("linux")]
 [Parallelizable(ParallelScope.All)]
 [FixtureLifeCycle(LifeCycle.InstancePerTestCase)]
 public sealed class MetricsEndpointTests
@@ -245,7 +244,9 @@ public sealed class MetricsEndpointTests
     await Server.Tests.TestServer.WaitUntilAsync(() => running.IsCompleted || File.Exists(socket));
     var text = await client.GetStringAsync("http://localhost/metrics");
     Assert.That(text, Does.Contain("ztblob_build_info{version=").And.Contain("\nprocess_resident_memory_bytes ")
-        .And.Contain("\nprocess_open_fds ").And.Contain("\nprocess_max_fds ").And.Contain("\nprocess_cpu_seconds_total "));
+        .And.Contain("\nprocess_cpu_seconds_total "));
+    foreach (var name in OperatingSystem.IsWindows() ? ["process_open_handles"] : new[] { "process_open_fds", "process_max_fds" })
+      Assert.That(text, Does.Contain($"\n{name} "));
     await stop.CancelAsync();
     Assert.That(await running.WaitAsync(TimeSpan.FromSeconds(30)), Is.Zero);
     Assert.That(File.Exists(socket), Is.False);

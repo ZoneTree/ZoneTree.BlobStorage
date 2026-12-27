@@ -13,7 +13,6 @@ namespace ZoneTree.BlobStorage.Server;
 internal sealed class BlobMetadata : IDisposable
 {
   internal const string DirectoryName = "metadata";
-  const UnixFileMode PrivateDirectory = UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute;
   static readonly byte[] Sequence = CompositeKey.Create(0L, "sequence");
   static readonly byte[] Containers = CompositeKey.Create(0L, "container");
   static readonly byte[] Users = CompositeKey.Create(0L, "user");
@@ -70,8 +69,7 @@ internal sealed class BlobMetadata : IDisposable
   internal static async Task<BlobMetadata> OpenAsync(string directory, bool requireExisting = false,
       BlobStorageOptions storage = null, IZoneTreeLogger logger = null)
   {
-    if (!OperatingSystem.IsLinux())
-      throw new PlatformNotSupportedException("Blob storage requires Linux.");
+    LocalFiles.CheckPlatform();
     storage ??= new();
     storage.Validate();
     if (!requireExisting)
@@ -86,8 +84,10 @@ internal sealed class BlobMetadata : IDisposable
           throw new InvalidDataException("Missing shared blob metadata. Initialize in an empty directory or restore a compatible backup.");
         await CreateAsync(directory, path, storage, logger).ConfigureAwait(false);
       }
-      if (new DirectoryInfo(path).LinkTarget != null || File.GetUnixFileMode(path) != PrivateDirectory)
-        throw new IOException($"Expected a private metadata directory (0700) at {path}.");
+      if (new DirectoryInfo(path).LinkTarget != null || !LocalFiles.IsPrivateDirectory(path))
+        throw new IOException(OperatingSystem.IsWindows()
+            ? $"Expected a private metadata directory at {path}. Turn off inheritance for it, and allow only the account of the server, Administrators and SYSTEM."
+            : $"Expected a private metadata directory (0700) at {path}.");
       metadata.Tree = Factory(path, storage, logger).Open();
       metadata.Maintainer = metadata.Tree.CreateMaintainer();
       storage.MaintainerOptions.Apply(metadata.Maintainer);
@@ -108,11 +108,10 @@ internal sealed class BlobMetadata : IDisposable
   }
 
   // The sequence must be durable before a new tree is discoverable on restart.
-  [System.Runtime.Versioning.SupportedOSPlatform("linux")]
   static async Task CreateAsync(string directory, string path, BlobStorageOptions storage, IZoneTreeLogger logger)
   {
     var pending = Path.Combine(directory, $".metadata-{Guid.NewGuid():N}");
-    Directory.CreateDirectory(pending, PrivateDirectory);
+    LocalFiles.CreatePrivateDirectory(pending);
     try
     {
       using (var tree = Factory(pending, storage, logger).Create())
@@ -123,7 +122,7 @@ internal sealed class BlobMetadata : IDisposable
       }
       var files = new LocalFileStreamProvider();
       files.SyncDirectory(pending);
-      Directory.Move(pending, path);
+      LocalFiles.MoveDirectory(pending, path);
       files.SyncDirectory(directory);
     }
     finally

@@ -1,10 +1,10 @@
 using System.Net.Sockets;
 using System.Text;
 using System.Text.Json;
+using ZoneTree.BlobStorage.Server.Tests;
 
 namespace ZoneTree.BlobStorage.Server.Daemon.Tests;
 
-[System.Runtime.Versioning.SupportedOSPlatform("linux")]
 public sealed class ConfigTests
 {
   DirectoryInfo directory;
@@ -23,7 +23,7 @@ public sealed class ConfigTests
     {
       "ZTBLOBD_DATA_ROOT" => root.Root,
       "ZTBLOBD_ADMIN_PASSWORD" => "example",
-      "ZTBLOBD_UNIX_PEER_LOGINS" => "true",
+      "ZTBLOBD_UNIX_PEER_LOGINS" => OperatingSystem.IsLinux() ? "true" : null,
       "ZTBLOBD_DRAIN_TIMEOUT" => "9",
       "ZTBLOBD_MAX_CONCURRENT_HANDLERS" => "128",
       "ZTBLOBD_STORAGE_SYNCHRONOUS" => "normal",
@@ -40,7 +40,7 @@ public sealed class ConfigTests
     Assert.That(result, Is.Zero);
     var config = root.ReadConfig();
     Assert.That(config.MaxConcurrentHandlers, Is.EqualTo(32));
-    Assert.That(config.UnixPeerLogins);
+    Assert.That(config.UnixPeerLogins, Is.EqualTo(OperatingSystem.IsLinux()));
     Assert.That(config.DrainTimeoutSeconds, Is.EqualTo(4));
     Assert.That(config.Schema, Is.EqualTo(DaemonConfig.SchemaUrl));
     Assert.That(config.Storage.MaintainerOptions.MergeThreshold, Is.EqualTo(150));
@@ -51,7 +51,19 @@ public sealed class ConfigTests
     Assert.That(config.Storage.VolumeSize, Is.EqualTo(64L << 20));
     Assert.That(config.Addresses(root.Root).Take(2), Is.EqualTo(new[] { "127.0.0.1:7801", "[::1]:7802" }));
     foreach (var path in root.PrivateFiles)
-      Assert.That(File.GetUnixFileMode(path), Is.EqualTo(DataRoot.PrivateMode));
+      if (OperatingSystem.IsWindows())
+        Assert.That(LocalFiles.IsPrivate(new FileInfo(path).GetAccessControl()), Is.True, path);
+      else
+        Assert.That(File.GetUnixFileMode(path), Is.EqualTo(DataRoot.PrivateMode), path);
+  }
+
+  [Test, Platform("Win")]
+  public async Task PeerLoginsNeedLinux()
+  {
+    var root = new DataRoot(directory.FullName);
+    Assert.That(await Cli.RunAsync(["init", "--data", root.Root, "--unix-peer-logins"],
+        name => name == "ZTBLOBD_ADMIN_PASSWORD" ? "example" : null, default), Is.EqualTo(2));
+    Assert.That(File.Exists(root.ConfigFile), Is.False);
   }
 
   [Test]
@@ -197,7 +209,7 @@ public sealed class ConfigTests
   public void ServersToPullComeFromTheFile()
   {
     var root = new DataRoot(directory.FullName);
-    PasswordFile.Write(Path.Combine(root.Root, "secret"), "password", replace: false);
+    TestFiles.WriteEncryptedPassword(Path.Combine(root.Root, "secret"), "password");
     File.WriteAllText(root.ConfigFile, $$"""{"Pull":[{{Pull}}]}""");
     var pull = root.ReadConfig().Pull.Single();
     pull.Validate(scheduled: true);
@@ -222,7 +234,7 @@ public sealed class ConfigTests
     var data = Path.Combine(directory.FullName, "data");
     string Env(string name) => name == "ZTBLOBD_ADMIN_PASSWORD" ? "example" : null;
     Assert.That(await Cli.RunAsync(["init", "--data", data, "--port", "0"], Env, default), Is.Zero);
-    PasswordFile.Write(Path.Combine(data, "secret"), "password", replace: false);
+    TestFiles.WriteEncryptedPassword(Path.Combine(data, "secret"), "password");
     File.WriteAllText(Path.Combine(data, "ztblobd.json"), $$"""{"Port":0,"Pull":[{{Pull.Replace(text, replacement)}}]}""");
     using var stop = new CancellationTokenSource(TimeSpan.FromSeconds(20));
     Assert.That(await Cli.RunAsync(["run", "--data", data], Env, stop.Token), Is.Not.Zero);
@@ -255,13 +267,14 @@ public sealed class ConfigTests
   public void UnixSocketPathLimitCountsUtf8BytesIncludingTheTerminator()
   {
     const int limit = 107;
-    var address = "unix:/" + new string('s', limit - 3) + "é";
+    var start = Path.GetPathRoot(Path.GetFullPath("."));
+    var address = "unix:" + start + new string('s', limit - start.Length - 2) + "é";
     Assert.That(DaemonConfig.TryParseEndPoint(address, out _, out _), Is.True);
     Assert.That(DaemonConfig.TryParseEndPoint(address + "s", out _, out var error), Is.False);
     Assert.That(error, Does.Contain($"{limit} bytes"));
   }
 
-  [Test]
+  [Test, Platform("Linux")]
   public void ReadinessGoesToTheNotifySocket()
   {
     var path = Path.Combine(directory.FullName, "n.sock");

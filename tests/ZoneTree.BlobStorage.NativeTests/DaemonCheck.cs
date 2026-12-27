@@ -2,6 +2,8 @@ using System.Diagnostics;
 using System.Globalization;
 using System.Net;
 using System.Security.Cryptography.X509Certificates;
+using System.Text;
+using System.Text.Json;
 using ZoneTree.BlobStorage.Server.Tests;
 using ZoneTree.BlobStorage;
 using ZoneTree.BlobStorage.Client;
@@ -23,8 +25,7 @@ internal sealed class DaemonCheck(string executable)
         "--storage-maintainer-options-periodic-compaction-interval", "00:30:00",
         "--storage-write-ahead-log-options-maximum-chunk-size", "32MiB");
     var metadata = Path.Combine(data, "storage", "metadata");
-    if (File.Exists(Path.Combine(data, "users.json")) ||
-        File.GetUnixFileMode(metadata) != (UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute))
+    if (File.Exists(Path.Combine(data, "users.json")) || !LocalFiles.IsPrivateDirectory(metadata))
       throw new InvalidDataException("Expected private, verifier-only login storage.");
     await CommandAsync(false, "init", "--data", data);
     await CommandAsync(true, "user", "--data", data, "--user", "reader");
@@ -145,7 +146,7 @@ internal sealed class DaemonCheck(string executable)
     await CheckRemoteBackupsAsync(directory);
     await CheckPullsAsync(directory);
     await CheckBlobCommandsAsync(directory);
-    Console.WriteLine("Online account management, shared embedded and daemon accounts, exclusive lock, TCP, Unix socket, metrics, online backup, SIGTERM, restore and crash recovery passed.");
+    Console.WriteLine("Online account management, shared embedded and daemon accounts, exclusive lock, TCP, Unix socket, metrics, online backup, shutdown, restore and crash recovery passed.");
   }
 
   // One daemon backs up to another on a schedule. The other then restores on its own, as after the loss of the first.
@@ -155,11 +156,14 @@ internal sealed class DaemonCheck(string executable)
     var source = Path.Combine(directory, "source");
     var rebuilt = Path.Combine(directory, "rebuilt");
     var secret = Path.Combine(directory, "backup.password");
-    File.WriteAllText(secret, Password + "\n");
+    WritePrivate(secret, Password + "\n");
     // The daemon refuses a password that others can read, and takes a plain or an encrypted one.
-    File.SetUnixFileMode(secret, (UnixFileMode)0b110_100_100);
-    await CommandAsync(false, "init", "--data", Path.Combine(directory, "refused"), "--admin-password-file", secret);
-    File.SetUnixFileMode(secret, UnixFileMode.UserRead | UnixFileMode.UserWrite);
+    if (!OperatingSystem.IsWindows())
+    {
+      File.SetUnixFileMode(secret, (UnixFileMode)0b110_100_100);
+      await CommandAsync(false, "init", "--data", Path.Combine(directory, "refused"), "--admin-password-file", secret);
+      File.SetUnixFileMode(secret, UnixFileMode.UserRead | UnixFileMode.UserWrite);
+    }
     var content = new byte[9 * 1024 * 1024];
     new Random(7).NextBytes(content);
     await CommandAsync(true, "init", "--data", vault, "--port", "0");
@@ -235,7 +239,7 @@ internal sealed class DaemonCheck(string executable)
       await CommandAsync(true, "backup", "delete", "--from", pulled, "--name", "first");
       await CommandAsync(true, "backup", "verify", "--from", pulled, "--remove-damaged");
       File.WriteAllText(Path.Combine(home, "ztblobd.json"), $$"""
-        {"Port":0,"Pull":[{"Server":"127.0.0.1:{{port}}","User":"keeper","PasswordFile":"../backup.password","Directory":"{{pulled}}","Interval":"00:00:01","KeepLast":2}]}
+        {"Port":0,"Pull":[{"Server":"127.0.0.1:{{port}}","User":"keeper","PasswordFile":"../backup.password","Directory":"{{JsonEncodedText.Encode(pulled)}}","Interval":"00:00:01","KeepLast":2}]}
         """);
       await ServeAsync(home, async _ =>
       {
@@ -255,6 +259,12 @@ internal sealed class DaemonCheck(string executable)
     Console.WriteLine("Backups pulled from another daemon by command and on a schedule, and a restore from there passed.");
   }
 
+  static void WritePrivate(string path, string text)
+  {
+    using var file = LocalFiles.OpenPrivateFile(path, FileMode.CreateNew, FileAccess.Write);
+    file.Write(Encoding.UTF8.GetBytes(text));
+  }
+
   Process Start(params string[] args)
   {
     var info = new ProcessStartInfo(executable) { RedirectStandardOutput = true, RedirectStandardInput = true, UseShellExecute = false };
@@ -267,8 +277,7 @@ internal sealed class DaemonCheck(string executable)
   async Task CheckBlobCommandsAsync(string directory)
   {
     var (data, files, secret) = (Path.Combine(directory, "commands"), Path.Combine(directory, "files"), Path.Combine(directory, "login.password"));
-    File.WriteAllText(secret, Password + "\n");
-    File.SetUnixFileMode(secret, UnixFileMode.UserRead | UnixFileMode.UserWrite);
+    WritePrivate(secret, Password + "\n");
     Directory.CreateDirectory(Path.Combine(files, "sub"));
     var content = new byte[5_000_000];
     new Random(7).NextBytes(content);
@@ -285,7 +294,7 @@ internal sealed class DaemonCheck(string executable)
         throw new InvalidDataException("A file changed on its way through the commands.");
       // The line on standard input is the content here, and the password comes from the file.
       await CommandAsync(true, ["blob", "upload", "-", "media/piped", "--password-file", secret, .. server]);
-      if (await CommandAsync(true, ["blob", "download", "media/piped", "-", .. server]) != Password + "\n")
+      if (await CommandAsync(true, ["blob", "download", "media/piped", "-", .. server]) != Password + Environment.NewLine)
         throw new InvalidDataException("Content changed on its way through a pipe.");
       await CommandAsync(false, ["blob", "delete", "media/up/", .. server]);
       await CommandAsync(true, ["blob", "delete", "media/up/", "--recursive", .. server]);
@@ -315,7 +324,9 @@ internal sealed class DaemonCheck(string executable)
 
   async Task CheckTransportAsync(string data)
   {
-    var user = Environment.UserName;
+    // On Linux, a program on this machine logs in as its user. Elsewhere it needs the password.
+    var user = OperatingSystem.IsLinux() ? Environment.UserName : "admin";
+    string[] peers = OperatingSystem.IsLinux() ? ["--unix-peer-logins"] : [];
     using var authority = TestCertificates.Authority("Native test CA");
     using var tls = TestCertificates.Server(authority);
     using var client = TestCertificates.Client(authority, "native-client");
@@ -326,9 +337,8 @@ internal sealed class DaemonCheck(string executable)
     File.WriteAllText(ca, root.ExportCertificatePem());
     WritePem(serverPem, tls);
     WritePem(clientPem, client);
-    await CommandAsync(true, "init", "--data", data, "--admin", user, "--unix", "s", "--port", "0",
-        "--unix-peer-logins", "--tls-certificate", serverPem, "--tls-client-certificates", "verify-full",
-        "--tls-client-ca", ca, "--drain-timeout", "5");
+    await CommandAsync(true, ["init", "--data", data, "--admin", user, "--unix", "s", "--port", "0", .. peers,
+        "--tls-certificate", serverPem, "--tls-client-certificates", "verify-full", "--tls-client-ca", ca, "--drain-timeout", "5"]);
     using var process = Start("run", "--data", data);
     try
     {
@@ -353,7 +363,7 @@ internal sealed class DaemonCheck(string executable)
       await process.WaitForExitAsync().WaitAsync(Timeout);
       if (process.ExitCode != 0)
         throw new InvalidOperationException("Administrative drain failed.");
-      Console.WriteLine("Linux peer login, mutual TLS, certificate-only accounts and administrative drain passed.");
+      Console.WriteLine($"{(OperatingSystem.IsLinux() ? "Linux peer login" : "Unix socket login")}, mutual TLS, certificate-only accounts and administrative drain passed.");
     }
     finally { if (!process.HasExited) process.Kill(); }
 
@@ -362,6 +372,13 @@ internal sealed class DaemonCheck(string executable)
       using var key = certificate.GetECDsaPrivateKey();
       File.WriteAllText(file, certificate.ExportCertificatePem() + "\n" + key.ExportPkcs8PrivateKeyPem());
     }
+  }
+
+  // Windows has no signal that one program sends to another.
+  static async Task DrainAsync(int port)
+  {
+    await using var client = await ZoneTreeBlobClient.ConnectAsync(new() { UserName = "admin", Password = Password, Port = port });
+    await client.DrainAsync();
   }
 
   static async Task CheckMetricsAsync(string address)
@@ -438,8 +455,13 @@ internal sealed class DaemonCheck(string executable)
           return;
         }
       }
-      using var signal = Process.Start("kill", $"-TERM {process.Id}");
-      await signal.WaitForExitAsync().WaitAsync(Timeout);
+      if (OperatingSystem.IsWindows())
+        await DrainAsync(endpoint.Port);
+      else
+      {
+        using var signal = Process.Start("kill", $"-TERM {process.Id}");
+        await signal.WaitForExitAsync().WaitAsync(Timeout);
+      }
       await process.WaitForExitAsync().WaitAsync(Timeout);
       if (process.ExitCode != 0)
         throw new InvalidOperationException($"Daemon shutdown failed. {await drain}");

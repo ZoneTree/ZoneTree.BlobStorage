@@ -5,7 +5,6 @@ using ZoneTree.BlobStorage.Server.Daemon;
 namespace ZoneTree.BlobStorage.Server.Tests;
 
 /// <summary>Backups that the side which keeps them pulls from a server.</summary>
-[System.Runtime.Versioning.SupportedOSPlatform("linux")]
 public sealed class BackupPullTests
 {
   const int KiB = 1024;

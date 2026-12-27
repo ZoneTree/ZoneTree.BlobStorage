@@ -234,7 +234,8 @@ Only `ztblobd` reports these.
 | --- | --- |
 | `process_cpu_seconds_total` | User and system CPU time. |
 | `process_resident_memory_bytes`, `dotnet_total_memory_bytes` | Memory in RAM, and memory of managed objects. |
-| `process_open_fds`, `process_max_fds` | Open file descriptors, and their limit. |
+| `process_open_fds`, `process_max_fds` | Open file descriptors, and their limit. On Linux only. |
+| `process_open_handles` | Open handles. On Windows only. |
 | `process_start_time_seconds` | Start time in seconds since 1970. |
 
 ## Suggested alerts

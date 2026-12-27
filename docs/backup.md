@@ -164,7 +164,11 @@ An installed system service can write to its data root only. Use a relative
 [per-user service](ztblobd.md#install-a-system-service) with `--user-service`,
 which can write to your home directory.
 
-Without a server on your machine, let cron or a systemd timer run the command:
+A [Windows service](ztblobd.md#other-directories) can write to any directory that
+you give its account access to.
+
+Without a server on your machine, let cron, a systemd timer or the Windows Task
+Scheduler run the command:
 
 ```sh
 ztblobd protect-password ~/.config/media-password

@@ -20,8 +20,11 @@ sealed record ServiceInstance
   public string Name { get; }
   public string Id => Prefix + Name;
   public string UnitName => Id + ".service";
-  public string ServiceName => UnitName;
+  public string WindowsAccount => @"NT SERVICE\" + Id;
+  public string ServiceName => OperatingSystem.IsWindows() ? Id : UnitName;
   public string Argument => "--name " + Name;
   public string LinuxBin => "/usr/local/lib/ztblobd/" + Name;
   public string LinuxData => "/var/lib/ztblobd/" + Name;
+  public string WindowsBin => Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ProgramFiles), "ZoneTree.BlobStorage", Name);
+  public string WindowsData => Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.CommonApplicationData), "ZoneTree.BlobStorage", Name);
 }

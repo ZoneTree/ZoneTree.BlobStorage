@@ -140,8 +140,7 @@ public sealed class BlobBackupLocation
   /// <param name="token">Stops waiting for a server.</param>
   internal async Task<T> UseAsync<T>(bool create, Func<IBackupTarget, Task<T>> use, CancellationToken token)
   {
-    if (!OperatingSystem.IsLinux())
-      throw new PlatformNotSupportedException("Blob storage requires Linux.");
+    LocalFiles.CheckPlatform();
     try
     {
       if (directory != null && !create && !Directory.Exists(directory))

@@ -42,7 +42,7 @@ static class InstanceCatalog
 
   static bool Within(string path, string parent)
   {
-    const StringComparison comparison = StringComparison.Ordinal;
+    var comparison = OperatingSystem.IsWindows() ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal;
     return (path + Path.DirectorySeparatorChar).StartsWith(parent + Path.DirectorySeparatorChar, comparison);
   }
 
@@ -117,7 +117,8 @@ static class InstanceCatalog
         foreach (var endpoint in listeners)
           writer.WriteLine(DaemonConfig.Describe(endpoint));
       }
-      File.SetUnixFileMode(stage, UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.GroupRead | UnixFileMode.OtherRead);
+      if (!OperatingSystem.IsWindows())
+        File.SetUnixFileMode(stage, UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.GroupRead | UnixFileMode.OtherRead);
       File.Move(stage, unit.InfoPath, overwrite: true);
     }
     finally
@@ -132,7 +133,7 @@ static class InstanceCatalog
     // missing configuration means the daemon will use its default listener.
     if ((File.GetAttributes(path) & (FileAttributes.Directory | FileAttributes.ReparsePoint)) != 0)
       throw new IOException($"Expected a regular configuration file at {path}.");
-    using var stream = DataDirectory.OpenConfiguration(path);
+    using var stream = OperatingSystem.IsLinux() ? DataDirectory.OpenConfiguration(path) : File.OpenRead(path);
     using var reader = new StreamReader(stream);
     var config = JsonSerializer.Deserialize(reader.ReadToEnd(), ConfigJson.FileModel)
         ?? throw new InvalidDataException("Empty daemon configuration.");

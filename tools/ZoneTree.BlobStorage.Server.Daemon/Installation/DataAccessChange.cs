@@ -31,7 +31,10 @@ sealed record DataAccessChange(DirectoryPermissions Before, ServiceAccount Accou
   }
 }
 
-sealed record SystemAccessChange(ServiceAccount Account, string Group, SystemFiles.Entry[] Entries)
+/// <summary>A private file as the operator reviewed it.</summary>
+sealed record SystemFile(string Path, ulong Mount, ulong Inode, uint Owner, uint Group, ushort Mode);
+
+sealed record SystemAccessChange(ServiceAccount Account, string Group, SystemFile[] Entries)
 {
   public void Review(ServiceUnit unit, CliTerminal ui)
   {

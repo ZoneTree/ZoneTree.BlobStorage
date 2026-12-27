@@ -7,10 +7,10 @@
     <PublishAot>true</PublishAot>
     <ServerGarbageCollection>true</ServerGarbageCollection>
     <PackageId>ZoneTree.BlobStorage.Server.Daemon</PackageId>
-    <Description>ztblobd, the standalone ZoneTree blob storage daemon for Linux.</Description>
+    <Description>ztblobd, the standalone ZoneTree blob storage daemon for Linux and Windows.</Description>
     <PackAsTool>true</PackAsTool>
     <ToolCommandName>ztblobd</ToolCommandName>
-    <ToolPackageRuntimeIdentifiers>linux-x64;linux-arm64</ToolPackageRuntimeIdentifiers>
+    <ToolPackageRuntimeIdentifiers>linux-x64;linux-arm64;win-x64;win-arm64</ToolPackageRuntimeIdentifiers>
     <RuntimeIdentifiers Condition="'$(RuntimeIdentifier)' == ''">$(NETCoreSdkPortableRuntimeIdentifier)</RuntimeIdentifiers>
     <IncludeSymbols>false</IncludeSymbols>
   </PropertyGroup>
@@ -25,6 +25,9 @@
   <ItemGroup>
     <ProjectReference Include="../../src/ZoneTree.BlobStorage.Server/ZoneTree.BlobStorage.Server.csproj" />
     <ProjectReference Include="../../src/ZoneTree.BlobStorage.Client/ZoneTree.BlobStorage.Client.csproj" />
+    <PackageReference Include="System.ServiceProcess.ServiceController" />
+    <PackageReference Include="System.Diagnostics.EventLog" />
+    <PackageReference Include="System.Security.Cryptography.ProtectedData" />
     <EmbeddedResource Include="deploy/ztblobd.service" LogicalName="ztblobd.service" />
     <InternalsVisibleTo Include="ZoneTree.BlobStorage.Tests" />
   </ItemGroup>

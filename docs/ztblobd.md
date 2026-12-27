@@ -1,11 +1,11 @@
-# Operating ztblobd on Linux
+# Operating ztblobd
 
 [Overview](../README.md) · [Feature matrix](feature-matrix.md) · [Client guide](client.md) · [Command line](command-line.md) · [Storage](storage.md) · [Backup and restore](backup.md) · [Metrics](metrics.md) · [Publishing](releasing.md)
 
 ## Install the command
 
 [Build the daemon from source](../README.md#start-a-server). For a published
-version, download the standalone Linux archive from
+version, download the standalone archive for your system from
 [Releases](https://github.com/ZoneTree/ZoneTree.BlobStorage/releases)
 or install the native tool with the .NET 11 SDK.
 
@@ -22,6 +22,9 @@ Use `--no-color` or set `NO_COLOR` for plain output. Usage errors generally
 return 2 and operational failures return 1. Status returns zero for a running
 instance. To list, upload and download blobs, see the
 [command line guide](command-line.md).
+
+The examples in this guide are for Linux. The same commands work on Windows,
+and [Windows](#windows) covers what differs there.
 
 ## Start in the foreground
 
@@ -184,6 +187,8 @@ root are hidden from the service, so the command refuses them.
 
 ## Install a system service
 
+This is for Linux. For Windows, see [Windows service](#windows-service).
+
 The native installer creates a systemd unit, copies the executable, and
 initializes a new data root under the service account. Run a preview without
 root first. The interactive wizard shows the plan before applying it.
@@ -296,6 +301,75 @@ templates. Follow the setup comments in the service file. When systemd passes
 listening descriptors, they replace the configured listeners. Authentication
 and TCP certificate requirements still apply. The daemon reports readiness
 and shutdown through the systemd notification socket.
+
+## Windows
+
+`ztblobd` runs on Windows x64 and Arm64 with the same commands, configuration
+and storage format. Backups can be restored on the other system. Run
+`ztblobd <command> --help` there for examples with Windows paths.
+
+These need Linux: socket activation, `--user-service` and `--unix-peer-logins`.
+
+### Windows service
+
+Preview an installation first. Then open PowerShell as Administrator to install
+it. The wizard shows the plan before it changes anything.
+
+```powershell
+ztblobd install --name media --dry-run --non-interactive
+ztblobd install --name media --listen 127.0.0.1:7801
+ztblobd status --name media
+ztblobd logs --name media --follow
+```
+
+| Setting | Default for the media instance |
+| --- | --- |
+| Service | `ztblobd-media` |
+| Executable | `C:\Program Files\ZoneTree.BlobStorage\media\ztblobd.exe` |
+| Data | `C:\ProgramData\ZoneTree.BlobStorage\media` |
+| Account | `NT SERVICE\ztblobd-media`, which Windows manages and which has no password |
+| Start now and on boot | Both enabled |
+
+Only the service, administrators and SYSTEM can open the data directory. The
+directories for the executable and the data must be on a local drive, in a place
+that only administrators can replace. Existing data needs `--grant-data-access`,
+which replaces the permissions of the directory and its contents.
+
+To run the service as another account, pass `--service-user`. A local or domain
+user needs the **Log on as a service** right and a password, from
+`--service-password-file`, `ZTBLOBD_SERVICE_PASSWORD` or the prompt.
+
+The commands to [control](#control-a-named-instance) and [upgrade](#upgrade) an
+instance are the same, in a PowerShell window of an administrator instead of
+with `sudo`. `logs` shows the entries of the service in the Windows Application
+log. Run `uninstall` from the .NET tool or a separate copy of `ztblobd.exe`, not
+from the installed one.
+
+### Password files on Windows
+
+`ztblobd protect-password` encrypts the password with Windows, for your account
+on this machine. With `--for`, it encrypts it for the machine, and only the
+service and administrators can read the file.
+
+```powershell
+ztblobd protect-password media-password
+ztblobd protect-password --for media C:\ProgramData\ZoneTree.BlobStorage\media\backup-password
+```
+
+A plain file works too. `ztblobd` refuses one that every user of the machine can
+read, and shows the `icacls` command that closes it.
+
+### Other directories
+
+A service can use any directory that its account may use. To back up to another
+disk, give it that directory:
+
+```powershell
+icacls D:\backups\media /grant "NT SERVICE\ztblobd-media:(OI)(CI)M"
+```
+
+In `ztblobd.json`, write a backslash twice, as in `"D:\\backups\\media"`, or use
+`/` instead.
 
 ## Configuration
 
@@ -563,7 +637,8 @@ to a matching Linux account with access to the socket.
 
 ### Troubleshooting
 
-- If the listener is busy, inspect `ztblobd instances` and `ss -ltn`.
+- If the listener is busy, inspect `ztblobd instances` and `ss -ltn`, or
+  `netstat -ano` on Windows.
 - For missing permissions, check the Linux account, every parent directory,
   the private files and the journal. Run offline recovery as that service user.
 - When a service fails to start after configuration changes, check

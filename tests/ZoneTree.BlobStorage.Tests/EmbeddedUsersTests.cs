@@ -3,7 +3,6 @@ using ZoneTree.BlobStorage.Client;
 
 namespace ZoneTree.BlobStorage.Server.Tests;
 
-[System.Runtime.Versioning.SupportedOSPlatform("linux")]
 public sealed class EmbeddedUsersTests
 {
   DirectoryInfo root;

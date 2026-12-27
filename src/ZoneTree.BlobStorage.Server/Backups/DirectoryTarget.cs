@@ -1,19 +1,14 @@
 using System.Collections.Concurrent;
 using System.Runtime.CompilerServices;
-using System.Runtime.Versioning;
 using ZoneTree.AbstractFileStream;
 
 namespace ZoneTree.BlobStorage.Server;
 
 /// <summary>Backups in a directory of this machine, each object a file. Only its owner can read them.</summary>
-[SupportedOSPlatform("linux")]
 internal sealed class DirectoryTarget : IBackupTarget
 {
-  const UnixFileMode PrivateFile = UnixFileMode.UserRead | UnixFileMode.UserWrite;
-  const UnixFileMode PrivateDirectory = PrivateFile | UnixFileMode.UserExecute;
   const string PendingPrefix = ".pending-";
   const string LockFile = ".lock";
-  const int WouldBlock = 11;
   const int BufferSize = 1024 * 1024;
 
   readonly string root;
@@ -23,7 +18,7 @@ internal sealed class DirectoryTarget : IBackupTarget
 
   internal DirectoryTarget(string root) => this.root = root;
 
-  string PathOf(string name) => Path.Combine(root, name);
+  string PathOf(string name) => Path.Combine(root, name.Replace('/', Path.DirectorySeparatorChar));
 
   public Task<bool> IsEmptyAsync(CancellationToken token)
       // The root of a file system of its own has a lost+found.
@@ -40,7 +35,7 @@ internal sealed class DirectoryTarget : IBackupTarget
     foreach (var file in directory.EnumerateFiles("*", SearchOption.AllDirectories))
     {
       token.ThrowIfCancellationRequested();
-      yield return new(Path.GetRelativePath(root, file.FullName), file.Length, file.LastWriteTimeUtc);
+      yield return new(Path.GetRelativePath(root, file.FullName).Replace(Path.DirectorySeparatorChar, '/'), file.Length, file.LastWriteTimeUtc);
     }
   }
 
@@ -75,13 +70,7 @@ internal sealed class DirectoryTarget : IBackupTarget
     var pending = Path.Combine(root, PendingPrefix + Guid.NewGuid().ToString("N"));
     try
     {
-      var file = new FileStream(pending, new FileStreamOptions
-      {
-        Mode = FileMode.CreateNew,
-        Access = FileAccess.Write,
-        BufferSize = 0,
-        UnixCreateMode = PrivateFile
-      });
+      var file = LocalFiles.OpenPrivateFile(pending, FileMode.CreateNew, FileAccess.Write);
       await using (file.ConfigureAwait(false))
       {
         await write(file, token).ConfigureAwait(false);
@@ -89,7 +78,10 @@ internal sealed class DirectoryTarget : IBackupTarget
       }
       if (!overwrite && File.Exists(path))
         return false;
-      File.Move(pending, path, overwrite);
+      if (overwrite)
+        files.Replace(pending, path, null);
+      else
+        files.MoveFile(pending, path);
       changed[directory] = 0;
       return true;
     }
@@ -106,7 +98,7 @@ internal sealed class DirectoryTarget : IBackupTarget
     var parent = Path.GetDirectoryName(directory);
     if (parent != null)
       CreateDirectory(parent);
-    Directory.CreateDirectory(directory, PrivateDirectory);
+    LocalFiles.CreatePrivateDirectory(directory);
     if (parent != null)
       changed[parent] = 0;
   }
@@ -129,9 +121,8 @@ internal sealed class DirectoryTarget : IBackupTarget
     return Task.CompletedTask;
   }
 
-  // A disk fails the read of a block that it lost, and some file systems that of one with a wrong checksum: EIO, EBADMSG
-  // and EUCLEAN. Any other failure, such as too many open files, says nothing about the contents.
-  public bool IsDamage(Exception error) => error is IOException { HResult: 5 or 74 or 117 };
+  // A disk fails the read of a block that it lost, and some file systems that of one with a wrong checksum.
+  public bool IsDamage(Exception error) => error is IOException failure && LocalFiles.IsDamage(failure);
 
   public Task SyncAsync(CancellationToken token)
   {
@@ -160,16 +151,9 @@ internal sealed class DirectoryTarget : IBackupTarget
     CreateDirectory(root);
     try
     {
-      reservation = new FileStream(PathOf(LockFile), new FileStreamOptions
-      {
-        Mode = FileMode.OpenOrCreate,
-        Access = FileAccess.ReadWrite,
-        Share = FileShare.None,
-        BufferSize = 0,
-        UnixCreateMode = PrivateFile
-      });
+      reservation = LocalFiles.OpenPrivateFile(PathOf(LockFile), FileMode.OpenOrCreate, FileAccess.ReadWrite);
     }
-    catch (IOException error) when (error.HResult == WouldBlock)
+    catch (IOException error) when (LocalFiles.IsHeld(error))
     {
       throw new IOException($"Another process is writing backups to {root}. Try again once it is done.", error);
     }

@@ -61,7 +61,7 @@ sealed partial class CliTerminal
     Title();
     if (Cli.IsNative)
     {
-      if (File.Exists(new LinuxHost(ServiceInstance.Default).UnitPath))
+      if (OperatingSystem.IsLinux() && File.Exists(new LinuxHost(ServiceInstance.Default).UnitPath))
       {
         Section("Manage the service");
         Example($"{exe} status");
@@ -103,7 +103,8 @@ sealed partial class CliTerminal
   {
     var exe = Cli.Executable;
     var instance = selected ?? ServiceInstance.Default;
-    const string service = "systemd service";
+    var windows = OperatingSystem.IsWindows();
+    var service = windows ? "Windows service" : "systemd service";
     switch (topic)
     {
       case null or "help" or "--help" or "-h":
@@ -123,7 +124,7 @@ sealed partial class CliTerminal
         Section("Blobs");
         Item("blob", "List, upload, download, copy, rename, delete and restore blobs.");
         Item("container", "List, create, show, share and delete containers.");
-        Section("Linux service");
+        Section(windows ? "Windows service" : "Linux service");
         Item("instances", "List installed instances, their status, listeners and paths.");
         Item("install", $"Set up a {service} with the wizard or flags.");
         Item("status", "Show the service state, startup and listeners.");
@@ -134,7 +135,8 @@ sealed partial class CliTerminal
         Item("upgrade", "Install a new release and restart a running server.");
         Item("uninstall", "Remove the service and keep the data.");
         Detail("Use --name <name> on service commands to select an instance. The default name is default.");
-        Detail("Use --user-service to manage a per-user installation.");
+        if (!windows)
+          Detail("Use --user-service to manage a per-user installation.");
         Section("Help and output");
         Item("-h, --help", "List commands or use <command> --help for details.");
         Item("--version", "Show daemon, server and engine versions.");
@@ -155,7 +157,7 @@ sealed partial class CliTerminal
         var restore = topic == "restore";
         Title(restore ? "Restore a backup" : "Initialize a data directory");
         Section("Usage");
-        Example($"{exe} {topic} --data ./data --admin admin" + (restore ? " --from /mnt/backup/ztblobd" : ""));
+        Example($"{exe} {topic} --data ./data --admin admin" + (restore ? $" --from {BackupExample}" : ""));
         if (restore)
           Example($"{exe} restore --data ./data --from-server backup.example.com --from-container media-backup --from-user media-backup");
         Detail("Creates ztblobd.json and the shared metadata tree offline. Refuses an existing server.");
@@ -214,12 +216,23 @@ sealed partial class CliTerminal
 
       case "protect-password":
         Title("Store a password for unattended use");
-        Example($"{exe} protect-password ~/.config/media-password");
+        Example($"{exe} protect-password {(windows ? "media-password" : "~/.config/media-password")}");
         Detail("Asks for the password and writes it encrypted to a file that only its owner can read. Use the file wherever a password file is expected, such as PasswordFile in ztblobd.json or --password-file.");
-        Detail("systemd 256 or later encrypts it for the account that owns the file, with the TPM if there is one. Without it, the key comes from the ID of this machine.");
-        Detail("Either way a copy of the file is useless elsewhere. Programs that run as you can still read the password, as can root.");
+        if (windows)
+          Detail("Windows encrypts it for your account on this machine. For a service, it encrypts for this machine, and only the service and administrators can read the file.");
+        else
+          Detail("systemd 256 or later encrypts it for the account that owns the file, with the TPM if there is one. Without it, the key comes from the ID of this machine.");
+        Detail($"Either way a copy of the file is useless elsewhere. Programs that run as you can still read the password, as can {(windows ? "administrators" : "root")}.");
         Item("--for <service>", "Make the file for the account of an installed service.", 27);
         Item("--replace", "Replace the file if it exists.", 27);
+        if (windows)
+        {
+          Detail("Plain password files work too: one line, in a file that other users cannot read. To encrypt one, pass it as redirected input:");
+          Example($"Get-Content media-password | {exe} protect-password --replace media-password.protected");
+          Detail("A service needs a file for its own account. Name the service, and run the command as Administrator:");
+          Example($"{exe} protect-password --for media {Cli.Quote(Path.Combine(new ServiceInstance("media").WindowsData, "backup-password"))}");
+          break;
+        }
         Detail("Plain password files work too: one line, with mode 0600. To encrypt one, pass it as redirected input:");
         Example($"{exe} protect-password --replace media-password < media-password");
         Detail("A system service needs a file for its own account. Name the service, and the command offers to go on with sudo:");
@@ -266,7 +279,7 @@ sealed partial class CliTerminal
         Example($"{exe} blob upload report.pdf media/reports/ --server media.example.com --user alice");
         Example($"{exe} blob upload ./photos media/photos/");
         Example($"{exe} blob download media/photos/ ./photos");
-        Example($"{exe} blob download media/reports/report.pdf - | less");
+        Example($"{exe} blob download media/reports/notes.txt - | {(windows ? "more" : "less")}");
         Detail("Name a blob as container/name. A name that ends with a slash is a folder, and a container alone is all of it.");
         Item("list <container>[/<prefix>]", "List blobs and folders.", 34);
         Item("  --recursive", "List what is in the folders too.", 34);
@@ -309,8 +322,8 @@ sealed partial class CliTerminal
         Title("Back up a running instance");
         Example($"{exe} backup --data ./data");
         Example($"{exe} backup list --data ./data");
-        Example($"{exe} backup verify --from /mnt/backup/ztblobd");
-        Example($"{exe} backup pull --server media.example.com --user backup --directory ~/backups/media");
+        Example($"{exe} backup verify --from {BackupExample}");
+        Example($"{exe} backup pull --server media.example.com --user backup --directory {(windows ? @"D:\backups\media" : "~/backups/media")}");
         Detail("Connect with an administrator login. Backups go where the server's configuration says, by default to storage/backups. Each sends only what changed. See run --help for the location and the schedule.");
         Item("backup [--name <name>]", "Back up now. A backup with a name stays until you delete it. Others follow the retention rules.", 30);
         Item("backup --take-over", "Use a location that another storage has used, or start anew where the backups are gone.", 30);
@@ -327,7 +340,7 @@ sealed partial class CliTerminal
         Detail("List and verify also read a location directly, for example after the loss of its server. In a directory, delete and --remove-damaged work too.");
         BackupSourceHelp();
         Section("Pull from another server");
-        Detail("Backs up another server into a directory here, over a connection from here. Needs no server here, and a login there made with user create --back-up. Each pull copies only what changed. To pull on a schedule, add Pull to ztblobd.json or run this command from cron.");
+        Detail($"Backs up another server into a directory here, over a connection from here. Needs no server here, and a login there made with user create --back-up. Each pull copies only what changed. To pull on a schedule, add Pull to ztblobd.json or run this command from {(windows ? "Task Scheduler" : "cron")}.");
         Item("--server <host:port>", "Server to back up. The port defaults to 7800.", 34);
         Item("--directory <dir>", "Directory for the backups of this server alone.", 34);
         BackupLoginHelp("", "ZTBLOBD_PULL_PASSWORD or the hidden prompt");
@@ -351,22 +364,39 @@ sealed partial class CliTerminal
         Detail("Omit --listen to select an available loopback port automatically.");
         Detail("Supply any settings you already know. The wizard asks for the rest and shows a plan before applying changes.");
         Section("Service");
-        Item("--bin-dir <dir>", $"Executable directory [{instance.LinuxBin}]. Use a root-owned path without group or public write access.", 27);
-        Item("--data <dir>", $"Absolute path [{instance.LinuxData}]. The wizard asks before changing directory access.", 27);
-        Item("--service-user <user>", $"Linux service account [{ServiceUnit.LinuxUser}]. Instances may share a non-root account and its file permissions.", 27);
-        Item("--grant-data-access", "Allow changing this directory's group to the service account's primary group and granting it rwx when needed. Keeps the owner, parents and contents unchanged.", 27);
-        Item("--take-system-ownership", "Transfer the private configuration and lock files. Storage permissions are checked separately.", 27);
+        if (windows)
+        {
+          Item("--bin-dir <dir>", $"Protected executable directory [{instance.WindowsBin}]", 27);
+          Item("--data <dir>", $"Local data directory [{instance.WindowsData}]", 27);
+          Item("--grant-data-access", "Replace the permissions of an existing data directory to allow only the service, Administrators and SYSTEM.", 27);
+          Item("--service-user <user>", $"Existing Windows account [{instance.WindowsAccount}]. A local or domain user needs Log on as a service.", 27);
+          Item("--service-password-file <file>", "Windows account password for a new registration. Also accepts ZTBLOBD_SERVICE_PASSWORD or a hidden prompt.", 27);
+        }
+        else
+        {
+          Item("--bin-dir <dir>", $"Executable directory [{instance.LinuxBin}]. Use a root-owned path without group or public write access.", 27);
+          Item("--data <dir>", $"Absolute path [{instance.LinuxData}]. The wizard asks before changing directory access.", 27);
+          Item("--service-user <user>", $"Linux service account [{ServiceUnit.LinuxUser}]. Instances may share a non-root account and its file permissions.", 27);
+          Item("--grant-data-access", "Allow changing this directory's group to the service account's primary group and granting it rwx when needed. Keeps the owner, parents and contents unchanged.", 27);
+          Item("--take-system-ownership", "Transfer the private configuration and lock files. Storage permissions are checked separately.", 27);
+        }
         Item("--no-start", "Skip starting the service now.", 27);
         Item("--no-autostart", "Start only on demand, not at boot.", 27);
         Section("New data directory");
         Item("--admin <name>", "First blob store administrator [admin]", 27);
         Item("--admin-password-file <file>", "Password file, plain or from protect-password. Takes precedence over ZTBLOBD_ADMIN_PASSWORD.", 27);
         ListenerHelp(install: true);
-        Detail("A new data directory uses mode 0750. The account needs access through parent directories, read and write access to the data, and readable TLS files.");
-        Detail("To reuse existing data, omit administrator and listener options. For socket activation, use the manual systemd units.");
+        Detail(windows ? "Only the service, Administrators and SYSTEM can open a new data directory. The account needs readable TLS files."
+            : "A new data directory uses mode 0750. The account needs access through parent directories, read and write access to the data, and readable TLS files.");
+        Detail("To reuse existing data, omit administrator and listener options." + (windows ? "" : " For socket activation, use the manual systemd units."));
         Section("Unattended setup");
-        Example($"{Cli.Elevated} install --non-interactive \\");
-        Example("  --admin-password-file /run/secrets/ztblobd");
+        if (windows)
+          Example($@"{exe} install --non-interactive --admin-password-file C:\secrets\ztblobd");
+        else
+        {
+          Example($"{Cli.Elevated} install --non-interactive \\");
+          Example("  --admin-password-file /run/secrets/ztblobd");
+        }
         break;
 
       case "upgrade":
@@ -388,7 +418,8 @@ sealed partial class CliTerminal
         Example($"{Cli.Elevated} uninstall --purge");
         Blank();
         Note("Permanently deletes all data, including backups.");
-        Detail("Type the exact directory path to confirm. Purge refuses mounts and data the service account cannot delete.");
+        Detail("Type the exact directory path to confirm. " + (windows ? "Purge refuses links, junctions and mounted directories."
+            : "Purge refuses mounts and data the service account cannot delete."));
         break;
 
       case "start" or "stop" or "restart" or "status" or "logs":
@@ -402,7 +433,7 @@ sealed partial class CliTerminal
           "stop" => "Drain active sessions, close storage and stop the server.",
           "restart" => "Stop the server gracefully, then start with the current configuration.",
           "status" => "Show the service state, startup setting and process details. Returns zero when running.",
-          _ => "Show the last 50 journal entries for the selected systemd unit."
+          _ => windows ? "Show the last 50 entries of the service in the Windows Application log." : "Show the last 50 journal entries for the selected systemd unit."
         });
         if (topic == "logs")
         {
@@ -448,7 +479,7 @@ sealed partial class CliTerminal
       Item("--name <name>", "Select a service [default]. Names are case-insensitive. Use letters A-Z, digits, dots, underscores or hyphens. Start with a letter or digit.");
       Example($"{(topic == "status" || topic == "logs" ? exe : Cli.Elevated)} {topic}{(topic == "autostart" ? " on" : "")} --name analytics");
     }
-    if (topic is "install" or "uninstall" or "start" or "stop" or "status" or "restart")
+    if (!windows && (topic is "install" or "uninstall" or "start" or "stop" or "status" or "restart"))
       Item("--user-service", "Use the per-user systemd manager. Install requires --data and uses the current binary in place.");
     if (topic is "install" or "upgrade" or "uninstall")
     {
@@ -461,6 +492,8 @@ sealed partial class CliTerminal
     return 0;
   }
 
+  static string BackupExample => OperatingSystem.IsWindows() ? @"D:\backups\ztblobd" : "/mnt/backup/ztblobd";
+
   void ConnectionHelp()
   {
     Section("Connection");
@@ -468,7 +501,7 @@ sealed partial class CliTerminal
     Item("--server <host:port>", "Server to use. The port defaults to 7800. Or unix:/path for a socket.", 34);
     Item("--data <dir>", "Data root of a server on this machine [ZTBLOBD_DATA_ROOT]", 34);
     Item("--config <file>", "Its configuration file [ZTBLOBD_CONFIG]", 34);
-    Item("--user <name>", "Login [admin]. On a socket with peer login, your Linux user name.", 34);
+    Item("--user <name>", "Login [admin]." + (OperatingSystem.IsWindows() ? "" : " On a socket with peer login, your Linux user name."), 34);
     Item("--password-file <file>", "File with the password, or use ZTBLOBD_PASSWORD, redirected stdin or the hidden prompt.", 34);
     Item("--anonymous", "Connect without a login, with the permissions of everyone.", 34);
     Item("--tls-root-certificate <pem>", "Trust this CA for the server.", 34);
@@ -485,7 +518,8 @@ sealed partial class CliTerminal
     Item("--tls-client-key <pem>", "Client key if separate from the certificate.", 34);
     Item("--tls-root-certificate <pem>", "Trust this CA for the server over TCP.", 34);
     Item("--certificate-login", "Omit SCRAM for a certificate-only login.", 34);
-    Detail("On a peer-authenticated socket the login defaults to your Linux user name and needs no password.");
+    if (!OperatingSystem.IsWindows())
+      Detail("On a peer-authenticated socket the login defaults to your Linux user name and needs no password.");
   }
 
   void BackupSourceHelp()
@@ -522,14 +556,15 @@ sealed partial class CliTerminal
     Item("--allow-unencrypted-tcp", "Allow TCP without TLS outside loopback.", 38);
     Item("--allow-anonymous-access", "Accept anonymous clients with Everyone grants.", 38);
     Item("--allow-anonymous-container-creation", "Let anonymous clients create containers. Requires --allow-anonymous-access.", 38);
-    Item("--unix-peer-logins", "Require matching Linux user names on Unix sockets. Password optional.", 32);
+    if (!OperatingSystem.IsWindows())
+      Item("--unix-peer-logins", "Require matching Linux user names on Unix sockets. Password optional.", 32);
     Item("--tls-client-certificates <mode>", "none (default), verify-ca or verify-full", 34);
     Item("--tls-client-ca <pem>", "Trusted client CA bundle for either verification mode.", 32);
-    Item("--drain-timeout <seconds>", "Grace period for drain, SIGTERM and Ctrl+C [30]", 32);
+    Item("--drain-timeout <seconds>", $"Grace period for drain, {(OperatingSystem.IsWindows() ? "stop" : "SIGTERM")} and Ctrl+C [30]", 32);
     Item("--listen <endpoint>", install
-        ? "Repeat for multiple addresses. Omit for a free loopback port starting at 7800. Supply only unix:/absolute/path for a socket without TCP."
+        ? "Repeat for multiple addresses. Omit for a free loopback port starting at 7800. Supply only unix: and an absolute path for a socket without TCP."
         : "Repeat for multiple addresses. Use instead of --port and --unix. Run overrides replace the saved listeners.", 27);
-    Detail("Examples include 127.0.0.1:7800, [::1]:7800, *:7800 and unix:/run/ztblobd.sock.");
+    Detail("Examples include 127.0.0.1:7800, [::1]:7800, *:7800 and " + (OperatingSystem.IsWindows() ? @"unix:C:\data\ztblobd.sock." : "unix:/run/ztblobd.sock."));
     Item("--tls-certificate <pem>", "Server certificate for TCP. Required outside loopback by default.", 27);
     Item("--tls-key <pem>", "Private key for the server certificate.", 27);
     if (!install)
@@ -579,13 +614,13 @@ sealed partial class CliTerminal
     Title("Run a foreground server");
     Section("Usage");
     Example($"{Cli.Executable} run --data ./data");
-    Example($"{Cli.Executable} --config /etc/ztblobd.json");
+    Example($"{Cli.Executable} --config {(OperatingSystem.IsWindows() ? @".\data\ztblobd.json" : "/etc/ztblobd.json")}");
     Detail("Flags override environment variables, which override the file. With a configuration, run is optional.");
     Section("Settings");
     Item("--config <file>", "Configuration file [ZTBLOBD_CONFIG]", 32);
     Item("--data <dir>", "Data root [ZTBLOBD_DATA_ROOT]. Defaults to the configuration directory.", 32);
     ListenerHelp();
     Detail("Set ZTBLOBD_LISTEN to a comma-separated list. Other variables use ZTBLOBD_ followed by the uppercase option with underscores.");
-    Detail("SIGTERM or Ctrl+C stops the foreground server. The manual systemd socket unit can supply the listeners.");
+    Detail(OperatingSystem.IsWindows() ? "Ctrl+C stops the foreground server." : "SIGTERM or Ctrl+C stops the foreground server. The manual systemd socket unit can supply the listeners.");
   }
 }

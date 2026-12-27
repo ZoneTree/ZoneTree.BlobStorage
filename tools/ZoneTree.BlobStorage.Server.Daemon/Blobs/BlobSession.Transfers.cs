@@ -1,3 +1,4 @@
+using System.Collections.Concurrent;
 using System.ComponentModel;
 using System.IO.Enumeration;
 using System.Runtime.InteropServices;
@@ -160,12 +161,14 @@ internal sealed partial class BlobSession
       {
         ShouldIncludePredicate = static (ref entry) => !entry.IsDirectory || IsLink(ref entry),
         ShouldRecursePredicate = static (ref entry) => !IsLink(ref entry)
-      }.Select(file => (file, folder + Path.GetRelativePath(directory, file)));
+      }.Select(file => (file, folder + Path.GetRelativePath(directory, file).Replace(Path.DirectorySeparatorChar, '/')));
 
   static bool IsLink(ref FileSystemEntry entry) => (entry.Attributes & FileAttributes.ReparsePoint) != 0;
 
   static bool IsRegular(string path)
   {
+    if (!OperatingSystem.IsLinux())
+      return File.Exists(path) && new FileInfo(path).LinkTarget == null;
     using var handle = DataDirectory.Open(path, metadataOnly: true);
     return (DataDirectory.Status(handle).Mode & FileTypeMask) == RegularFile;
   }
@@ -204,8 +207,12 @@ internal sealed partial class BlobSession
       if (File.Exists(target))
         throw new IOException($"{target} is a file.");
       var folder = await OpenAsync(source.Container, token);
+      // Windows does not tell names apart by case, so one blob would silently replace the other.
+      var taken = OperatingSystem.IsWindows() ? new ConcurrentDictionary<string, byte>(StringComparer.OrdinalIgnoreCase) : null;
+      string PathOf(string name) => taken?.TryAdd(name, 0) != false ? Path.Combine(target, FileNameOf(name))
+          : throw new FileException("Another blob has the same name in other upper and lower case. Download it alone and name the file.");
       return await TransferAsync(folder.EnumerateAsync(source.Name, token), several: true, "Downloaded", static blob => blob.Name,
-          (blob, cancel) => SaveAsync(folder, blob.Name, null, Path.Combine(target, FileNameOf(blob.Name[source.Name.Length..])), skipExisting, cancel), quiet: false, token);
+          (blob, cancel) => SaveAsync(folder, blob.Name, null, PathOf(blob.Name[source.Name.Length..]), skipExisting, cancel), quiet: false, token);
     }
     var container = await OpenAsync(source.Container, token);
     if (target == "-")
@@ -218,7 +225,7 @@ internal sealed partial class BlobSession
         return true;
       }, quiet: true, token);
     target ??= ".";
-    var file = Directory.Exists(target) || target.EndsWith('/') ? Path.Combine(target, FileNameOf(source.Name[(source.Name.LastIndexOf('/') + 1)..])) : target;
+    var file = Directory.Exists(target) || Path.EndsInDirectorySeparator(target) ? Path.Combine(target, FileNameOf(source.Name[(source.Name.LastIndexOf('/') + 1)..])) : target;
     return await TransferAsync(new[] { source.Name }.ToAsyncEnumerable(), several: false, $"Saved {Printable(file)},", static name => name,
         (name, cancel) => SaveAsync(container, name, version, file, skipExisting, cancel), quiet: false, token);
   }
@@ -226,13 +233,14 @@ internal sealed partial class BlobSession
   /// <summary>Opens standard output so that a write fails once the reader of a pipe has gone, which the stream of the console ignores.</summary>
   static Stream OpenOutput()
   {
-    var output = new FileStream(new SafeFileHandle(1, ownsHandle: false), FileAccess.Write, bufferSize: 0);
+    var output = new FileStream(new SafeFileHandle(OperatingSystem.IsWindows() ? WindowsConsole.Output : 1, ownsHandle: false), FileAccess.Write, bufferSize: 0);
     // In a file, others that share it go on from where the console's stream leaves off.
     return output.CanSeek ? Console.OpenStandardOutput() : output;
   }
 
   /// <summary>The path below a directory for the name of a blob. A name that would lead out of the directory is refused.</summary>
-  static string FileNameOf(string name) => name.Contains('\0') || name.Split('/').Any(static part => part is "" or "." or "..")
+  static string FileNameOf(string name) => name.Contains('\0') || name.Split('/').Any(static part => part is "" or "." or ".." ||
+      OperatingSystem.IsWindows() && (part.IndexOfAny(Path.GetInvalidFileNameChars()) >= 0 || LocalFiles.IsReservedOnWindows(part)))
       ? throw new FileException("Its name cannot be that of a file. Download it alone and name the file.") : name;
 
   /// <summary>Saves a blob to a file, which appears once it is complete. A pipe, a device or a link is written to as it is.</summary>

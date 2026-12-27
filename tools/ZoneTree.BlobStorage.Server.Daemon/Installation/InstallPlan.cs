@@ -107,7 +107,7 @@ sealed record InstallPlan(ServiceUnit Unit, DaemonConfig Configuration, string A
       {
         if (needsTls)
           ui.Note("Network connections require TLS. Choose PEM files readable by the service account.");
-        var dir = "/etc/ztblobd";
+        var dir = OperatingSystem.IsWindows() ? Path.Combine(Path.GetPathRoot(data), "Certificates") : "/etc/ztblobd";
         certificate ??= ui.Ask("Certificate", Path.Combine(dir, "server.crt"), PemFile);
         key ??= ui.Ask("Private key", Path.Combine(dir, "server.key"), PemFile);
       }
@@ -161,9 +161,9 @@ sealed record InstallPlan(ServiceUnit Unit, DaemonConfig Configuration, string A
     if (!DaemonConfig.TryParseEndPoint(value, out var endpoint, out var error))
       throw new ArgumentException(error);
     if (value.Any(char.IsControl) || endpoint is UnixDomainSocketEndPoint && !Path.IsPathFullyQualified(value[5..]))
-      throw new ArgumentException("Use an IP address and port, or unix:/absolute/path.");
+      throw new ArgumentException("Use an IP address and port, or unix: and an absolute path.");
     if (endpoint is UnixDomainSocketEndPoint unix && !unix.ToString().StartsWith(data + Path.DirectorySeparatorChar,
-        StringComparison.Ordinal))
+        OperatingSystem.IsWindows() ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal))
       throw new ArgumentException($"Place the Unix socket under {data} so the service can write it.");
     return endpoint;
   }

@@ -52,6 +52,8 @@ internal sealed record DaemonConfig
       throw new ArgumentException("--tls-client-ca requires --tls-client-certificates verify-ca or verify-full.");
     if (ClientMode != ZoneTreeBlobClientCertificateMode.None && string.IsNullOrWhiteSpace(TlsClientCa))
       throw new ArgumentException("Supply --tls-client-ca with the trusted client authorities.");
+    if (UnixPeerLogins && !OperatingSystem.IsLinux())
+      throw new ArgumentException("--unix-peer-logins requires Linux. Log in with a password or a client certificate.");
   }
 
   public string TlsPfx { get; init; }
@@ -266,14 +268,9 @@ internal sealed class DataRoot(string directory)
 
   internal FileStream Lock()
   {
-    Directory.CreateDirectory(Root, UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute);
-    return new FileStream(LockFile, new FileStreamOptions
-    {
-      Mode = FileMode.OpenOrCreate,
-      Access = FileAccess.ReadWrite,
-      Share = FileShare.None,
-      UnixCreateMode = PrivateMode
-    });
+    if (!Directory.Exists(Root))
+      LocalFiles.CreatePrivateDirectory(Root);
+    return LocalFiles.OpenPrivateFile(LockFile, FileMode.OpenOrCreate, FileAccess.ReadWrite);
   }
 
   internal void RequireNew()
@@ -294,18 +291,14 @@ internal sealed class DataRoot(string directory)
     var pending = path + "." + Guid.NewGuid().ToString("N");
     try
     {
-      using (var file = new FileStream(pending, new FileStreamOptions
-      {
-        Mode = FileMode.CreateNew,
-        Access = FileAccess.Write,
-        UnixCreateMode = UnixFileMode.UserRead | UnixFileMode.UserWrite
-      }))
+      using (var file = LocalFiles.OpenPrivateFile(pending, FileMode.CreateNew, FileAccess.Write))
       {
         file.Write(bytes);
         file.Flush(true);
       }
-      File.Move(pending, path);
-      new AbstractFileStream.LocalFileStreamProvider().SyncDirectory(Root);
+      var files = new AbstractFileStream.LocalFileStreamProvider();
+      files.MoveFile(pending, path);
+      files.SyncDirectory(Root);
     }
     finally { File.Delete(pending); }
   }
