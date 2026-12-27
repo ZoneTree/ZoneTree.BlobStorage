@@ -1,6 +1,6 @@
 # Client encryption
 
-[Overview](../README.md) · [Feature matrix](feature-matrix.md) · [Client guide](client.md) · [Backup](backup.md)
+[Overview](../README.md) · [Feature matrix](feature-matrix.md) · [Client guide](client.md) · [Command line](command-line.md) · [Backup](backup.md)
 
 Your application can encrypt blobs before it sends them. The server, its disk
 and its backups then have only encrypted contents, content types and metadata.
@@ -77,6 +77,20 @@ effects:
 Decide this while the container is empty, and keep `NameKey` when you change
 `Key`. With another name key, or none, the blobs there are cannot be found. A
 blob with a readable name cannot be found either, and makes listings fail.
+
+## Use the command line
+
+Put the text of the key in a file that only you can read, and name it with
+`--key-file`. To make a new key without .NET:
+
+```sh
+(umask 077; echo "2026:$(openssl rand -base64 32)" > blob.key)
+ztblobd blob upload ./contracts private --key-file blob.key
+```
+
+Add `--name-key-file` if the names are encrypted, and repeat `--key-file` for
+older keys after the current one. Without the key, `ztblobd` refuses to
+download, copy or rename an encrypted blob.
 
 ## Change the key
 

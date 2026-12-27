@@ -180,7 +180,6 @@ internal static partial class Cli
         if (metadataOnly && volumesOnly)
           throw new ArgumentException("Choose either --metadata-only or --volumes-only.");
         var config = Configure(root, root.ReadConfig(file), flags, env);
-        var endpoints = config.EndPoints(root.Root);
         var cert = Get("tls-client-certificate") ?? env("ZTBLOBD_TLS_CLIENT_CERTIFICATE");
         var key = Get("tls-client-key") ?? env("ZTBLOBD_TLS_CLIENT_KEY");
         var ca = Get("tls-root-certificate") ?? env("ZTBLOBD_TLS_ROOT_CERTIFICATE");
@@ -191,25 +190,20 @@ internal static partial class Cli
           throw new ArgumentException("Certificate-only login does not use a password.");
         using var clientCertificate = cert == null ? null : X509Certificate2.CreateFromPemFile(cert, key ?? cert);
         using var serverRoot = ca == null ? null : X509Certificate2.CreateFromPem(File.ReadAllText(ca));
-        var socket = cert != null || ca != null || bool.Parse(Get("tcp") ?? "false") ? null :
-            endpoints.OfType<UnixDomainSocketEndPoint>().FirstOrDefault();
-        var tcp = endpoints.OfType<IPEndPoint>().FirstOrDefault();
-        if (tcp == null && socket == null)
-          throw new ArgumentException("The configuration has no TCP listener.");
-        var peerLogin = socket != null && config.UnixPeerLogins;
-        if (peerLogin && Get("admin") == null)
+        var address = ServerAddress.Of(config, root.Root, tcpOnly: cert != null || ca != null || bool.Parse(Get("tcp") ?? "false"));
+        if (address.PeerLogin && Get("admin") == null)
           admin = Environment.UserName;
         await using var client = await ZoneTreeBlobClient.ConnectAsync(new()
         {
-          Host = tcp?.Address.ToString() switch { "0.0.0.0" => "127.0.0.1", "::" => "::1", var host => host },
-          Port = tcp?.Port ?? 0,
-          UnixSocket = socket?.ToString(),
-          AllowUnencryptedTcp = socket == null && config.AllowUnencryptedTcp,
-          UseTls = (config.Certificate != null || config.TlsPfx != null) && socket == null,
+          Host = address.Host,
+          Port = address.Port,
+          UnixSocket = address.Socket,
+          AllowUnencryptedTcp = address.AllowUnencryptedTcp,
+          UseTls = address.UseTls,
           TlsClientCertificate = clientCertificate,
           TlsRootCertificate = serverRoot,
           UserName = admin,
-          Password = peerLogin || certificateLogin ? null : Password(admin)
+          Password = address.PeerLogin || certificateLogin ? null : Password(admin)
         }, token);
         if (command == "drain")
         {

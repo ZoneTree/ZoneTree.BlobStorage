@@ -1,6 +1,6 @@
 # Operating ztblobd on Linux
 
-[Overview](../README.md) · [Feature matrix](feature-matrix.md) · [Client guide](client.md) · [Storage](storage.md) · [Backup and restore](backup.md) · [Metrics](metrics.md) · [Publishing](releasing.md)
+[Overview](../README.md) · [Feature matrix](feature-matrix.md) · [Client guide](client.md) · [Command line](command-line.md) · [Storage](storage.md) · [Backup and restore](backup.md) · [Metrics](metrics.md) · [Publishing](releasing.md)
 
 ## Install the command
 
@@ -20,7 +20,8 @@ ztblobd upgrade --help
 The native executable runs without a shared .NET runtime.
 Use `--no-color` or set `NO_COLOR` for plain output. Usage errors generally
 return 2 and operational failures return 1. Status returns zero for a running
-instance.
+instance. To list, upload and download blobs, see the
+[command line guide](command-line.md).
 
 ## Start in the foreground
 

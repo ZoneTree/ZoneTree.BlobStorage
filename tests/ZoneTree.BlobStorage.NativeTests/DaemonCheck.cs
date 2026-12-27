@@ -144,6 +144,7 @@ internal sealed class DaemonCheck(string executable)
     await CheckTransportAsync(Path.Combine(directory, "auth"));
     await CheckRemoteBackupsAsync(directory);
     await CheckPullsAsync(directory);
+    await CheckBlobCommandsAsync(directory);
     Console.WriteLine("Online account management, shared embedded and daemon accounts, exclusive lock, TCP, Unix socket, metrics, online backup, SIGTERM, restore and crash recovery passed.");
   }
 
@@ -262,7 +263,39 @@ internal sealed class DaemonCheck(string executable)
     return Process.Start(info);
   }
 
-  async Task CommandAsync(bool success, params string[] args)
+  /// <summary>Checks the commands on blobs with the real standard input and output, over a Unix socket.</summary>
+  async Task CheckBlobCommandsAsync(string directory)
+  {
+    var (data, files, secret) = (Path.Combine(directory, "commands"), Path.Combine(directory, "files"), Path.Combine(directory, "login.password"));
+    File.WriteAllText(secret, Password + "\n");
+    File.SetUnixFileMode(secret, UnixFileMode.UserRead | UnixFileMode.UserWrite);
+    Directory.CreateDirectory(Path.Combine(files, "sub"));
+    var content = new byte[5_000_000];
+    new Random(7).NextBytes(content);
+    File.WriteAllBytes(Path.Combine(files, "sub", "large"), content);
+    File.WriteAllText(Path.Combine(files, "small"), "small");
+    await CommandAsync(true, "init", "--data", data, "--port", "0", "--unix", "s");
+    await ServeAsync(data, async _ =>
+    {
+      string[] server = ["--data", data];
+      await CommandAsync(true, ["container", "create", "media", "--versioning", .. server]);
+      await CommandAsync(true, ["blob", "upload", files, "media/up/", .. server]);
+      await CommandAsync(true, ["blob", "download", "media/up/", Path.Combine(directory, "down"), .. server]);
+      if (!content.AsSpan().SequenceEqual(File.ReadAllBytes(Path.Combine(directory, "down", "sub", "large"))))
+        throw new InvalidDataException("A file changed on its way through the commands.");
+      // The line on standard input is the content here, and the password comes from the file.
+      await CommandAsync(true, ["blob", "upload", "-", "media/piped", "--password-file", secret, .. server]);
+      if (await CommandAsync(true, ["blob", "download", "media/piped", "-", .. server]) != Password + "\n")
+        throw new InvalidDataException("Content changed on its way through a pipe.");
+      await CommandAsync(false, ["blob", "delete", "media/up/", .. server]);
+      await CommandAsync(true, ["blob", "delete", "media/up/", "--recursive", .. server]);
+      if (!(await CommandAsync(true, ["blob", "list", "media", .. server])).TrimEnd().EndsWith("piped", StringComparison.Ordinal))
+        throw new InvalidDataException("The listing is not of what is left.");
+    });
+    Console.WriteLine("Blob and container commands with files and pipes passed.");
+  }
+
+  async Task<string> CommandAsync(bool success, params string[] args)
   {
     using var process = Start(args);
     try
@@ -275,6 +308,7 @@ internal sealed class DaemonCheck(string executable)
       await process.WaitForExitAsync().WaitAsync(Timeout);
       if ((process.ExitCode == 0) != success)
         throw new InvalidOperationException($"Unexpected exit code {process.ExitCode} for {args[0]}. {output}");
+      return output;
     }
     finally { if (!process.HasExited) process.Kill(); }
   }

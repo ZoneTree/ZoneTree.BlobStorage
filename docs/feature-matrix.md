@@ -14,11 +14,11 @@ Each column shows the **direct entry point**. A dash means that interface has no
 | [Start and stop a host](#hosting-and-connections) | — | `StartAsync`, `DisposeAsync` | `run`, systemd |
 | [Graceful drain](ztblobd.md#graceful-drain) | `DrainAsync` | `DrainAsync`, `Drained`, `DrainTimeout` | `drain --timeout <seconds>` |
 | [Connect and authenticate](#hosting-and-connections) | `ConnectAsync` | Configure listeners | Configure listeners |
-| [Containers, permissions and quotas](#containers-and-access) | `IBlobStorage` | Via client | — |
-| [Read, write, browse, copy and rename](#blob-operations) | `IBlobContainer` | Via client | — |
+| [Containers, permissions and quotas](#containers-and-access) | `IBlobStorage` | Via client | `container`, without quotas and retention |
+| [Read, write, browse, copy and rename](#blob-operations) | `IBlobContainer` | Via client | [`blob`](command-line.md) |
 | [Multipart uploads, append and staging](#multipart-uploads-append-and-staging) | `IBlobContainer`, `IBlobUpload` | Via client | — |
-| [Version history and recovery](#version-history) | `IBlobContainer` | Via client | — |
-| [Encrypt blobs in the application](#client-encryption) | `WithEncryption` | Via client | — |
+| [Version history and recovery](#version-history) | `IBlobContainer` | Via client | `blob list --versions`, `blob restore` |
+| [Encrypt blobs in the application](#client-encryption) | `WithEncryption` | Via client | `blob --key-file` |
 | [Manage live accounts](#accounts-and-sessions) | `IBlobUserManagement` | `IBlobUserManagement` | `user` subcommands |
 | [Recover a password offline](#accounts-and-sessions) | — | — | `user --user <name>` |
 | [Inspect usage and activity](#statistics-and-limits) | Container and server statistics | `ConnectionCount` | `status`, `logs` |
@@ -242,6 +242,8 @@ Commands below follow `ztblobd`. Use `--name <instance>` for a managed system se
 | Feature | Command or option | Behavior |
 | --- | --- | --- |
 | Discover commands | `--help`, `-h`, `help <command>`, `<command> --help` | Command-specific usage and examples. Use `--no-color` or `NO_COLOR` for plain output. |
+| [Work with blobs](command-line.md) | `blob list`, `upload`, `download`, `show`, `copy`, `rename`, `delete`, `restore` | Local or remote server. Whole folders, pipes and encrypted containers. Interrupted transfers leave no partial file or blob. |
+| [Work with containers](command-line.md#containers) | `container list`, `create`, `show`, `grant`, `delete` | Create and share containers. Deleting one that is not empty needs `--recursive`. |
 | Inspect versions | `--version`, `version` | Displays daemon, server and engine versions. |
 | Configure a host | `init`, `run`, `--data`, `--config` | Flags override `ZTBLOBD_*` environment settings, then JSON. Restart for configuration changes. See the [editor schema](../schemas/ztblobd.schema.json). |
 | Install a system service | `install`, `--dry-run`, `--non-interactive` | Wizard or unattended setup with a preview, port and path checks, service account and executable location options. |

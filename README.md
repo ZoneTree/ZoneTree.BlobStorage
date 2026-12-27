@@ -7,6 +7,7 @@ data directory. Clients connect over TCP or a Unix socket.
 [Feature matrix](https://github.com/ZoneTree/ZoneTree.BlobStorage/blob/main/docs/feature-matrix.md) ·
 [Client guide](https://github.com/ZoneTree/ZoneTree.BlobStorage/blob/main/docs/client.md) ·
 [Daemon and systemd](https://github.com/ZoneTree/ZoneTree.BlobStorage/blob/main/docs/ztblobd.md) ·
+[Command line](https://github.com/ZoneTree/ZoneTree.BlobStorage/blob/main/docs/command-line.md) ·
 [Storage and recovery](https://github.com/ZoneTree/ZoneTree.BlobStorage/blob/main/docs/storage.md) ·
 [Backup and restore](https://github.com/ZoneTree/ZoneTree.BlobStorage/blob/main/docs/backup.md) ·
 [Client encryption](https://github.com/ZoneTree/ZoneTree.BlobStorage/blob/main/docs/encryption.md) ·
@@ -19,6 +20,7 @@ data directory. Clients connect over TCP or a Unix socket.
 | What you can do | How it works |
 | --- | --- |
 | Store files and media | Upload streams or memory, attach content types and metadata, and download byte ranges. |
+| [Work from the command line](https://github.com/ZoneTree/ZoneTree.BlobStorage/blob/main/docs/command-line.md) | List, upload, download, copy, rename, delete and restore blobs with `ztblobd`, on this machine or a remote server. Whole folders and pipes work too. |
 | Resume large transfers | Upload numbered parts concurrently. Resume by ID from another client or after a restart. |
 | Prevent lost updates | Use version tags, create-only writes, or an expected append offset. An open download keeps reading its original version. |
 | Maintain logs | Append to a blob and read a consistent snapshot while writers continue. |
@@ -87,6 +89,19 @@ ztblobd user list --data "$HOME/ztblob"
 To [embed the server](https://github.com/ZoneTree/ZoneTree.BlobStorage/blob/main/docs/storage.md#embed-the-server)
 with the same accounts and blobs, stop the daemon, set `DataDirectory` to
 the `storage` subdirectory of its data root and omit `Users`.
+
+## Try it from the command line
+
+```sh
+ztblobd container create files --versioning
+echo "Hello, ZoneTree!" > hello.txt
+ztblobd blob upload hello.txt files/notes/
+ztblobd blob list files/notes/
+ztblobd blob download files/notes/hello.txt -
+```
+
+Each command asks for the password. See the [command line guide](https://github.com/ZoneTree/ZoneTree.BlobStorage/blob/main/docs/command-line.md)
+for folders, pipes, remote servers and scripts.
 
 ## Store and read a blob
 

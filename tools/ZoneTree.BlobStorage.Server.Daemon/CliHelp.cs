@@ -120,6 +120,9 @@ sealed partial class CliTerminal
         Item("backup", "Create, list, verify and delete backups, or pull those of another server.");
         Item("restore", "Restore a backup into a new data directory.");
         Item("protect-password", "Store a password encrypted in a file for a schedule or a script.");
+        Section("Blobs");
+        Item("blob", "List, upload, download, copy, rename, delete and restore blobs.");
+        Item("container", "List, create, show, share and delete containers.");
         Section("Linux service");
         Item("instances", "List installed instances, their status, listeners and paths.");
         Item("install", $"Set up a {service} with the wizard or flags.");
@@ -255,6 +258,51 @@ sealed partial class CliTerminal
         Item("--config <file>", "Configuration file [ZTBLOBD_CONFIG]", 27);
         Item("--admin <name>", "Administrator login [admin]", 27);
         OnlineLoginHelp();
+        break;
+
+      case "blob":
+        Title("Work with blobs");
+        Example($"{exe} blob list media --data ./data");
+        Example($"{exe} blob upload report.pdf media/reports/ --server media.example.com --user alice");
+        Example($"{exe} blob upload ./photos media/photos/");
+        Example($"{exe} blob download media/photos/ ./photos");
+        Example($"{exe} blob download media/reports/report.pdf - | less");
+        Detail("Name a blob as container/name. A name that ends with a slash is a folder, and a container alone is all of it.");
+        Item("list <container>[/<prefix>]", "List blobs and folders.", 34);
+        Item("  --recursive", "List what is in the folders too.", 34);
+        Item("  --versions", "List earlier versions and deleted blobs, with the version that show, download, copy, restore and delete take.", 34);
+        Item("upload <file>... <destination>", "Upload files, or everything in directories, into a folder. A single file can get a full name. Use - for standard input.", 34);
+        Item("  --content-type <type>", "Content type of the blobs.", 34);
+        Item("  --metadata <name=value>", "Metadata entry of the blobs. Can be repeated.", 34);
+        Item("  --skip-existing", "Leave out what is there already, by name. For downloads too.", 34);
+        Item("download <blob> [<file>]", "Download a blob, by default into this directory. Use - for standard output.", 34);
+        Item("download <folder/> <directory>", "Download everything in a folder.", 34);
+        Item("show <blob>", "Show the size, times, version, checksum and metadata.", 34);
+        Item("copy <blob> <destination>", "Copy a blob on the server, also to another container.", 34);
+        Item("rename <blob> <destination>", "Rename a blob within its container.", 34);
+        Item("delete <blob>...", "Delete blobs.", 34);
+        Item("  --recursive", "Delete every blob in folders. Asks first in a terminal.", 34);
+        Item("restore <blob> --version <v>", "Make an earlier version current, also of a deleted blob.", 34);
+        Item("--version <version>", "Use this version for show, download, copy, restore or delete.", 34);
+        Section("Encrypted containers");
+        Item("--key-file <file>", "File with the key [ZTBLOBD_KEY_FILE]. Repeat it for older keys. The first one encrypts.", 34);
+        Item("--name-key-file <file>", "File with the key of the names [ZTBLOBD_NAME_KEY_FILE]", 34);
+        ConnectionHelp();
+        break;
+
+      case "container":
+        Title("Work with containers");
+        Example($"{exe} container create media --versioning --data ./data");
+        Example($"{exe} container grant media alice read,write --data ./data");
+        Item("list", "List the containers that you can use.", 34);
+        Item("create <name>", "Create a container.", 34);
+        Item("  --versioning", "Keep earlier versions of blobs, and deleted ones.", 34);
+        Item("show <name>", "Show the settings, the contents and the permissions.", 34);
+        Item("grant <name> <user> <permissions>", "Replace the permissions of a user: read, write and administer with commas between them, or all, or none.", 34);
+        Item("  --everyone", "Replace those of everyone. Leave the user out.", 34);
+        Item("delete <name>", "Delete an empty container.", 34);
+        Item("  --recursive", "Delete it with its blobs. Asks first in a terminal.", 34);
+        ConnectionHelp();
         break;
 
       case "backup":
@@ -411,6 +459,22 @@ sealed partial class CliTerminal
     }
     Blank();
     return 0;
+  }
+
+  void ConnectionHelp()
+  {
+    Section("Connection");
+    Detail("Without options, the server is the one on port 7800 of this machine. Each option can also be a variable, such as ZTBLOBD_SERVER or ZTBLOBD_PASSWORD_FILE.");
+    Item("--server <host:port>", "Server to use. The port defaults to 7800. Or unix:/path for a socket.", 34);
+    Item("--data <dir>", "Data root of a server on this machine [ZTBLOBD_DATA_ROOT]", 34);
+    Item("--config <file>", "Its configuration file [ZTBLOBD_CONFIG]", 34);
+    Item("--user <name>", "Login [admin]. On a socket with peer login, your Linux user name.", 34);
+    Item("--password-file <file>", "File with the password, or use ZTBLOBD_PASSWORD, redirected stdin or the hidden prompt.", 34);
+    Item("--anonymous", "Connect without a login, with the permissions of everyone.", 34);
+    Item("--tls-root-certificate <pem>", "Trust this CA for the server.", 34);
+    Item("--tls-client-certificate <pem>", "Present a client certificate.", 34);
+    Item("--tls-client-key <pem>", "Client key if separate from the certificate.", 34);
+    Item("--allow-unencrypted-tcp", "Connect without TLS, for example inside a VPN.", 34);
   }
 
   void OnlineLoginHelp()

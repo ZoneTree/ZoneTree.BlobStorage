@@ -142,6 +142,8 @@ internal static partial class Cli
     var ui = CliTerminal.ConsoleTerminal(false, noColor, environment);
     switch (command)
     {
+      case "blob" or "container":
+        return await BlobAsync(command, [.. rest.Where(static arg => arg != "--no-color")], environment, ui, stop).ConfigureAwait(false);
       case "--version":
       case "version":
         if (rest.Any(arg => arg is "-h" or "--help"))
@@ -171,10 +173,7 @@ internal static partial class Cli
   {
     const string command = "protect-password";
     var files = new List<string>();
-    var options = new List<string>();
-    foreach (var (index, arg) in args.Index())
-      (arg.StartsWith('-') || index > 0 && args[index - 1] == "--for" ? options : files).Add(arg);
-    if (!TryParseFlags([.. options], [("for", false, false), ("replace", true, false), ("no-color", true, false)], out var flags, out var error, allowFlagValues: false))
+    if (!TryParseFlags(args, [("for", false, false), ("replace", true, false), ("no-color", true, false)], out var flags, out var error, allowFlagValues: false, files))
       return ui.Failure(command, error, 2);
     if (flags.ContainsKey("help"))
       return ui.Help(command);
@@ -228,9 +227,11 @@ internal static partial class Cli
     return null;
   }
 
-  internal static string Prompt(string prompt)
+  internal static string Prompt(string prompt) => Prompt(prompt, Console.Out);
+
+  static string Prompt(string prompt, TextWriter output)
   {
-    Console.Write(prompt);
+    output.Write(prompt);
     var password = new StringBuilder();
     while (true)
     {
@@ -245,16 +246,16 @@ internal static partial class Cli
       else if (!char.IsControl(key.KeyChar))
         password.Append(key.KeyChar);
     }
-    Console.WriteLine();
+    output.WriteLine();
     return password.ToString();
   }
 
   /// <summary>
   /// Reads <c>--name value</c> and <c>--name=value</c>; a switch stands alone (true) or takes <c>=false</c>; a list
-  /// flag may repeat. Unknown flags and stray words are errors.
+  /// flag may repeat. Unknown flags are errors, and so are other words unless <paramref name="words"/> takes them.
   /// </summary>
   public static bool TryParseFlags(string[] args, IEnumerable<(string Flag, bool IsSwitch, bool IsList)> known,
-      out Dictionary<string, List<string>> flags, out string error, bool allowFlagValues = true)
+      out Dictionary<string, List<string>> flags, out string error, bool allowFlagValues = true, List<string> words = null)
   {
     var kinds = known.ToDictionary(k => k.Flag, k => (k.IsSwitch, k.IsList), StringComparer.Ordinal);
     flags = new Dictionary<string, List<string>>(StringComparer.Ordinal);
@@ -266,6 +267,11 @@ internal static partial class Cli
       if (arg is "-h" or "--help")
       {
         flags["help"] = ["true"];
+        continue;
+      }
+      if (words != null && (arg == "-" || !arg.StartsWith('-')))
+      {
+        words.Add(arg);
         continue;
       }
       if (!arg.StartsWith("--", StringComparison.Ordinal) || arg.Length == 2)

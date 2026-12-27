@@ -111,7 +111,7 @@ internal static partial class Cli
           $"{backup.Name}\t{backup.CreatedAt.UtcDateTime:yyyy-MM-ddTHH:mm:ssZ}\t{backup.Containers}\t{backup.Blobs}\t{backup.Size}\t{backup.SentBytes}\t{backup.IsDamaged}"));
   }
 
-  static string FormatSize(long bytes)
+  internal static string FormatSize(long bytes)
   {
     string[] units = ["bytes", "KiB", "MiB", "GiB", "TiB"];
     var (value, unit) = ((double)bytes, 0);
