@@ -7,7 +7,8 @@
 Use Linux or Windows on x64 or Arm64, the latest stable .NET 11 SDK satisfying
 [global.json](../global.json), Clang, Bash,
 `file`, `unzip` and GNU core utilities. On Windows, use the C++ build tools of
-Visual Studio instead of Clang, and Git Bash, which has the other tools. Run these commands from the repository root.
+Visual Studio instead of Clang, and Git Bash. `file` and `unzip` are not needed there.
+Run these commands from the repository root.
 Use a fresh output directory and package cache when retesting the same version.
 
 ```sh

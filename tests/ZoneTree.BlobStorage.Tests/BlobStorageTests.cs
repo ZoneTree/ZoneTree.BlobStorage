@@ -559,6 +559,7 @@ public sealed class BlobStorageTests
     var before = await files.GetStatisticsAsync();
     var volumes = host.Store("files").Core.Volumes;
     Assert.That(volumes.Find(1).State, Is.EqualTo(BlobVolumeState.Open));
+    await host.WaitForRecoveryCopiesAsync("files");
     var reading = await files.DownloadAsync("live");
     await host.Storage.Maintenance.CompactAsync();
     Assert.That((await host.Storage.Maintenance.GetStatusAsync()).InMemoryRecordCount, Is.Zero);

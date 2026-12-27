@@ -136,7 +136,7 @@ public sealed class DurabilityTests
       var covered = new List<(bool Record, int Copies)>();
       metadata.Syncs = new FlushCoalescer(() =>
       {
-        covered.Add((records.TryGet(BlobKeys.OfBlob("sample"), out _), CountCopies(records)));
+        covered.Add((records.TryGet(BlobKeys.OfBlob("sample"), out _), TestServer.CountRecoveryCopies(records)));
         metadata.Tree.SyncWalAsync().GetAwaiter().GetResult();
       });
       try
@@ -153,7 +153,7 @@ public sealed class DurabilityTests
     using (var file = File.OpenWrite(path))
       file.SetLength(offset);
     await using var recovered = await TestServer.StartAsync(root.FullName, new() { Synchronous = SynchronousMode.Full });
-    Assert.That(CountCopies(recovered.Store("files").Core.Records), Is.Zero);
+    Assert.That(TestServer.CountRecoveryCopies(recovered.Store("files").Core.Records), Is.Zero);
     await using var opened = await (await recovered.Storage.GetContainerAsync("files")).DownloadAsync("sample");
     using var result = new MemoryStream();
     await opened.Content.CopyToAsync(result);
@@ -182,7 +182,7 @@ public sealed class DurabilityTests
     try
     {
       await started.Task.WaitAsync(timeout);
-      Assert.That(CountCopies(records), Is.Zero);
+      Assert.That(TestServer.CountRecoveryCopies(records), Is.Zero);
       Assert.That(Enumerable.Range(0, Blobs).Any(i => records.TryGet(BlobKeys.OfBlob($"batch-{i}"), out _)), Is.False);
       Assert.That(upload.IsCompleted, Is.False);
     }
@@ -216,10 +216,10 @@ public sealed class DurabilityTests
       // Seven copies of 512 KiB fit in 4 MiB with their headers.
       for (var i = 0; i < 7; ++i)
         await files.UploadAsync($"medium-{i}", new byte[VolumeRecovery.MaxPayload]).WaitAsync(timeout);
-      var copies = CountCopies(host.Store("files").Core.Records);
+      var copies = TestServer.CountRecoveryCopies(host.Store("files").Core.Records);
       waiting = files.UploadAsync("waiting", new byte[VolumeRecovery.MaxPayload]);
       await files.UploadAsync("small", new byte[60001]).WaitAsync(timeout);
-      Assert.That(CountCopies(host.Store("files").Core.Records), Is.EqualTo(copies + 1));
+      Assert.That(TestServer.CountRecoveryCopies(host.Store("files").Core.Records), Is.EqualTo(copies + 1));
       Assert.That(waiting.IsCompleted, Is.False);
     }
     finally { release.Set(); }
@@ -231,22 +231,12 @@ public sealed class DurabilityTests
   {
     await files.UploadAsync("first", payload);
     var store = host.Store("files");
-    await TestServer.WaitUntilAsync(() => CountCopies(store.Core.Records) == 0);
+    await host.WaitForRecoveryCopiesAsync("files");
     return host.Database.Volumes.Find(store.Id, store.Core.Find(BlobKeys.OfBlob("first")).Extents.Single().Volume);
   }
 
   static void SetFlusher(BlobVolume volume, FlushCoalescer flusher)
       => typeof(BlobVolume).GetField("Flusher", BindingFlags.Instance | BindingFlags.NonPublic).SetValue(volume, flusher);
-
-  static int CountCopies(BlobRecords records)
-  {
-    using var cursor = records.CreateIterator();
-    cursor.Seek(BlobKeys.EveryRecovery.Lower);
-    var count = 0;
-    while (cursor.Next() && BlobKeys.EveryRecovery.Contains(cursor.CurrentKey))
-      ++count;
-    return count;
-  }
 
   [TestCase(SynchronousMode.Normal)]
   [TestCase(SynchronousMode.Full)]

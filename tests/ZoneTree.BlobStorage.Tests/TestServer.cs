@@ -136,6 +136,23 @@ internal sealed class TestServer(ZoneTreeBlobServerOptions options, string user)
   internal Task RunRoundsAsync() => Database.RunRoundAsync(default);
   public async ValueTask DisposeAsync() => await StopAsync();
 
+  /// <summary>
+  /// Waits until the server has deleted the recovery copies of a container's small writes. It deletes them in the
+  /// background, so a test that counts records must wait for that first.
+  /// </summary>
+  internal Task WaitForRecoveryCopiesAsync(string container)
+      => WaitUntilAsync(() => CountRecoveryCopies(Store(container).Core.Records) == 0);
+
+  internal static int CountRecoveryCopies(BlobRecords records)
+  {
+    using var cursor = records.CreateIterator();
+    cursor.Seek(BlobKeys.EveryRecovery.Lower);
+    var count = 0;
+    while (cursor.Next() && BlobKeys.EveryRecovery.Contains(cursor.CurrentKey))
+      ++count;
+    return count;
+  }
+
   /// <summary>Waits until a condition holds, for up to half a minute.</summary>
   internal static async Task WaitUntilAsync(Func<bool> condition, Func<string> describe = null)
       => await WaitUntilAsync(() => Task.FromResult(condition()), describe);
