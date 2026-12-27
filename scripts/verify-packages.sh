@@ -22,7 +22,10 @@ for id in ZoneTree.BlobStorage ZoneTree.BlobStorage.Client ZoneTree.BlobStorage.
 done
 dotnet pack "$root/tools/$tool" -c Release --no-restore -warnaserror -o "$out/feed"
 echo '<configuration><packageSources><clear/><add key="local" value="feed"/></packageSources></configuration>' > "$out/daemon.config"
-dotnet tool install --tool-path "$out/installed" --configfile "$out/daemon.config" --version "$version" "$tool"
+# Without a framework, the SDK on Windows Arm64 also downloads an x64 launcher, which only nuget.org has.
+framework=()
+if [[ $rid == win-arm64 ]]; then framework=(--framework "$(property TargetFramework)"); fi
+dotnet tool install "${framework[@]}" --tool-path "$out/installed" --configfile "$out/daemon.config" --version "$version" "$tool"
 if [[ $rid == win-* ]]; then
   # The command is a batch file that runs the executable of the package.
   "$out/installed/ztblobd.cmd" --version | grep -F "ztblobd $version "
