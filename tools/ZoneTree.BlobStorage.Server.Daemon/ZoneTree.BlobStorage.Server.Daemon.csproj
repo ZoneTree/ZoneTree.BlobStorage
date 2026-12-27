@@ -6,6 +6,8 @@
     <RootNamespace>ZoneTree.BlobStorage.Server.Daemon</RootNamespace>
     <PublishAot>true</PublishAot>
     <ServerGarbageCollection>true</ServerGarbageCollection>
+    <!-- Without this, the daemon does not start on a Linux system that has no libicu. -->
+    <InvariantGlobalization>true</InvariantGlobalization>
     <PackageId>ZoneTree.BlobStorage.Server.Daemon</PackageId>
     <Description>ztblobd, the standalone ZoneTree blob storage daemon for Linux and Windows.</Description>
     <PackAsTool>true</PackAsTool>

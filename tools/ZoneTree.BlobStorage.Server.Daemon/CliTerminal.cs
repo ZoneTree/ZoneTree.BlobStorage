@@ -90,7 +90,8 @@ sealed partial class CliTerminal(TextWriter output, TextWriter errors, Func<stri
     var name = command == null ? "ztblobd" : $"ztblobd {command}";
     if (!interactive || Console.IsErrorRedirected)
     {
-      errors.WriteLine($"{name}: {message}");
+      foreach (var line in message.Split('\n'))
+        errors.WriteLine($"{name}: {line}");
       if (example != null)
         errors.WriteLine(example);
       return exitCode;

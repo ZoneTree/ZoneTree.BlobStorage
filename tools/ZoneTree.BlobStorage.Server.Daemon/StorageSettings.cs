@@ -81,52 +81,52 @@ internal static partial class Cli
   {
     var type = property.PropertyType;
     if (type == typeof(TimeSpan)) return Time(text);
-    if (type == typeof(bool)) return bool.Parse(text);
-    if (type == typeof(double)) return double.Parse(text, CultureInfo.InvariantCulture);
+    if (type == typeof(bool)) return bool.TryParse(text, out var on) ? on : throw new FormatException("Expected true or false.");
+    if (type == typeof(double)) return Fraction(text);
     if (type == typeof(long)) return ParseSize(text);
-    if (type == typeof(int)) return ConfigJson.IsSize(property.Name) ? checked((int)ParseSize(text)) : int.Parse(text, CultureInfo.InvariantCulture);
+    if (type == typeof(int)) return ConfigJson.IsSize(property.Name) ? checked((int)ParseSize(text)) : SettingReader.Whole(text);
     if (type == typeof(CompressionMethod)) return Named<CompressionMethod>(text);
     if (type == typeof(DiskSegmentMode)) return Named<DiskSegmentMode>(text);
     throw new InvalidOperationException($"Unknown setting {property.Name}.");
   }
 
+  static double Fraction(string text) =>
+      double.TryParse(text, CultureInfo.InvariantCulture, out var value) ? value : throw new FormatException("Expected a number.");
+
   static T Named<T>(string text) where T : struct, Enum =>
       Enum.GetNames<T>().Contains(text, StringComparer.OrdinalIgnoreCase) ? Enum.Parse<T>(text, true)
           : throw new FormatException($"Choose one of {string.Join(", ", Enum.GetNames<T>())}.");
 
-  internal static BlobStorageOptions StorageSettings(BlobStorageOptions current, Func<string, string> setting)
+  /// <summary>Applies the settings on top of the ones there are, and checks the result.</summary>
+  internal static BlobStorageOptions StorageSettings(BlobStorageOptions current, SettingReader settings)
   {
-    ArgumentNullException.ThrowIfNull(current);
-    long Size(string name, long fallback) => setting("storage-" + name) is { } value ? ParseSize(value) : fallback;
-    int Count(string name, int fallback) => setting("storage-" + name) is { } value ? int.Parse(value, CultureInfo.InvariantCulture) : fallback;
-    TimeSpan Duration(string name, TimeSpan fallback) => setting("storage-" + name) is { } value ? Time(value) : fallback;
+    var problems = settings.Problems;
+    if (current is not { DiskSegmentOptions: not null, MaintainerOptions: not null, WriteAheadLogOptions: not null })
+    {
+      problems.Add("Storage and its DiskSegmentOptions, MaintainerOptions and WriteAheadLogOptions cannot be null. Omit them for their defaults.");
+      return current;
+    }
+    settings = settings.Under("storage-");
     var options = new BlobStorageOptions
     {
-      Synchronous = setting("storage-synchronous") is { } sync ? Named<SynchronousMode>(sync) : current.Synchronous,
-      VolumeSize = Size("volume-size", current.VolumeSize),
-      InlineSize = checked((int)Size("inline-size", current.InlineSize)),
-      CompactionThreshold = setting("storage-compaction-threshold") is { } threshold ?
-          double.Parse(threshold, CultureInfo.InvariantCulture) : current.CompactionThreshold,
-      CompactionInterval = Duration("compaction-interval", current.CompactionInterval),
-      DownloadLease = Duration("download-lease", current.DownloadLease),
-      StageLifetime = Duration("stage-lifetime", current.StageLifetime),
-      StageSweepInterval = Duration("stage-sweep-interval", current.StageSweepInterval),
-      MutableSegmentMaxItemCount = Count("mutable-segment-max-item-count", current.MutableSegmentMaxItemCount),
-      DiskSegmentMaxItemCount = Count("disk-segment-max-item-count", current.DiskSegmentMaxItemCount),
+      Synchronous = settings.Read("synchronous", current.Synchronous, Named<SynchronousMode>),
+      VolumeSize = settings.Read("volume-size", current.VolumeSize, ParseSize),
+      InlineSize = settings.Read("inline-size", current.InlineSize, static text => checked((int)ParseSize(text))),
+      CompactionThreshold = settings.Read("compaction-threshold", current.CompactionThreshold, Fraction),
+      CompactionInterval = settings.Read("compaction-interval", current.CompactionInterval, Time),
+      DownloadLease = settings.Read("download-lease", current.DownloadLease, Time),
+      StageLifetime = settings.Read("stage-lifetime", current.StageLifetime, Time),
+      StageSweepInterval = settings.Read("stage-sweep-interval", current.StageSweepInterval, Time),
+      MutableSegmentMaxItemCount = settings.Number("mutable-segment-max-item-count", current.MutableSegmentMaxItemCount),
+      DiskSegmentMaxItemCount = settings.Number("disk-segment-max-item-count", current.DiskSegmentMaxItemCount),
       DiskSegmentOptions = BlobStorageOptions.CopyOf(current.DiskSegmentOptions),
-      MaintainerOptions = current.MaintainerOptions?.Clone(),
-      WriteAheadLogOptions = current.WriteAheadLogOptions?.Clone()
+      MaintainerOptions = current.MaintainerOptions.Clone(),
+      WriteAheadLogOptions = current.WriteAheadLogOptions.Clone()
     };
     foreach (var (flag, group, property) in EngineSettings(options))
-      if (setting("storage-" + flag) is { } value)
-      {
-        try { property.Set(group, ParseEngineValue(property, value)); }
-        catch (Exception error) when (error is FormatException or OverflowException)
-        {
-          throw new ArgumentException($"--storage-{flag} received '{value}'. {error.Message}", error);
-        }
-      }
-    options.Validate();
+      if (settings.Read(flag, null, text => ParseEngineValue(property, text)) is { } value)
+        property.Set(group, value);
+    problems.Check(options.Checks());
     return options;
   }
 

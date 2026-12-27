@@ -14,7 +14,9 @@ internal static partial class Cli
   static BackupAccess OpenSource(Dictionary<string, List<string>> flags, Func<string, string> env)
   {
     string Get(string flag) => flags.GetValueOrDefault(flag)?.Single();
-    var source = new BackupConfig().WithLocation(Get("from"), name => Get("from-" + name));
+    var problems = new ConfigProblems();
+    var source = new BackupConfig().WithLocation(Get("from"), new SettingReader(Get, problems, "from-"));
+    problems.ThrowIfAny();
     if (!source.HasLocation)
       throw new ArgumentException("Supply --from with a backup directory, or --from-server with --from-container and --from-user.");
     return source.Open(Environment.CurrentDirectory, () => env("ZTBLOBD_FROM_PASSWORD") ??
@@ -28,10 +30,12 @@ internal static partial class Cli
 
   static async Task PullBackupAsync(Func<string, string> option, Func<string, string> env, CliTerminal ui, CancellationToken token)
   {
-    var config = new PullConfig().WithFlags(option);
+    var problems = new ConfigProblems();
+    var config = new PullConfig().WithFlags(new SettingReader(option, problems));
     foreach (var (flag, value) in new[] { ("server", config.Server), ("user", config.User), ("directory", config.Directory) })
       if (string.IsNullOrWhiteSpace(value))
-        throw new ArgumentException($"Missing --{flag}.");
+        problems.Add($"Missing --{flag}.");
+    problems.ThrowIfAny();
     config.Validate(scheduled: false);
     using var access = config.Open(Environment.CurrentDirectory, () => env("ZTBLOBD_PULL_PASSWORD") ??
         (config.TlsClientCertificate != null || Console.IsInputRedirected ? null : Prompt($"Password of {config.User} on {config.Server}: ")));

@@ -45,9 +45,10 @@ public sealed class BlobMaintainerOptions
   public TimeSpan PeriodicCompactionInterval { get; set; } = TimeSpan.FromMinutes(60);
 
   /// <summary>
-  /// Validate timer intervals before background jobs start so failures reach the caller.
+  /// One check for each rule, which throws if the options break it. They run before background jobs start, so failures
+  /// reach the caller.
   /// </summary>
-  internal void Validate()
+  internal IEnumerable<Action> Checks()
   {
     static void Positive(TimeSpan value, string name)
     {
@@ -59,19 +60,25 @@ public sealed class BlobMaintainerOptions
       if (!(value >= 0))
         throw new ArgumentOutOfRangeException(name, value, $"MaintainerOptions.{name} cannot be negative.");
     }
-    NotNegative(MergeThreshold, nameof(MergeThreshold));
-    NotNegative(MaximumReadOnlySegmentCount, nameof(MaximumReadOnlySegmentCount));
-    NotNegative(MinimumBottomSegmentsToMerge, nameof(MinimumBottomSegmentsToMerge));
-    if (!(BottomSegmentsSizeRatio > 0) || double.IsInfinity(BottomSegmentsSizeRatio))
-      throw new ArgumentOutOfRangeException(nameof(BottomSegmentsSizeRatio), BottomSegmentsSizeRatio,
-          "MaintainerOptions.BottomSegmentsSizeRatio is a positive number.");
-    if (BlockCacheLifetime < TimeSpan.Zero)
-      throw new ArgumentOutOfRangeException(nameof(BlockCacheLifetime), BlockCacheLifetime,
-          "MaintainerOptions.BlockCacheLifetime cannot be negative.");
+    yield return () => NotNegative(MergeThreshold, nameof(MergeThreshold));
+    yield return () => NotNegative(MaximumReadOnlySegmentCount, nameof(MaximumReadOnlySegmentCount));
+    yield return () => NotNegative(MinimumBottomSegmentsToMerge, nameof(MinimumBottomSegmentsToMerge));
+    yield return () =>
+    {
+      if (!(BottomSegmentsSizeRatio > 0) || double.IsInfinity(BottomSegmentsSizeRatio))
+        throw new ArgumentOutOfRangeException(nameof(BottomSegmentsSizeRatio), BottomSegmentsSizeRatio,
+            "MaintainerOptions.BottomSegmentsSizeRatio is a positive number.");
+    };
+    yield return () =>
+    {
+      if (BlockCacheLifetime < TimeSpan.Zero)
+        throw new ArgumentOutOfRangeException(nameof(BlockCacheLifetime), BlockCacheLifetime,
+            "MaintainerOptions.BlockCacheLifetime cannot be negative.");
+    };
     if (EnableInactiveCacheCleanup)
-      Positive(InactiveBlockCacheCleanupInterval, nameof(InactiveBlockCacheCleanupInterval));
+      yield return () => Positive(InactiveBlockCacheCleanupInterval, nameof(InactiveBlockCacheCleanupInterval));
     if (EnablePeriodicCompaction)
-      Positive(PeriodicCompactionInterval, nameof(PeriodicCompactionInterval));
+      yield return () => Positive(PeriodicCompactionInterval, nameof(PeriodicCompactionInterval));
   }
 
   internal BlobMaintainerOptions Clone() => (BlobMaintainerOptions)MemberwiseClone();

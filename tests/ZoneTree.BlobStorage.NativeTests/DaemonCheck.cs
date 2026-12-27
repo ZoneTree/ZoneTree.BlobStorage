@@ -46,6 +46,7 @@ internal sealed class DaemonCheck(string executable)
 
     var content = new byte[1048579];
     new Random(42).NextBytes(content);
+    var daemonPort = 0;
     await ServeAsync(data, async client =>
     {
       await CommandAsync(false, "run", "--data", data);
@@ -64,6 +65,14 @@ internal sealed class DaemonCheck(string executable)
       await CommandAsync(false, "user", "disable", "admin", "--data", data);
       if ((await client.GetUsersAsync()).Any(u => u.Name == "worker"))
         throw new InvalidDataException("Deleted account is still listed.");
+      // The daemon has no ICU and this program does. Both have to read a password the same way.
+      const string unusual = "pa\u0308ssword\u00b2\u00b5\ufb01";
+      var secret = Path.Combine(directory, "unusual.password");
+      WritePrivate(secret, unusual + "\n");
+      await CommandAsync(true, "user", "create", "unusual", "--data", data, "--password-file", secret);
+      await using (await ZoneTreeBlobClient.ConnectAsync(new() { UserName = "unusual", Password = unusual, Port = daemonPort }))
+        await CommandAsync(true, "user", "list", "--data", data);
+      await CommandAsync(true, "user", "delete", "unusual", "--data", data);
       var container = await client.GetContainerAsync("docs");
       await container.UploadAsync("sample", content);
       await client.SyncWalAsync();
@@ -85,7 +94,7 @@ internal sealed class DaemonCheck(string executable)
       await CommandAsync(true, "compact", "--data", data);
       await CommandAsync(true, "backup", "--data", data, "--name", "live");
       await container.UploadAsync("sample", new byte[] { 1 });
-    }, CheckMetricsAsync, hasReader: true);
+    }, CheckMetricsAsync, hasReader: true, started: value => daemonPort = value);
     var backups = Path.Combine(data, "storage", "backups");
     await CommandAsync(true, "backup", "verify", "--from", backups, "--name", "live");
     await CommandAsync(false, "restore", "--from", backups, "--name", "none", "--data", restored, "--port", "0");

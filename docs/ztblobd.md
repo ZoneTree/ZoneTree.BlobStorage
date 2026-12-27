@@ -17,7 +17,8 @@ ztblobd help install
 ztblobd upgrade --help
 ```
 
-The native executable runs without a shared .NET runtime.
+The native executable runs without a shared .NET runtime, and on Linux
+without `libicu`.
 Use `--no-color` or set `NO_COLOR` for plain output. Usage errors generally
 return 2 and operational failures return 1. Status returns zero for a running
 instance. To list, upload and download blobs, see the
@@ -90,7 +91,8 @@ The CLI reads the administrator password from `--admin-password-file`,
 `ZTBLOBD_ADMIN_PASSWORD`, or a hidden prompt. For `create` and `password`,
 supply the new password separately with `--password-file`,
 `ZTBLOBD_USER_PASSWORD`, or the second prompt. Redirected input supplies
-one line per missing password in that order. Use `--user=<name>` in place of a positional name beginning with
+one line per missing password in that order. A password can have any
+characters and has to be entered exactly as it was set. `²` is not `2`. Use `--user=<name>` in place of a positional name beginning with
 a dash.
 
 ### Graceful drain
@@ -378,7 +380,9 @@ In `ztblobd.json`, write a backslash twice, as in `"D:\\backups\\media"`, or use
 unless supplied through `--data` or `ZTBLOBD_DATA_ROOT`. The command
 `run` is optional when invoking the daemon with these flags. Flags take
 precedence over environment variables and then JSON. Changes take effect
-on restart. The server rejects unknown JSON properties.
+on restart. The server rejects unknown JSON properties. `run` checks all
+settings and the files they name before it opens the data, and lists every
+problem it finds, one on each line.
 New configurations reference the [editor schema](../schemas/ztblobd.schema.json).
 The daemon never fetches it. For offline editing, set `$schema` to the file
 from the standalone archive.

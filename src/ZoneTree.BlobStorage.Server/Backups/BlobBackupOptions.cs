@@ -33,13 +33,29 @@ public sealed class BlobBackupOptions
 
   internal void Validate()
   {
-    if (Interval is { } interval && (interval < TimeSpan.FromSeconds(1) || interval > TimeSpan.FromDays(366)))
-      throw new ArgumentOutOfRangeException(nameof(Interval), interval, "Backups run at least a second and at most 366 days apart.");
+    foreach (var check in Checks())
+      check();
+  }
+
+  /// <summary>One check for each rule, which throws if the options break it.</summary>
+  internal IEnumerable<Action> Checks()
+  {
+    yield return () =>
+    {
+      if (Interval is { } interval && (interval < TimeSpan.FromSeconds(1) || interval > TimeSpan.FromDays(366)))
+        throw new ArgumentOutOfRangeException(nameof(Interval), interval, "Backups run at least a second and at most 366 days apart.");
+    };
     foreach (var (name, count) in new[] { (nameof(KeepLast), KeepLast), (nameof(KeepDaily), KeepDaily), (nameof(KeepWeekly), KeepWeekly) })
-      if (count < 1)
-        throw new ArgumentOutOfRangeException(name, count, "A rule keeps at least one backup. Omit it to turn it off.");
-    if (MaximumBytesPerSecond < MinimumBytesPerSecond)
-      throw new ArgumentOutOfRangeException(nameof(MaximumBytesPerSecond), MaximumBytesPerSecond,
-          $"Backups need at least {MinimumBytesPerSecond} bytes per second.");
+      yield return () =>
+      {
+        if (count < 1)
+          throw new ArgumentOutOfRangeException(name, count, $"{name} keeps at least one backup. Omit it to turn it off.");
+      };
+    yield return () =>
+    {
+      if (MaximumBytesPerSecond < MinimumBytesPerSecond)
+        throw new ArgumentOutOfRangeException(nameof(MaximumBytesPerSecond), MaximumBytesPerSecond,
+            $"Backups need at least {MinimumBytesPerSecond} bytes per second.");
+    };
   }
 }

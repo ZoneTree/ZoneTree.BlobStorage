@@ -29,37 +29,49 @@ internal abstract record BackupSettings
   internal static readonly string[] LimitFlags = ["keep-last", "keep-daily", "keep-weekly", "maximum-bytes-per-second"];
 
   /// <summary>Applies the flags of a login on top of the settings there are.</summary>
-  protected BackupSettings WithLogin(Func<string, string> setting) => this with
+  protected BackupSettings WithLogin(SettingReader settings) => this with
   {
-    Server = setting("server") ?? Server,
-    User = setting("user") ?? User,
-    PasswordFile = setting("password-file") ?? PasswordFile,
-    TlsRootCertificate = setting("tls-root-certificate") ?? TlsRootCertificate,
-    TlsClientCertificate = setting("tls-client-certificate") ?? TlsClientCertificate,
-    TlsClientKey = setting("tls-client-key") ?? TlsClientKey,
-    AllowUnencryptedTcp = setting("allow-unencrypted-tcp") is { } allow ? bool.Parse(allow) : AllowUnencryptedTcp
+    Server = settings["server"] ?? Server,
+    User = settings["user"] ?? User,
+    PasswordFile = settings["password-file"] ?? PasswordFile,
+    TlsRootCertificate = settings["tls-root-certificate"] ?? TlsRootCertificate,
+    TlsClientCertificate = settings["tls-client-certificate"] ?? TlsClientCertificate,
+    TlsClientKey = settings["tls-client-key"] ?? TlsClientKey,
+    AllowUnencryptedTcp = settings.Switch("allow-unencrypted-tcp", AllowUnencryptedTcp)
   };
 
-  protected BackupSettings WithLimits(Func<string, string> setting)
+  protected BackupSettings WithLimits(SettingReader settings)
   {
-    int? Count(string name, int? current) => setting(name) is { } text ? int.Parse(text, CultureInfo.InvariantCulture) : current;
+    int? Count(string name, int? current) => settings.Read(name, current, static text => SettingReader.Whole(text));
     return this with
     {
       KeepLast = Count("keep-last", KeepLast),
       KeepDaily = Count("keep-daily", KeepDaily),
       KeepWeekly = Count("keep-weekly", KeepWeekly),
-      MaximumBytesPerSecond = setting("maximum-bytes-per-second") is { } rate ? Cli.ParseSize(rate) : MaximumBytesPerSecond
+      MaximumBytesPerSecond = settings.Read("maximum-bytes-per-second", MaximumBytesPerSecond, Cli.ParseSize)
     };
   }
 
   /// <summary>Checks the login without reading a file it names.</summary>
-  protected void ValidateLogin()
+  protected void CheckLogin(ConfigProblems problems)
   {
-    ParseServer(Server);
+    problems.Check(() => ParseServer(Server));
     if (TlsClientKey != null && TlsClientCertificate == null)
-      throw new ArgumentException("The backup client key needs a client certificate.");
+      problems.Add("The backup client key needs a client certificate.");
     if (AllowUnencryptedTcp && (TlsRootCertificate != null || TlsClientCertificate != null))
-      throw new ArgumentException("Backups over unencrypted TCP cannot use TLS certificates.");
+      problems.Add("Backups over unencrypted TCP cannot use TLS certificates.");
+  }
+
+  /// <summary>Reports the files of the login that are not there.</summary>
+  /// <param name="name">What the settings are called in the configuration.</param>
+  /// <param name="root">The directory that relative paths start from.</param>
+  /// <param name="problems">Takes them.</param>
+  internal void CheckFiles(string name, string root, ConfigProblems problems)
+  {
+    problems.CheckFile($"{name}: PasswordFile", PasswordFile, root);
+    problems.CheckFile($"{name}: TlsRootCertificate", TlsRootCertificate, root);
+    problems.CheckFile($"{name}: TlsClientCertificate", TlsClientCertificate, root);
+    problems.CheckFile($"{name}: TlsClientKey", TlsClientKey, root);
   }
 
   internal BlobBackupOptions Options(BlobBackupLocation location) => new()
@@ -138,47 +150,46 @@ internal sealed record BackupConfig : BackupSettings
   internal bool HasLocation => Directory != null || Server != null;
 
   /// <summary>Applies the flags of a location on top of the settings there are. A flag for one kind of place replaces the other kind.</summary>
-  internal BackupConfig WithLocation(string directory, Func<string, string> setting)
+  internal BackupConfig WithLocation(string directory, SettingReader settings)
   {
-    var server = setting("server");
-    if (directory != null && server != null)
-      throw new ArgumentException("Back up to a directory or to a server, not to both.");
     var current = directory != null ? new BackupConfig
     {
       Interval = Interval, KeepLast = KeepLast, KeepDaily = KeepDaily, KeepWeekly = KeepWeekly, MaximumBytesPerSecond = MaximumBytesPerSecond
     } : this;
-    return (BackupConfig)current.WithLogin(setting) with
+    return (BackupConfig)current.WithLogin(settings) with
     {
-      Directory = directory ?? (server != null ? null : current.Directory),
-      Container = setting("container") ?? current.Container
+      Directory = directory ?? (settings["server"] != null ? null : current.Directory),
+      Container = settings["container"] ?? current.Container
     };
   }
 
-  internal BackupConfig WithSchedule(Func<string, string> setting) => (BackupConfig)WithLimits(setting) with
+  internal BackupConfig WithSchedule(SettingReader settings) => (BackupConfig)WithLimits(settings) with
   {
-    Interval = setting("interval") is { } interval ? Cli.Time(interval) : Interval
+    Interval = settings.Read("interval", Interval, static text => Cli.Time(text))
   };
 
   /// <summary>Checks the settings without reading a file they name.</summary>
   internal void Validate()
   {
-    if (Directory != null && Server != null)
-      throw new ArgumentException("Back up to a directory or to a server, not to both.");
+    var problems = new ConfigProblems();
+    problems.Check(Options(null).Checks());
     if (Directory != null && string.IsNullOrWhiteSpace(Directory))
-      throw new ArgumentException("The backup directory is empty.");
-    if (Server == null)
+      problems.Add("The backup directory is empty.");
+    if (Directory != null && Server != null)
+      problems.Add("Back up to a directory or to a server, not to both.");
+    else if (Server == null)
     {
       if (Container != null || User != null || PasswordFile != null || TlsRootCertificate != null || TlsClientCertificate != null ||
           TlsClientKey != null || AllowUnencryptedTcp)
-        throw new ArgumentException("The backup container, login and TLS settings need a backup server.");
+        problems.Add("The backup container, login and TLS settings need a backup server.");
     }
     else
     {
-      ValidateLogin();
+      CheckLogin(problems);
       if (string.IsNullOrWhiteSpace(Container) || string.IsNullOrWhiteSpace(User))
-        throw new ArgumentException("A backup server needs a container and a user.");
+        problems.Add("A backup server needs a container and a user.");
     }
-    Options(null).Validate();
+    problems.ThrowIfAny();
   }
 
   /// <summary>Loads the password and the certificates. The caller disposes the result once nothing uses the location any more.</summary>
@@ -199,21 +210,24 @@ internal sealed record BackupConfig : BackupSettings
 /// <summary>Another server to back up into a directory here.</summary>
 internal sealed record PullConfig : BackupSettings
 {
-  internal PullConfig WithFlags(Func<string, string> setting) => (PullConfig)((PullConfig)WithLogin(setting)).WithLimits(setting) with
+  internal PullConfig WithFlags(SettingReader settings) => (PullConfig)((PullConfig)WithLogin(settings)).WithLimits(settings) with
   {
-    Directory = setting("directory") ?? Directory
+    Directory = settings["directory"] ?? Directory
   };
 
   /// <summary>Checks the settings without reading a file they name.</summary>
   /// <param name="scheduled">Whether the daemon runs it, which takes an interval.</param>
   internal void Validate(bool scheduled)
   {
+    var problems = new ConfigProblems();
     if (string.IsNullOrWhiteSpace(Server) || string.IsNullOrWhiteSpace(User) || string.IsNullOrWhiteSpace(Directory))
-      throw new ArgumentException("Pulling backups needs a server, a user and a directory.");
-    ValidateLogin();
+      problems.Add("Pulling backups needs a server, a user and a directory.");
+    if (!string.IsNullOrWhiteSpace(Server))
+      CheckLogin(problems);
     if (scheduled && Interval == null)
-      throw new ArgumentException("Each server in Pull needs an Interval.");
-    Options(null).Validate();
+      problems.Add("Each server in Pull needs an Interval.");
+    problems.Check(Options(null).Checks());
+    problems.ThrowIfAny();
   }
 
   /// <summary>Loads the password and the certificates. The caller disposes the result once nothing uses the server any more.</summary>

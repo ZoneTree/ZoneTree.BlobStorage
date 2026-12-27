@@ -46,7 +46,7 @@ public sealed class ConfigTests
     Assert.That(config.Storage.MaintainerOptions.MergeThreshold, Is.EqualTo(150));
     Assert.That(config.Storage.DiskSegmentOptions.Mode, Is.EqualTo(Options.DiskSegmentMode.SingleDiskSegment));
     Assert.That(config.Storage.Synchronous, Is.EqualTo(SynchronousMode.Full));
-    Assert.That(Cli.StorageSettings(config.Storage, _ => null).Synchronous, Is.EqualTo(SynchronousMode.Full));
+    Assert.That(Cli.StorageSettings(config.Storage, new(_ => null, new())).Synchronous, Is.EqualTo(SynchronousMode.Full));
     Assert.That(config.Storage.InlineSize, Is.EqualTo(2048));
     Assert.That(config.Storage.VolumeSize, Is.EqualTo(64L << 20));
     Assert.That(config.Addresses(root.Root).Take(2), Is.EqualTo(new[] { "127.0.0.1:7801", "[::1]:7802" }));
@@ -97,13 +97,15 @@ public sealed class ConfigTests
         } }
         """);
     var original = root.ReadConfig().Storage;
-    var storage = Cli.StorageSettings(original, name => name switch
+    var problems = new ConfigProblems();
+    var storage = Cli.StorageSettings(original, new(name => name switch
     {
       "storage-disk-segment-options-key-cache-size" => "654",
       "storage-maintainer-options-enable-inactive-cache-cleanup" => "false",
       "storage-write-ahead-log-options-compression-block-size" => "64KiB",
       _ => null
-    });
+    }, problems));
+    problems.ThrowIfAny();
     Assert.That(storage.DiskSegmentOptions.KeyCacheSize, Is.EqualTo(654));
     Assert.That(original.DiskSegmentOptions.KeyCacheSize, Is.EqualTo(321));
     Assert.That(storage.MaintainerOptions.EnableInactiveCacheCleanup, Is.False);
@@ -201,6 +203,55 @@ public sealed class ConfigTests
         name => name == "ZTBLOBD_ADMIN_PASSWORD" ? "example" : null, default);
     Assert.That(result, Is.EqualTo(2));
     Assert.That(File.Exists(root.ConfigFile), Is.False);
+  }
+
+  static async Task<(int Code, string[] Errors)> RunAsync(string[] args, Func<string, string> environment)
+  {
+    var error = Console.Error;
+    using var writer = new StringWriter();
+    Console.SetError(writer);
+    try { return (await Cli.RunAsync(args, environment, default), writer.ToString().ReplaceLineEndings("\n").TrimEnd('\n').Split('\n')); }
+    finally { Console.SetError(error); }
+  }
+
+  [Test]
+  public async Task AStartShowsEveryProblemOfTheFileTheEnvironmentAndTheFlags()
+  {
+    var data = Path.Combine(directory.FullName, "data");
+    Assert.That(await Cli.RunAsync(["init", "--data", data], name => name == "ZTBLOBD_ADMIN_PASSWORD" ? "example" : null, default), Is.Zero);
+    File.WriteAllText(Path.Combine(data, "ztblobd.json"), """
+        {
+          "Listen": ["0.0.0.0:7800", "nowhere"], "MaxConnections": 0, "MetricsListen": "127.0.0.1", "TlsClientCa": "missing-ca.pem",
+          "Storage": { "VolumeSize": 5, "StageLifetime": "00:00:00", "MaintainerOptions": { "MergeThreshold": -1 } },
+          "Backup": { "Directory": "a", "Server": "b", "KeepLast": 0, "KeepDaily": 0 },
+          "Pull": [{ "Server": "media:0", "User": "keeper", "Interval": "01:00:00", "PasswordFile": "missing" }, null]
+        }
+        """);
+    var (code, errors) = await RunAsync(["run", "--data", data, "--drain-timeout", "soon", "--allow-anonymous-container-creation"],
+        name => name switch { "ZTBLOBD_MAX_UPLOADS_PER_CONNECTION" => "many", "ZTBLOBD_STORAGE_INLINE_SIZE" => "1XB", _ => null });
+    Assert.That(code, Is.EqualTo(2));
+    Assert.That(errors, Has.All.StartsWith("ztblobd run: "));
+    string[] expected = ["--drain-timeout received 'soon'. Expected a whole number.", "--max-uploads-per-connection received 'many'",
+        "--storage-inline-size received '1XB'", "'nowhere'", "0.0.0.0:7800 is a network address", "MaxConnections ('0')", "Metrics endpoint: ",
+        "--tls-client-ca requires", "TlsClientCa: cannot find the file " + Path.Combine(data, "missing-ca.pem"), "AllowAnonymousContainerCreation requires",
+        "VolumeSize ('5')", "StageLifetime ('00:00:00')", "MaintainerOptions.MergeThreshold", "Backup: Back up to a directory or to a server",
+        "Backup: KeepLast keeps", "Backup: KeepDaily keeps", "Pull 1: Pulling backups needs", "Pull 1: 'media:0' is not a server",
+        "Pull 1: PasswordFile: cannot find the file", "Pull 2: The entry is empty."];
+    foreach (var problem in expected)
+      Assert.That(errors.Count(line => line.Contains(problem)), Is.EqualTo(1), $"{problem}\n{string.Join('\n', errors)}");
+    Assert.That(errors, Has.Length.EqualTo(expected.Length), string.Join('\n', errors));
+  }
+
+  [Test]
+  public async Task ANewServerShowsEveryProblemOfItsFlags()
+  {
+    var data = Path.Combine(directory.FullName, "data");
+    var (code, errors) = await RunAsync(["init", "--data", data, "--listen", "192.0.2.1:7800", "--storage-volume-size", "1", "--max-connections", "x",
+        "--backup-keep-last", "x"], name => name == "ZTBLOBD_ADMIN_PASSWORD" ? "example" : null);
+    Assert.That(code, Is.EqualTo(2));
+    Assert.That(errors, Has.Length.EqualTo(4), string.Join('\n', errors));
+    Assert.That(errors, Has.One.Contains("--backup-keep-last received 'x'"));
+    Assert.That(File.Exists(Path.Combine(data, "ztblobd.json")), Is.False);
   }
 
   const string Pull = """{"Server":"media.example.com","User":"backup","PasswordFile":"secret","Directory":"media","Interval":"1.00:00:00","KeepDaily":14}""";

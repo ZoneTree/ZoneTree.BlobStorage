@@ -251,8 +251,7 @@ internal static partial class Cli
       if (command is "init" or "restore")
       {
         root.RequireNew();
-        var config = Configure(root, null, flags, env);
-        config.EndPoints(root.Root);
+        var config = Configure(root, null, flags, env, command);
         using var check = Certificate(root, config, env);
         using var roots = new ClientAuthorities(root, config);
         var administrator = ZoneTreeBlobUser.Create(admin, Password(admin), isAdmin: true);
@@ -279,82 +278,103 @@ internal static partial class Cli
         ui.Done($"Updated {name}");
         return 0;
       }
-      var settings = Configure(root, root.ReadConfig(file), flags, env);
+      var settings = Configure(root, root.ReadConfig(file), flags, env, command);
       await ServeAsync(root, settings, env, ui, ready, token);
       return 0;
     }
     catch (OperationCanceledException) when (token.IsCancellationRequested) { return 0; }
     catch (Exception error)
     {
-      return ui.Failure(command, error.Message, error is ArgumentException or FormatException or JsonException or OverflowException ? 2 : 1);
+      return ui.Failure(command, MessageOf(error), error is ArgumentException or FormatException or JsonException or OverflowException ? 2 : 1);
     }
   }
 
-  static DaemonConfig Configure(DataRoot root, DaemonConfig existing, Dictionary<string, List<string>> flags, Func<string, string> env)
+  /// <summary>Applies the flags and the environment on top of the settings there are, and checks the result.</summary>
+  /// <param name="root">The data directory.</param>
+  /// <param name="existing">The settings of the file; null for a new server.</param>
+  /// <param name="flags">The flags of the command.</param>
+  /// <param name="env">Reads an environment variable.</param>
+  /// <param name="command">The command, if it needs more than an address: run, init or restore.</param>
+  /// <exception cref="ArgumentException">Settings are invalid. The message has a line for each problem.</exception>
+  static DaemonConfig Configure(DataRoot root, DaemonConfig existing, Dictionary<string, List<string>> flags, Func<string, string> env,
+      string command = null)
   {
-    string Setting(string name) => flags.GetValueOrDefault(name)?.Single() ?? env("ZTBLOBD_" + name.Replace('-', '_').ToUpperInvariant());
-    bool Switch(string name, bool fallback) => Setting(name) is { } text ? bool.Parse(text) : fallback;
-    int Integer(string name, int fallback) => Setting(name) is { } text ? int.Parse(text) : fallback;
+    var problems = new ConfigProblems();
+    var settings = new SettingReader(name => flags.GetValueOrDefault(name)?.Single() ??
+        env("ZTBLOBD_" + name.Replace('-', '_').ToUpperInvariant()), problems);
     var listen = flags.GetValueOrDefault("listen") ?? env("ZTBLOBD_LISTEN")?.Split(',', StringSplitOptions.TrimEntries).ToList();
-    var pfx = Setting("tls-pfx");
-    var key = Setting("tls-key");
-    var cert = Setting("tls-certificate");
+    var pfx = settings["tls-pfx"];
+    var key = settings["tls-key"];
+    var cert = settings["tls-certificate"];
     if (cert != null && pfx != null)
-      throw new ArgumentException("Choose a PFX or PEM certificate.");
+      problems.Add("Choose a PFX or PEM certificate.");
     if (key != null && cert == null)
-      throw new ArgumentException("--tls-key requires --tls-certificate.");
+      problems.Add("--tls-key requires --tls-certificate.");
     var config = existing ?? new DaemonConfig();
     if (flags.ContainsKey("port") || flags.ContainsKey("unix"))
     {
       if (flags.ContainsKey("listen"))
-        throw new ArgumentException("Choose --listen or --port and --unix.");
+        problems.Add("Choose --listen or --port and --unix.");
       listen = null;
     }
     if (listen != null)
     {
       if (existing == null && pfx == null)
-        config = DaemonConfig.SampleModel(root.Root, listen, cert, key);
+      {
+        config = DaemonConfig.SampleModel(root.Root, listen, null, null);
+        if (cert != null && key == null)
+          problems.Add("Supply both --tls-certificate and --tls-key.");
+      }
       else
         config = config with { Listen = listen, Address = null, UnixSocket = null };
     }
-    else if (Setting("port") != null || Setting("unix") != null)
-      config = config with { Listen = null, Address = "127.0.0.1", Port = Integer("port", config.Port), UnixSocket = Setting("unix") ?? config.UnixSocket };
+    else if (settings["port"] != null || settings["unix"] != null)
+      config = config with { Listen = null, Address = "127.0.0.1", Port = settings.Number("port", config.Port), UnixSocket = settings["unix"] ?? config.UnixSocket };
     if (cert != null)
       config = config with { Certificate = cert, PrivateKey = key, TlsPfx = null };
     if (pfx != null)
       config = config with { TlsPfx = pfx, Certificate = null, PrivateKey = null };
     config = config with
     {
-      Storage = StorageSettings(config.Storage, Setting),
-      TlsClientCertificates = Setting("tls-client-certificates") ?? config.TlsClientCertificates,
-      TlsClientCa = Setting("tls-client-ca") ?? config.TlsClientCa,
-      UnixPeerLogins = Switch("unix-peer-logins", config.UnixPeerLogins),
-      AllowUnencryptedTcp = Switch("allow-unencrypted-tcp", config.AllowUnencryptedTcp),
-      AllowAnonymousAccess = Switch("allow-anonymous-access", config.AllowAnonymousAccess),
-      AllowAnonymousContainerCreation = Switch("allow-anonymous-container-creation", config.AllowAnonymousContainerCreation),
-      DrainTimeoutSeconds = Integer("drain-timeout", config.DrainTimeoutSeconds),
-      MetricsListen = Setting("metrics-listen") ?? config.MetricsListen,
-      MetricsTokenFile = Setting("metrics-token-file") ?? config.MetricsTokenFile,
-      MetricsContainers = Switch("metrics-containers", config.MetricsContainers),
-      Backup = Backup(config.Backup, Setting),
-      MaxConnections = Integer("max-connections", config.MaxConnections),
-      MaxConcurrentHandlers = Integer("max-concurrent-handlers", config.MaxConcurrentHandlers),
-      MaxUploadsPerConnection = Integer("max-uploads-per-connection", config.MaxUploadsPerConnection)
+      Storage = StorageSettings(config.Storage, settings),
+      TlsClientCertificates = settings["tls-client-certificates"] ?? config.TlsClientCertificates,
+      TlsClientCa = settings["tls-client-ca"] ?? config.TlsClientCa,
+      UnixPeerLogins = settings.Switch("unix-peer-logins", config.UnixPeerLogins),
+      AllowUnencryptedTcp = settings.Switch("allow-unencrypted-tcp", config.AllowUnencryptedTcp),
+      AllowAnonymousAccess = settings.Switch("allow-anonymous-access", config.AllowAnonymousAccess),
+      AllowAnonymousContainerCreation = settings.Switch("allow-anonymous-container-creation", config.AllowAnonymousContainerCreation),
+      DrainTimeoutSeconds = settings.Number("drain-timeout", config.DrainTimeoutSeconds),
+      MetricsListen = settings["metrics-listen"] ?? config.MetricsListen,
+      MetricsTokenFile = settings["metrics-token-file"] ?? config.MetricsTokenFile,
+      MetricsContainers = settings.Switch("metrics-containers", config.MetricsContainers),
+      Backup = Backup(config.Backup, settings),
+      MaxConnections = settings.Number("max-connections", config.MaxConnections),
+      MaxConcurrentHandlers = settings.Number("max-concurrent-handlers", config.MaxConcurrentHandlers),
+      MaxUploadsPerConnection = settings.Number("max-uploads-per-connection", config.MaxUploadsPerConnection)
     };
-    config.ValidateTransport();
-    config.MetricsEndPoint(root.Root);
-    foreach (var pull in config.Pull ?? [])
-      (pull ?? throw new ArgumentException("Pull has an empty entry.")).Validate(scheduled: true);
-    ArgumentOutOfRangeException.ThrowIfNegativeOrZero(config.MaxConnections);
-    ZoneTreeBlobServer.ValidateHandlerCount(config.MaxConcurrentHandlers);
-    ArgumentOutOfRangeException.ThrowIfNegativeOrZero(config.MaxUploadsPerConnection);
+    // The sockets that systemd passes replace the listeners of the configuration.
+    if (command is "init" or "restore" || command == "run" && !Systemd.HasSockets(env, out _))
+      config.CheckEndPoints(root.Root, problems);
+    else
+    {
+      config.CheckTransport(problems);
+      problems.Check(() => config.MetricsEndPoint(root.Root));
+    }
+    problems.Check(() => ArgumentOutOfRangeException.ThrowIfNegativeOrZero(config.MaxConnections, nameof(config.MaxConnections)));
+    problems.Check(() => ZoneTreeBlobServer.ValidateHandlerCount(config.MaxConcurrentHandlers));
+    problems.Check(() => ArgumentOutOfRangeException.ThrowIfNegativeOrZero(config.MaxUploadsPerConnection, nameof(config.MaxUploadsPerConnection)));
+    foreach (var (index, pull) in (config.Pull ?? []).Index())
+      problems.Check(() => (pull ?? throw new ArgumentException("The entry is empty.")).Validate(scheduled: true), $"Pull {index + 1}: ");
+    if (command == "run")
+      config.CheckFiles(root.Root, problems);
+    problems.ThrowIfAny();
     return config;
   }
 
-  static BackupConfig Backup(BackupConfig current, Func<string, string> setting)
+  static BackupConfig Backup(BackupConfig current, SettingReader settings)
   {
-    var backup = (current ?? new()).WithLocation(setting("backup-directory"), name => setting("backup-" + name)).WithSchedule(name => setting("backup-" + name));
-    backup.Validate();
+    var backup = (current ?? new()).WithLocation(settings["backup-directory"], settings.Under("backup-")).WithSchedule(settings.Under("backup-"));
+    settings.Problems.Check(backup.Validate, "Backup: ");
     // The configuration file has no section for backups that all have their defaults.
     return backup == new BackupConfig() ? null : backup;
   }

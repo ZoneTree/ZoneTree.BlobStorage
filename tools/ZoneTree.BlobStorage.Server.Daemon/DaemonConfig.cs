@@ -41,19 +41,28 @@ internal sealed record DaemonConfig
     _ => throw new ArgumentException("Expected none, verify-ca or verify-full for TLS client certificates.")
   };
 
-  internal void ValidateTransport()
+  /// <summary>Checks the encryption and who may log in.</summary>
+  internal void CheckTransport(ConfigProblems problems)
   {
-    ArgumentOutOfRangeException.ThrowIfNegative(DrainTimeoutSeconds);
-    ZoneTreeBlobServer.ValidateAccess(AllowUnencryptedTcp, AllowAnonymousAccess, AllowAnonymousContainerCreation,
-        Certificate != null || TlsPfx != null, ClientMode);
-    if (ClientMode != ZoneTreeBlobClientCertificateMode.None && Certificate == null && TlsPfx == null)
-      throw new ArgumentException("Client certificates require a TLS server certificate.");
-    if (ClientMode == ZoneTreeBlobClientCertificateMode.None && TlsClientCa != null)
-      throw new ArgumentException("--tls-client-ca requires --tls-client-certificates verify-ca or verify-full.");
-    if (ClientMode != ZoneTreeBlobClientCertificateMode.None && string.IsNullOrWhiteSpace(TlsClientCa))
-      throw new ArgumentException("Supply --tls-client-ca with the trusted client authorities.");
+    if (DrainTimeoutSeconds < 0)
+      problems.Add("The drain timeout cannot be negative.");
+    var isEncrypted = Certificate != null || TlsPfx != null;
+    ZoneTreeBlobClientCertificateMode? mode = null;
+    problems.Check(() => mode = ClientMode);
+    foreach (var problem in ZoneTreeBlobServer.AccessProblems(AllowUnencryptedTcp, AllowAnonymousAccess, AllowAnonymousContainerCreation,
+        isEncrypted, mode ?? ZoneTreeBlobClientCertificateMode.None))
+      problems.Add(problem);
+    if (mode == ZoneTreeBlobClientCertificateMode.None && TlsClientCa != null)
+      problems.Add("--tls-client-ca requires --tls-client-certificates verify-ca or verify-full.");
+    if (mode is ZoneTreeBlobClientCertificateMode.VerifyCA or ZoneTreeBlobClientCertificateMode.VerifyFull)
+    {
+      if (!isEncrypted)
+        problems.Add("Client certificates require a TLS server certificate.");
+      if (string.IsNullOrWhiteSpace(TlsClientCa))
+        problems.Add("Supply --tls-client-ca with the trusted client authorities.");
+    }
     if (UnixPeerLogins && !OperatingSystem.IsLinux())
-      throw new ArgumentException("--unix-peer-logins requires Linux. Log in with a password or a client certificate.");
+      problems.Add("--unix-peer-logins requires Linux. Log in with a password or a client certificate.");
   }
 
   public string TlsPfx { get; init; }
@@ -100,35 +109,67 @@ internal sealed record DaemonConfig
 
   internal List<string> Addresses(string root) => EndPoints(root).Select(Describe).ToList();
 
+  /// <summary>Where the daemon listens.</summary>
+  /// <exception cref="ArgumentException">The listeners or their encryption are invalid.</exception>
   internal EndPoint[] EndPoints(string root)
   {
-    ValidateTransport();
+    var problems = new ConfigProblems();
+    var endpoints = CheckEndPoints(root, problems);
+    problems.ThrowIfAny();
+    return endpoints;
+  }
+
+  internal EndPoint[] CheckEndPoints(string root, ConfigProblems problems)
+  {
+    CheckTransport(problems);
     var endpoints = new List<EndPoint>();
     if (Listen != null)
     {
       foreach (var value in Listen)
-      {
-        if (!TryParseEndPoint(AbsoluteSocket(value, root), out var endpoint, out var error))
-          throw new ArgumentException(error);
-        endpoints.Add(endpoint);
-      }
+        if (TryParseEndPoint(AbsoluteSocket(value, root), out var endpoint, out var error))
+          endpoints.Add(endpoint);
+        else
+          problems.Add($"Listener: {error}");
     }
     else if (Address != null)
-      endpoints.Add(new IPEndPoint(IPAddress.Parse(Address), Port));
+    {
+      if (!IPAddress.TryParse(Address, out var address))
+        problems.Add($"Address: '{Address}' is not an IP address.");
+      else if (Port is < 0 or > IPEndPoint.MaxPort)
+        problems.Add($"Port: {Port} is not from 0 to {IPEndPoint.MaxPort}.");
+      else
+        endpoints.Add(new IPEndPoint(address, Port));
+    }
     if (Listen == null && UnixSocket != null)
-      endpoints.Add(new UnixDomainSocketEndPoint(Path.GetFullPath(UnixSocket, root)));
-    if (endpoints.Count == 0)
-      throw new InvalidDataException("Configure a TCP address or a Unix socket.");
+      problems.Check(() => endpoints.Add(new UnixDomainSocketEndPoint(Path.GetFullPath(UnixSocket, root))), "UnixSocket: ");
+    if (Listen is { Count: 0 } || Listen == null && Address == null && UnixSocket == null)
+      problems.Add("Configure a TCP address or a Unix socket.");
     if (TlsPfx != null && (Certificate != null || PrivateKey != null))
-      throw new ArgumentException("Choose a PFX or PEM certificate.");
-    if (PrivateKey != null && Certificate == null)
-      throw new ArgumentException("Supply a certificate with the TLS key.");
+      problems.Add("Choose a PFX or PEM certificate.");
+    else if (PrivateKey != null && Certificate == null)
+      problems.Add("Supply a certificate with the TLS key.");
     foreach (var endpoint in endpoints)
       if (IsNetwork(endpoint) && Certificate == null && TlsPfx == null && !AllowUnencryptedTcp)
-        throw new ArgumentException($"{endpoint} is a network address and requires TLS. Supply --tls-certificate and --tls-key or --allow-unencrypted-tcp.");
-    if (MetricsEndPoint(root) is { } metrics && endpoints.Any(endpoint => InstanceCatalog.Conflict(endpoint, metrics)))
-      throw new ArgumentException($"{metrics} is a blob listener. Choose another address for the metrics.");
+        problems.Add($"{endpoint} is a network address and requires TLS. Supply --tls-certificate and --tls-key or --allow-unencrypted-tcp.");
+    EndPoint metrics = null;
+    problems.Check(() => metrics = MetricsEndPoint(root));
+    if (metrics != null && endpoints.Any(endpoint => InstanceCatalog.Conflict(endpoint, metrics)))
+      problems.Add($"{metrics} is a blob listener. Choose another address for the metrics.");
     return [.. endpoints];
+  }
+
+  /// <summary>Reports the files that the daemon reads as it starts and that are not there.</summary>
+  internal void CheckFiles(string root, ConfigProblems problems)
+  {
+    problems.CheckFile("TlsPfx", TlsPfx, root);
+    problems.CheckFile("Certificate", Certificate, root);
+    problems.CheckFile("PrivateKey", PrivateKey, root);
+    problems.CheckFile("TlsClientCa", TlsClientCa, root);
+    if (!string.IsNullOrWhiteSpace(MetricsListen))
+      problems.CheckFile("MetricsTokenFile", MetricsTokenFile, root);
+    Backup?.CheckFiles("Backup", root, problems);
+    foreach (var (index, pull) in (Pull ?? []).Index())
+      pull?.CheckFiles($"Pull {index + 1}", root, problems);
   }
 
   internal string AccessMode(EndPoint endpoint)

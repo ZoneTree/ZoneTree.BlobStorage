@@ -34,6 +34,8 @@ if [[ $rid == win-* ]]; then
 else
   daemon="$out/installed/ztblobd"
   file -L "$daemon" | grep 'ELF'
+  # Small servers and containers have no libicu, so the daemon has to start without it.
+  if grep -q libicuuc "$daemon"; then echo "The daemon needs libicu." >&2; exit 1; fi
   data="$out/preview"
   preview=(--name preview --data "$data")
 fi

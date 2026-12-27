@@ -46,15 +46,7 @@ static class Systemd
   /// </summary>
   public static List<Socket> ListenSockets(Func<string, string> environment)
   {
-    if (!OperatingSystem.IsLinux())
-      return [];
-    var count = environment("LISTEN_FDS");
-    if (count == null)
-      return [];
-    var pid = environment("LISTEN_PID");
-    if (!int.TryParse(pid, NumberStyles.None, CultureInfo.InvariantCulture, out var owner) || owner != Environment.ProcessId)
-      return [];
-    if (!int.TryParse(count, NumberStyles.None, CultureInfo.InvariantCulture, out var descriptors) || descriptors < 1)
+    if (!HasSockets(environment, out var descriptors))
       return [];
     Environment.SetEnvironmentVariable("LISTEN_PID", null);
     Environment.SetEnvironmentVariable("LISTEN_FDS", null);
@@ -63,5 +55,14 @@ static class Systemd
     for (var i = 0; i < descriptors; ++i)
       sockets.Add(new Socket(new SafeSocketHandle(FirstListenDescriptor + i, ownsHandle: true)));
     return sockets;
+  }
+
+  /// <summary>Whether systemd passed listening sockets to this process, and how many.</summary>
+  public static bool HasSockets(Func<string, string> environment, out int count)
+  {
+    count = 0;
+    return OperatingSystem.IsLinux() &&
+        int.TryParse(environment("LISTEN_PID"), NumberStyles.None, CultureInfo.InvariantCulture, out var owner) && owner == Environment.ProcessId &&
+        int.TryParse(environment("LISTEN_FDS"), NumberStyles.None, CultureInfo.InvariantCulture, out count) && count > 0;
   }
 }

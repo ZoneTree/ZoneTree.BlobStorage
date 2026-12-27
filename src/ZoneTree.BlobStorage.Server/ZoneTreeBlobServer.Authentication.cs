@@ -27,21 +27,23 @@ public sealed partial class ZoneTreeBlobServer
             string.Equals(name, ZoneTreeBlobUser.NameOf(identity), StringComparison.Ordinal))
   };
 
-  internal static void ValidateAccess(bool allowUnencryptedTcp, bool allowAnonymousAccess, bool allowAnonymousContainerCreation,
+  /// <summary>What does not go together in the settings of who may connect.</summary>
+  internal static IEnumerable<string> AccessProblems(bool allowUnencryptedTcp, bool allowAnonymousAccess, bool allowAnonymousContainerCreation,
       bool tls, ZoneTreeBlobClientCertificateMode mode)
   {
     if (allowUnencryptedTcp && tls)
-      throw new ArgumentException("AllowUnencryptedTcp cannot be combined with a TLS certificate.");
+      yield return "AllowUnencryptedTcp cannot be combined with a TLS certificate.";
     if (allowAnonymousAccess && mode != ZoneTreeBlobClientCertificateMode.None)
-      throw new ArgumentException("AllowAnonymousAccess cannot be combined with mandatory client certificates.");
+      yield return "AllowAnonymousAccess cannot be combined with mandatory client certificates.";
     if (allowAnonymousContainerCreation && !allowAnonymousAccess)
-      throw new ArgumentException("AllowAnonymousContainerCreation requires AllowAnonymousAccess.");
+      yield return "AllowAnonymousContainerCreation requires AllowAnonymousAccess.";
   }
 
   static void CheckAuthentication(ZoneTreeBlobServerOptions options)
   {
-    ValidateAccess(options.AllowUnencryptedTcp, options.AllowAnonymousAccess, options.AllowAnonymousContainerCreation,
-        options.TlsCertificate != null, options.TlsClientCertificateMode);
+    if (AccessProblems(options.AllowUnencryptedTcp, options.AllowAnonymousAccess, options.AllowAnonymousContainerCreation,
+        options.TlsCertificate != null, options.TlsClientCertificateMode).FirstOrDefault() is { } problem)
+      throw new ArgumentException(problem);
     if (options.UnixPeerLogins && !OperatingSystem.IsLinux())
       throw new PlatformNotSupportedException("Unix peer logins require Linux.");
     var mode = options.TlsClientCertificateMode;

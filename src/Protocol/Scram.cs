@@ -13,9 +13,13 @@ namespace ZoneTree.BlobStorage.Protocol;
 /// completion Signature = the server's signature, sent with ready, after the server checked the proof
 /// </code>
 /// The messages it signs are RFC 5802's, without channel binding (TLS, when used, protects the channel).
+/// A password is its UTF-8 bytes. Unicode normalization needs ICU, which many small systems and containers lack, and
+/// without it the same password would give another key there.
 /// </summary>
 static class Scram
 {
+  static readonly UTF8Encoding PasswordEncoding = new(encoderShouldEmitUTF8Identifier: false, throwOnInvalidBytes: true);
+
   public const int DefaultIterations = 4096;
 
   /// <summary>The most PBKDF2 iterations a credential may ask of a client.</summary>
@@ -43,7 +47,7 @@ static class Scram
   }
 
   static byte[] SaltedPassword(string password, byte[] salt, int iterations) =>
-      Rfc2898DeriveBytes.Pbkdf2(Encoding.UTF8.GetBytes(password.Normalize(NormalizationForm.FormKC)), salt, iterations, HashAlgorithmName.SHA256, 32);
+      Rfc2898DeriveBytes.Pbkdf2(PasswordEncoding.GetBytes(password), salt, iterations, HashAlgorithmName.SHA256, 32);
 
   /// <summary>How a verifier in PostgreSQL's format starts.</summary>
   const string VerifierPrefix = "SCRAM-SHA-256$";

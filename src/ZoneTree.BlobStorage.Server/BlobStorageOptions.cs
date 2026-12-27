@@ -88,21 +88,42 @@ public sealed class BlobStorageOptions
   /// <exception cref="ArgumentOutOfRangeException">A setting is out of its range.</exception>
   internal void Validate()
   {
-    if (!Enum.IsDefined(Synchronous))
-      throw new ArgumentOutOfRangeException(nameof(Synchronous));
-    ArgumentOutOfRangeException.ThrowIfLessThan(VolumeSize, MinimumVolumeSize, nameof(VolumeSize));
-    ArgumentOutOfRangeException.ThrowIfNegative(InlineSize, nameof(InlineSize));
-    ArgumentOutOfRangeException.ThrowIfGreaterThan(InlineSize, MaximumInlineSize, nameof(InlineSize));
-    if (!(CompactionThreshold >= 0.05 && CompactionThreshold <= 1))
-      throw new ArgumentOutOfRangeException(nameof(CompactionThreshold), CompactionThreshold, "The compaction threshold is from 0.05 to 1.");
-    ArgumentOutOfRangeException.ThrowIfLessThanOrEqual(CompactionInterval, TimeSpan.Zero, nameof(CompactionInterval));
-    ArgumentOutOfRangeException.ThrowIfLessThan(DownloadLease, TimeSpan.FromSeconds(1), nameof(DownloadLease));
-    ArgumentOutOfRangeException.ThrowIfLessThan(StageLifetime, TimeSpan.FromSeconds(1), nameof(StageLifetime));
-    ArgumentOutOfRangeException.ThrowIfLessThanOrEqual(StageSweepInterval, TimeSpan.Zero, nameof(StageSweepInterval));
-    ArgumentNullException.ThrowIfNull(DiskSegmentOptions);
-    ArgumentNullException.ThrowIfNull(MaintainerOptions);
-    ArgumentNullException.ThrowIfNull(WriteAheadLogOptions);
-    MaintainerOptions.Validate();
+    foreach (var check in Checks())
+      check();
+  }
+
+  /// <summary>One check for each rule, which throws if the options break it.</summary>
+  internal IEnumerable<Action> Checks()
+  {
+    yield return () =>
+    {
+      if (!Enum.IsDefined(Synchronous))
+        throw new ArgumentOutOfRangeException(nameof(Synchronous));
+    };
+    yield return () => ArgumentOutOfRangeException.ThrowIfLessThan(VolumeSize, MinimumVolumeSize, nameof(VolumeSize));
+    yield return () => ArgumentOutOfRangeException.ThrowIfNegative(InlineSize, nameof(InlineSize));
+    yield return () => ArgumentOutOfRangeException.ThrowIfGreaterThan(InlineSize, MaximumInlineSize, nameof(InlineSize));
+    yield return () =>
+    {
+      if (!(CompactionThreshold >= 0.05 && CompactionThreshold <= 1))
+        throw new ArgumentOutOfRangeException(nameof(CompactionThreshold), CompactionThreshold, "The compaction threshold is from 0.05 to 1.");
+    };
+    yield return () => ArgumentOutOfRangeException.ThrowIfLessThanOrEqual(CompactionInterval, TimeSpan.Zero, nameof(CompactionInterval));
+    yield return () => ArgumentOutOfRangeException.ThrowIfLessThan(DownloadLease, TimeSpan.FromSeconds(1), nameof(DownloadLease));
+    yield return () => ArgumentOutOfRangeException.ThrowIfLessThan(StageLifetime, TimeSpan.FromSeconds(1), nameof(StageLifetime));
+    yield return () => ArgumentOutOfRangeException.ThrowIfLessThanOrEqual(StageSweepInterval, TimeSpan.Zero, nameof(StageSweepInterval));
+    yield return () => ArgumentNullException.ThrowIfNull(DiskSegmentOptions);
+    yield return () => ArgumentNullException.ThrowIfNull(MaintainerOptions);
+    yield return () => ArgumentNullException.ThrowIfNull(WriteAheadLogOptions);
+    if (DiskSegmentOptions == null || MaintainerOptions == null || WriteAheadLogOptions == null)
+      yield break;
+    foreach (var check in MaintainerOptions.Checks())
+      yield return check;
+    yield return ValidateEngine;
+  }
+
+  void ValidateEngine()
+  {
     try { BlobMetadata.Factory(null, this).Validate(); }
     catch (Exceptions.InvalidOptionValueException error)
     {
