@@ -50,6 +50,28 @@ static partial class WindowsAccount
     return password;
   }
 
+  [LibraryImport("advapi32.dll", SetLastError = true)]
+  private static partial int SetTokenInformation(SafeHandle token, int kind, in nint value, int size);
+
+  /// <summary>
+  /// Makes Administrators the owner of the files and directories that this process creates from now on. Windows does that
+  /// for an administrator, but a shell can change it for the programs it starts: Git Bash makes the user the owner.
+  /// </summary>
+  [SupportedOSPlatform("windows")]
+  public static unsafe void CreateAsAdministrators()
+  {
+    const int tokenOwner = 4;
+    var administrators = new SecurityIdentifier(WellKnownSidType.BuiltinAdministratorsSid, null);
+    var sid = new byte[administrators.BinaryLength];
+    administrators.GetBinaryForm(sid, 0);
+    using var identity = WindowsIdentity.GetCurrent(TokenAccessLevels.Query | TokenAccessLevels.AdjustDefault);
+    fixed (byte* owner = sid)
+    {
+      if (SetTokenInformation(identity.AccessToken, tokenOwner, (nint)owner, nint.Size) == 0)
+        throw new Win32Exception(Marshal.GetLastPInvokeError());
+    }
+  }
+
   [LibraryImport("advapi32.dll", EntryPoint = "OpenSCManagerW", SetLastError = true)]
   private static partial nint OpenManager(nint machine, nint database, uint access);
 

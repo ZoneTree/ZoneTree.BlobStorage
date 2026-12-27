@@ -25,6 +25,7 @@ partial class WindowsHost(ServiceInstance instance) : IServiceHost
 
   public IDisposable BeginChange()
   {
+    WindowsAccount.CreateAsAdministrators();
     var directory = Path.GetDirectoryName(Instance.WindowsBin);
     WindowsPaths.CheckPath(directory, executable: true);
     Directory.CreateDirectory(directory);

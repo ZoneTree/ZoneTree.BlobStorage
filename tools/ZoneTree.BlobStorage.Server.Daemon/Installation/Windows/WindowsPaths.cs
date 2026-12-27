@@ -73,8 +73,9 @@ static class WindowsPaths
         FileSystemRights.DeleteSubdirectoriesAndFiles;
     if (executable)
       rights |= FileSystemRights.Write;
-    if (!Trusted(security.GetOwner(typeof(SecurityIdentifier))))
-      throw new IOException($"Choose an administrator-owned service path. Check {path}.");
+    var owner = security.GetOwner(typeof(SecurityIdentifier));
+    if (!Trusted(owner))
+      throw new IOException($"Choose an administrator-owned service path. {path} belongs to {owner}.");
     foreach (FileSystemAccessRule rule in security.GetAccessRules(true, true, typeof(SecurityIdentifier)))
     {
       if (rule.AccessControlType == AccessControlType.Allow && (rule.FileSystemRights & rights) != 0 &&
