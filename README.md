@@ -1,141 +1,253 @@
+![ZoneTree.BlobStorage — High-performance object storage for .NET](https://raw.githubusercontent.com/ZoneTree/ZoneTree.BlobStorage/main/docs/images/banner.png)
+
 # ZoneTree.BlobStorage
 
-A single-server blob store for Linux. Run the Native AOT daemon **`ztblobd`**
-or host the same storage engine in a .NET 11 application. One process owns the
-data directory. Clients connect over TCP or a Unix socket.
+[![Linux Native AOT](https://github.com/ZoneTree/ZoneTree.BlobStorage/actions/workflows/dotnet.yml/badge.svg)](https://github.com/ZoneTree/ZoneTree.BlobStorage/actions/workflows/dotnet.yml)
+[![License](https://img.shields.io/badge/license-MIT-blue.svg)](https://github.com/ZoneTree/ZoneTree.BlobStorage/blob/main/LICENSE)
+![.NET](https://img.shields.io/badge/.NET-11-512BD4.svg)
+![Linux](https://img.shields.io/badge/Linux-x64%20%7C%20Arm64-334155.svg)
+[![Join Discord](https://img.shields.io/badge/Discord-Join-5865F2?logo=discord&logoColor=white)](https://discord.gg/d9aDtzVNNv)
 
-[Feature matrix](https://github.com/ZoneTree/ZoneTree.BlobStorage/blob/main/docs/feature-matrix.md) ·
-[Client guide](https://github.com/ZoneTree/ZoneTree.BlobStorage/blob/main/docs/client.md) ·
-[Daemon and systemd](https://github.com/ZoneTree/ZoneTree.BlobStorage/blob/main/docs/ztblobd.md) ·
-[Command line](https://github.com/ZoneTree/ZoneTree.BlobStorage/blob/main/docs/command-line.md) ·
-[Storage and recovery](https://github.com/ZoneTree/ZoneTree.BlobStorage/blob/main/docs/storage.md) ·
-[Backup and restore](https://github.com/ZoneTree/ZoneTree.BlobStorage/blob/main/docs/backup.md) ·
-[Client encryption](https://github.com/ZoneTree/ZoneTree.BlobStorage/blob/main/docs/encryption.md) ·
-[Metrics](https://github.com/ZoneTree/ZoneTree.BlobStorage/blob/main/docs/metrics.md) ·
-[Benchmarks](https://github.com/ZoneTree/ZoneTree.BlobStorage/blob/main/docs/benchmarks.md) ·
-[Build and release](https://github.com/ZoneTree/ZoneTree.BlobStorage/blob/main/docs/releasing.md)
+**ZoneTree.BlobStorage is a high-performance object store for .NET with resumable uploads,
+version history and client-side encryption.**
 
-## Features
+An editor can replace a video while someone is downloading it. The open download
+finishes with the original cut. New downloads get the replacement. With versioning
+enabled, you can bring back the original without uploading it again.
 
-| What you can do | How it works |
-| --- | --- |
-| Store files and media | Upload streams or memory, attach content types and metadata, and download byte ranges. |
-| [Work from the command line](https://github.com/ZoneTree/ZoneTree.BlobStorage/blob/main/docs/command-line.md) | List, upload, download, copy, rename, delete and restore blobs with `ztblobd`, on this machine or a remote server. Whole folders and pipes work too. |
-| Resume large transfers | Upload numbered parts concurrently. Resume by ID from another client or after a restart. |
-| Prevent lost updates | Use version tags, create-only writes, or an expected append offset. An open download keeps reading its original version. |
-| Maintain logs | Append to a blob and read a consistent snapshot while writers continue. |
-| Organize objects | Browse prefixes with delimiters and continuation tokens. Rename within a container or copy across containers on the same server. |
-| Recover previous content | Enable versioning per container. List history, read or restore older versions, and set rules that delete old ones. |
-| Handle temporary data | Stage unnamed blobs, share references with authorized clients, and expire them automatically. |
-| Control access and usage | SCRAM-SHA-256 logins, [mutual TLS](https://github.com/ZoneTree/ZoneTree.BlobStorage/blob/main/docs/ztblobd.md#mutual-tls), Linux peer logins, [optional anonymous access](https://github.com/ZoneTree/ZoneTree.BlobStorage/blob/main/docs/ztblobd.md#anonymous-access-and-unencrypted-tcp), per-container grants, byte and object quotas, and usage statistics. |
-| [Encrypt in your application](https://github.com/ZoneTree/ZoneTree.BlobStorage/blob/main/docs/encryption.md) | Encrypt contents, content types, metadata and optionally names before they leave your application. The server and its backups never have the key. Ranges, resumable uploads and copies still work. |
-| [Drain the server](https://github.com/ZoneTree/ZoneTree.BlobStorage/blob/main/docs/ztblobd.md#graceful-drain) | Stop accepting work and allow active transfers to finish within a configurable grace period. |
-| Manage accounts online | Create, list, disable and delete logins, rotate passwords, change server grants and disconnect sessions from the CLI, client or embedded host. |
-| Control durability | Sync the shared write-ahead log after a batch, or enable automatic sync on every blob write. |
-| Maintain metadata | Configure ZoneTree disk segments, caches and automatic checkpoints. Inspect and control merges from the CLI, client or embedded host. |
-| Reclaim space | Inline small objects, verify checksums on reads, and compact volumes automatically or [on demand](docs/storage.md#storage-maintenance) while readers hold leases. |
-| Operate a server | Named systemd services, installation previews, startup controls, logs, socket activation and executable upgrades with rollback. |
-| [Monitor a server](https://github.com/ZoneTree/ZoneTree.BlobStorage/blob/main/docs/metrics.md) | Scrape Prometheus metrics from the daemon, or collect the same metrics from an embedded host through OpenTelemetry. |
-| [Back up on a schedule](https://github.com/ZoneTree/ZoneTree.BlobStorage/blob/main/docs/backup.md) | Send only what changed to another disk or another `ztblobd` while clients work, with retention rules, checks and a speed limit. Restore from the backups alone. Or pull backups to your own machine with one command. |
+Run `ztblobd` as a native Linux executable or [host the server in your .NET 11 application](https://github.com/ZoneTree/ZoneTree.BlobStorage/blob/main/docs/storage.md#embed-the-server).
+The same executable doubles as a command-line client. From C#, share one connection
+across concurrent transfers over TCP or a Unix domain socket.
 
-The storage and transfer code comes from ZoneTree.Distributed. Each server
-uses one raw ZoneTree with a shared write-ahead log for every container,
-the catalog and persisted logins. Large payloads live in per-container volumes.
-There is no cluster membership, replication,
-distributed transaction coordinator or automatic failover. The client uses
-the ZoneTree blob protocol.
+[Quick start](#quick-start) · [.NET client](#net-client-example) · [Command line](#files-and-pipes) · [Performance](#performance) · [Backups](#backup-and-restore) · [Feature matrix](https://github.com/ZoneTree/ZoneTree.BlobStorage/blob/main/docs/feature-matrix.md)
 
-## Choose a package
+![With 16 workers on one connection, batch calls transferred 623,183 uploads and 2,227,928 downloads per second for 1 KiB blobs. Individual 4 MiB transfers reached 3,766 MiB/s uploading and 4,535 MiB/s downloading.](https://raw.githubusercontent.com/ZoneTree/ZoneTree.BlobStorage/main/docs/images/readme-overview.svg)
 
-| NuGet package | Use it for |
-| --- | --- |
-| `ZoneTree.BlobStorage.Server.Daemon` | Install the `ztblobd` .NET tool. It selects a Linux x64 or Arm64 native executable. |
-| `ZoneTree.BlobStorage.Client` | Connect an application to an existing server. |
-| `ZoneTree.BlobStorage.Server` | Host the server inside your process. |
-| `ZoneTree.BlobStorage` | Share interfaces, options, exceptions and result types. The client and server include this dependency. |
+In the [500,000-blob test](https://github.com/ZoneTree/ZoneTree.BlobStorage/blob/main/docs/benchmarks.md#longer-run-for-inline-blobs),
+`DownloadManyAsync` read **2.23 million 1 KiB blobs per second**. Individual downloads
+of the same size reached **208,000 blobs per second**. The client and server ran
+on one Linux host over loopback TCP without TLS. Downloads used warm caches.
+Upload rates exclude the separately timed final disk sync.
 
-## Start a server
+## Quick start
 
-From source, use the .NET 11 SDK and Clang.
-On a Linux x64 host, run the following from the repository root.
-Use `linux-arm64` on Arm64.
+Use two terminals. The first runs the server. The second uses the same
+`ztblobd` executable to store a file and read it back.
+
+### Start a server
+
+Build the Native AOT daemon with the .NET 11 SDK and Clang. Use `linux-arm64`
+in place of `linux-x64` on Arm64.
 
 ```sh
+git clone https://github.com/ZoneTree/ZoneTree.BlobStorage.git
+cd ZoneTree.BlobStorage
 dotnet publish tools/ZoneTree.BlobStorage.Server.Daemon -c Release -r linux-x64 -o artifacts/daemon
 export PATH="$PWD/artifacts/daemon:$PATH"
 ```
 
-For a published release, install the native tool with
-`dotnet tool install --global ZoneTree.BlobStorage.Server.Daemon`
-or download a standalone archive from [Releases](https://github.com/ZoneTree/ZoneTree.BlobStorage/releases).
+For a published version, [download the standalone executable](https://github.com/ZoneTree/ZoneTree.BlobStorage/releases)
+or install it with `dotnet tool install --global ZoneTree.BlobStorage.Server.Daemon`.
+The native executable runs without a shared .NET runtime.
+
+Initialize the data directory once. Choose an administrator password when prompted,
+then leave the server running on `127.0.0.1:7800`.
 
 ```sh
 ztblobd init --data "$HOME/ztblob" --admin admin
 ztblobd run --data "$HOME/ztblob"
 ```
 
-Initialization prompts for a password. The default listener is
-`127.0.0.1:7800`. Use Ctrl+C or SIGTERM to stop the daemon.
+Press Ctrl+C to stop the server. Run the second command again to reopen the same store.
 
-With the server running, manage [accounts](https://github.com/ZoneTree/ZoneTree.BlobStorage/blob/main/docs/ztblobd.md#accounts)
-from another terminal. The CLI prompts for the administrator password and,
-when creating an account, the new user's password.
+### Upload and read a file
 
-```sh
-ztblobd user create reader --data "$HOME/ztblob"
-ztblobd user list --data "$HOME/ztblob"
+In the second terminal, open the repository root and repeat the `export PATH` command.
+The CLI signs in as `admin` by default. In Bash, enter the password once for this
+session so the upload can read its content from standard input.
+
+```bash
+read -rsp 'Admin password: ' ZTBLOBD_PASSWORD
+echo
+export ZTBLOBD_PASSWORD
+
+ztblobd container create media --versioning
+printf 'First cut\n' | ztblobd blob upload - media/films/notes.txt
+ztblobd blob list media/films/
+ztblobd blob download media/films/notes.txt -
 ```
 
-To [embed the server](https://github.com/ZoneTree/ZoneTree.BlobStorage/blob/main/docs/storage.md#embed-the-server)
-with the same accounts and blobs, stop the daemon, set `DataDirectory` to
-the `storage` subdirectory of its data root and omit `Users`.
+The last command prints `First cut`. In `media/films/notes.txt`, the container is
+`media` and the blob name is `films/notes.txt`. A dash reads from standard input
+or writes to standard output.
 
-## Try it from the command line
+## .NET client example
+
+Keep the server running. In the second terminal, create a console app alongside
+the repository and reference the client from source.
 
 ```sh
-ztblobd container create files --versioning
-echo "Hello, ZoneTree!" > hello.txt
-ztblobd blob upload hello.txt files/notes/
-ztblobd blob list files/notes/
-ztblobd blob download files/notes/hello.txt -
+dotnet new console -o ../BlobDemo -f net11.0
+dotnet add ../BlobDemo reference src/ZoneTree.BlobStorage.Client/ZoneTree.BlobStorage.Client.csproj
+cd ../BlobDemo
 ```
 
-Each command asks for the password. See the [command line guide](https://github.com/ZoneTree/ZoneTree.BlobStorage/blob/main/docs/command-line.md)
-for folders, pipes, remote servers and scripts.
-
-## Store and read a blob
-
-Reference `src/ZoneTree.BlobStorage.Client/ZoneTree.BlobStorage.Client.csproj`
-or install the released package with `dotnet add package ZoneTree.BlobStorage.Client`.
-Set `ZTBLOB_PASSWORD` in the application environment to the password from initialization.
+If you use NuGet, replace the `dotnet add` line with
+`dotnet add ../BlobDemo package ZoneTree.BlobStorage.Client`.
+Replace `Program.cs` with the following code and run `dotnet run`.
+It opens a download, replaces the blob, then reads both versions.
 
 ```csharp
+using ZoneTree.BlobStorage;
 using ZoneTree.BlobStorage.Client;
 
 await using var client = await ZoneTreeBlobClient.ConnectAsync(new()
 {
     UserName = "admin",
-    Password = Environment.GetEnvironmentVariable("ZTBLOB_PASSWORD")
-        ?? throw new InvalidOperationException("Set ZTBLOB_PASSWORD.")
+    Password = Environment.GetEnvironmentVariable("ZTBLOBD_PASSWORD")
+        ?? throw new InvalidOperationException("Set ZTBLOBD_PASSWORD.")
 });
 
-var files = await client.GetOrCreateContainerAsync("files", new() { Versioning = true });
-await files.UploadAsync("notes/hello.txt", "Hello, ZoneTree!"u8.ToArray());
-await using var download = await files.DownloadAsync("notes/hello.txt");
-await download.Content.CopyToAsync(Console.OpenStandardOutput());
+var media = await client.GetOrCreateContainerAsync("media", new() { Versioning = true });
+const string name = "films/title.txt";
+var first = await media.UploadAsync(name, "First cut"u8.ToArray());
+await using var original = await media.DownloadAsync(name);
+
+await media.UploadAsync(name, "Final cut"u8.ToArray(), new()
+{
+    Conditions = BlobConditions.IfVersion(first.VersionTag)
+});
+await client.SyncWalAsync();
+
+await using var latest = await media.DownloadAsync(name);
+using var before = new StreamReader(original.Content);
+using var after = new StreamReader(latest.Content);
+Console.WriteLine(await before.ReadToEndAsync()); // First cut
+Console.WriteLine(await after.ReadToEndAsync());  // Final cut
 ```
 
-The default `Normal` mode allows recent writes to be lost on power failure.
-Call `await client.SyncWalAsync();` after a batch, or set `Storage.Synchronous`
-to `"full"` to wait for disk sync on every write.
+`IfVersion` prevents this update from overwriting someone else's edit. An open
+download keeps its view even when versioning is off. Versioning also lets you
+[retrieve earlier versions](https://github.com/ZoneTree/ZoneTree.BlobStorage/blob/main/docs/client.md#read-and-restore-history)
+after closing the stream. See them from the CLI with `ztblobd blob list media/films/title.txt --versions`.
 
-See the [client examples](https://github.com/ZoneTree/ZoneTree.BlobStorage/blob/main/docs/client.md)
-for resumable uploads, ranges, append, version recovery, permissions and quotas.
+## Files and pipes
 
-## Manage a Linux service
+Upload a folder or stream an archive directly into a blob. With a local
+`photos` directory and the `media` container above, try either of these workflows.
 
-The wizard installs a separate executable and data directory for each instance.
-Preview the plan before applying it.
+```bash
+# Store each photo separately and download the folder.
+ztblobd blob upload ./photos media/photos/
+ztblobd blob download media/photos/ ./restored-photos
+
+# Store the entire directory as one compressed blob and list its contents.
+set -o pipefail
+tar czf - ./photos | ztblobd blob upload - media/photos.tar.gz
+ztblobd blob download media/photos.tar.gz - | tar tzf -
+```
+
+Uploads from standard input need `ZTBLOBD_PASSWORD` or a
+[password file](https://github.com/ZoneTree/ZoneTree.BlobStorage/blob/main/docs/ztblobd.md#password-files).
+Check the pipeline exit status. If the producer fails, the server can still store
+the bytes it received. Run `unset ZTBLOBD_PASSWORD` when you finish the examples.
+
+The [command line guide](https://github.com/ZoneTree/ZoneTree.BlobStorage/blob/main/docs/command-line.md)
+also shows how to stream dumps from ZoneTree.Sql and PostgreSQL, connect to a
+remote server, skip existing files and restore deleted blobs.
+
+## Performance
+
+Choose the API for the size and number of objects you have.
+
+| Workload | API | What happens |
+| --- | --- | --- |
+| Thumbnails and small records | `UploadManyAsync`, `DownloadManyAsync` | Multiple blobs share a round trip. Results follow input order. Each write succeeds or fails independently. |
+| Files and media | `UploadAsync`, `DownloadAsync` | Pass a stream to upload. Request a byte range to seek into a recording or read a file header. |
+| Transfers that must survive a restart | `BeginUploadAsync`, `ResumeUploadAsync` | Save the upload ID, send numbered parts concurrently and resume with the missing parts. |
+| Logs | `AppendAsync` | Append at an expected offset while readers continue from a consistent view. |
+
+The chart uses the [longer inline run](https://github.com/ZoneTree/ZoneTree.BlobStorage/blob/main/docs/benchmarks.md#longer-run-for-inline-blobs)
+for batch calls and the [full suite](https://github.com/ZoneTree/ZoneTree.BlobStorage/blob/main/docs/benchmarks.md#full-suite)
+for individual calls. Both ran on a 20-core Intel Core Ultra 7 265KF with a Samsung
+9100 PRO NVMe drive. For 4 MiB blobs, uploads reached **3,729 MiB/s including
+the final sync**. The full suite recorded peak resident memory of 975 MiB for
+the client and 2,080 MiB for the daemon.
+
+Run the benchmark from the repository root with 40 GiB free. It publishes
+separate Native AOT executables for the client and daemon and creates an isolated store.
+
+```sh
+./scripts/benchmark.sh
+./scripts/benchmark.sh --workload raw --rounds 3 --sizes-kib 64,1024,4096 --mib 1024
+```
+
+The [benchmark report](https://github.com/ZoneTree/ZoneTree.BlobStorage/blob/main/docs/benchmarks.md)
+includes latency percentiles, memory usage, raw file writes and the CSVs behind
+the chart. To regenerate the chart from the checked-in CSVs, run
+`python3 scripts/readme_charts.py`.
+
+## Storage and durability
+
+One process owns the storage directory on one Linux machine. Clients speak
+the ZoneTree blob protocol. All containers share one
+[ZoneTree](https://github.com/ZoneTree/ZoneTree) and a write-ahead log
+(WAL). By default, blobs up to 4 KiB live in the tree with their metadata.
+Larger payloads go into checksummed volumes. Background compaction reclaims
+space as readers release old data.
+
+| Durability | What it guarantees |
+| --- | --- |
+| `normal` (default) | Writes survive a process crash. Power loss can undo recent writes since the last disk sync. |
+| `await client.SyncWalAsync()` | Wait for a batch to finish, then sync once. This covers completed writes across all containers. |
+| `Storage.Synchronous = "full"` | Wait for disk sync on every blob write. Concurrent writes can share a sync. |
+
+To [embed the server](https://github.com/ZoneTree/ZoneTree.BlobStorage/blob/main/docs/storage.md#embed-the-server)
+in a .NET 11 process, reference `ZoneTree.BlobStorage.Server`. Stop the daemon
+and use `$HOME/ztblob/storage` (with the full path) as the host's `DataDirectory` to reopen the same blobs,
+users and grants. Applications use the same client in either deployment.
+
+## Access and encryption
+
+- **Connections.** Remote TCP connections use TLS by default. Choose SCRAM-SHA-256
+  passwords, mutual TLS or Linux peer credentials on a Unix socket. Anonymous
+  access and unencrypted remote TCP are separate opt-ins.
+- **Containers.** Grant read, write and administration rights independently.
+  Set byte and object quotas, expire old versions and clean up idle uploads.
+- **Client encryption.** Use `container.WithEncryption(key)` in C# or
+  `ztblobd blob upload --key-file` from the CLI. The client encrypts contents,
+  content types and metadata before upload. A separate option hides names.
+  Keep the keys apart from the server and its backups.
+
+[Manage accounts](https://github.com/ZoneTree/ZoneTree.BlobStorage/blob/main/docs/ztblobd.md#accounts) ·
+[Permissions and quotas](https://github.com/ZoneTree/ZoneTree.BlobStorage/blob/main/docs/client.md#permissions-and-quotas) ·
+[Encryption and key rotation](https://github.com/ZoneTree/ZoneTree.BlobStorage/blob/main/docs/encryption.md)
+
+## Backup and restore
+
+Take a point-in-time backup while clients keep working. Each backup sends
+only the data missing at the destination and can be restored independently.
+Schedule backups to another disk or another `ztblobd`, or let a separate
+machine pull them. Keep daily and weekly backups with retention rules.
+
+Create and verify a local backup of the server from the quick start.
+
+```sh
+ztblobd backup --data "$HOME/ztblob" --name first-backup
+ztblobd backup list --data "$HOME/ztblob"
+ztblobd backup verify --data "$HOME/ztblob"
+```
+
+The default location is on the data disk. Choose a separate disk or machine
+to survive disk failure. A [restore](https://github.com/ZoneTree/ZoneTree.BlobStorage/blob/main/docs/backup.md#restore)
+creates a new data directory. It preserves container grants, so recreate
+the intended logins and configure listeners and TLS before serving clients.
+
+## Run as a service
+
+Preview a named systemd installation, then install and inspect it. Each instance
+gets its own executable and data directory. Stop the foreground server first
+if the service will use the same port.
 
 ```sh
 ztblobd install --name media --dry-run --non-interactive
@@ -145,19 +257,44 @@ ztblobd status --name media
 ztblobd logs --name media --follow
 ```
 
-Run `ztblobd --help` for all commands and `ztblobd upgrade --help` for
-upgrade behavior. The [operator guide](https://github.com/ZoneTree/ZoneTree.BlobStorage/blob/main/docs/ztblobd.md)
-covers upgrades, existing installations and unattended setup.
+The [daemon guide](https://github.com/ZoneTree/ZoneTree.BlobStorage/blob/main/docs/ztblobd.md)
+covers socket activation, graceful drain, upgrades and rollback. Scrape
+[Prometheus metrics](https://github.com/ZoneTree/ZoneTree.BlobStorage/blob/main/docs/metrics.md)
+from the daemon or collect them through OpenTelemetry in an embedded host.
 
-## Measure performance
+## NuGet packages
 
-Run `./scripts/benchmark.sh` to publish the Native AOT Release daemon and
-client, start an isolated server and measure uploads, downloads, metadata
-operations and appends. Use `--workload raw` for sequential file writes on
-the same filesystem. Each run records current and peak resident memory for
-both processes in a CSV under `artifacts/benchmarks/`.
-See the [measured throughput, latency and rerun commands](https://github.com/ZoneTree/ZoneTree.BlobStorage/blob/main/docs/benchmarks.md)
-or use `./scripts/benchmark.sh --help` to select a workload.
+| Package | Use it to |
+| --- | --- |
+| `ZoneTree.BlobStorage.Server.Daemon` | Install the native `ztblobd` command for Linux x64 or Arm64. |
+| `ZoneTree.BlobStorage.Client` | Connect to a server from a .NET application. |
+| `ZoneTree.BlobStorage.Server` | Host the storage engine and its listeners in your process. |
+| `ZoneTree.BlobStorage` | Reference shared interfaces, options and result types. Both libraries include this dependency. |
+
+## Building from source
+
+Use the .NET 11 SDK on Linux x64 or Arm64. From the repository root, run the
+build and the tests that leave system services alone.
+
+```sh
+dotnet build -c Release
+dotnet test tests/ZoneTree.BlobStorage.Tests -c Release --no-build --filter 'TestCategory!=Systemd'
+```
+
+See the [release guide](https://github.com/ZoneTree/ZoneTree.BlobStorage/blob/main/docs/releasing.md)
+for Native AOT checks, package verification and the systemd tests.
+
+## Documentation and community
+
+| Guide | Topics |
+| --- | --- |
+| [Feature matrix](https://github.com/ZoneTree/ZoneTree.BlobStorage/blob/main/docs/feature-matrix.md) | Every feature by client, embedded host and CLI |
+| [Client guide](https://github.com/ZoneTree/ZoneTree.BlobStorage/blob/main/docs/client.md) | Ranges, batches, staging, multipart uploads and version recovery |
+| [Command line](https://github.com/ZoneTree/ZoneTree.BlobStorage/blob/main/docs/command-line.md) | Files, folders, pipes and remote connections |
+| [Storage and recovery](https://github.com/ZoneTree/ZoneTree.BlobStorage/blob/main/docs/storage.md) | Data layout, durability, checkpoints and manual compaction |
+| [Backup guide](https://github.com/ZoneTree/ZoneTree.BlobStorage/blob/main/docs/backup.md) | Schedules, pull backups, verification and restore |
+
+[Issues](https://github.com/ZoneTree/ZoneTree.BlobStorage/issues) · [Discord](https://discord.gg/d9aDtzVNNv) · [ZoneTree.Sql](https://github.com/ZoneTree/ZoneTree.Sql) · [ZoneTree.Sql.Server](https://github.com/ZoneTree/ZoneTree.Sql.Server)
 
 ## License
 
