@@ -13,9 +13,9 @@ namespace ZoneTree.BlobStorage.Client;
 /// <remarks>
 /// It works as other containers do, apart from this:
 /// <list type="bullet">
-/// <item>It reads only blobs that it encrypted, and fails with <see cref="BlobDecryptionException"/> for others.</item>
-/// <item>Contents that were changed, reordered or cut off fail with <see cref="BlobCorruptionException"/>. The server can still
-/// delete a blob, or give an earlier version of it.</item>
+/// <item>It also reads blobs that are not encrypted, as they are. What it uploads is always encrypted.</item>
+/// <item>Encrypted contents that were changed, reordered or cut off fail with <see cref="BlobCorruptionException"/>. The server
+/// can still delete a blob, give an earlier version of it, or put one that is not encrypted in its place.</item>
 /// <item>Listings have the encrypted sizes, a little larger, and no content types. The properties of a blob have the real ones.</item>
 /// <item>Checksums and quotas are of the encrypted bytes.</item>
 /// <item>A copy or a rename needs <see cref="BlobPermissions.Read"/> too, as it seals the blob's key for its new name.</item>
@@ -30,7 +30,8 @@ public sealed class EncryptedBlobContainer : IBlobContainer
   readonly BlobEncryptionOptions options;
   readonly Dictionary<string, BlobEncryptionKey> keys;
   readonly BlobNameCipher names;
-  // The layouts of blobs in parts read lately, so that the next range of one needs no request to find its place.
+  // The layouts of blobs in parts read lately, and null for those that are not encrypted, so that the next range of one needs
+  // no request to find its place.
   readonly ConcurrentDictionary<(string Name, string VersionTag), EncryptedLayout> layouts = new();
 
   internal EncryptedBlobContainer(RemoteBlobContainer container, BlobEncryptionOptions options)
@@ -83,9 +84,9 @@ public sealed class EncryptedBlobContainer : IBlobContainer
     return (seal, new BlobUploadOptions { Metadata = Close(seal, name), Conditions = upload?.Conditions });
   }
 
-  /// <summary>The properties of a blob as it was before its encryption.</summary>
+  /// <summary>The properties of a blob as it was before its encryption. One without a seal is not encrypted.</summary>
   internal BlobProperties Reveal(BlobProperties stored, string name, BlobSeal seal)
-      => stored with
+      => seal == null ? stored with { Name = name } : stored with
       {
         Name = name,
         Size = !seal.InParts ? EncryptedLayout.PlainSize(stored.Size) : seal.PartsDigest != null ? seal.PartsSize : throw Incomplete(name),
@@ -173,7 +174,7 @@ public sealed class EncryptedBlobContainer : IBlobContainer
     var upload = (RemoteBlobUpload)await container.ResumeUploadAsync(id, cancellationToken).ConfigureAwait(false);
     var name = Reveal(upload.Name);
     var seal = Open(upload.Metadata, name);
-    return name != null && seal.InParts ? new EncryptedBlobUpload(this, upload, name, seal)
+    return name != null && seal is { InParts: true } ? new EncryptedBlobUpload(this, upload, name, seal)
         : throw new BlobDecryptionException($"Upload '{id}' was not begun as an encrypted upload in parts.");
   }
 
@@ -184,7 +185,7 @@ public sealed class EncryptedBlobContainer : IBlobContainer
       yield return item with { Name = Reveal(item.Name) };
   }
 
-  // Copies and renames, which seal the blob's key for its new place. Its contents stay as they are.
+  // Copies and renames, which seal the blob's key for its new place. Its contents stay as they are, encrypted or not.
 
   /// <summary>
   /// The conditions of a request that replaces the seal of the version just read: the caller's, and that it is still this one.
@@ -228,7 +229,7 @@ public sealed class EncryptedBlobContainer : IBlobContainer
         async found =>
         {
           var seal = source.Open(found.Metadata, sourceName);
-          seal = seal with
+          seal = seal == null ? null : seal with
           {
             ContentType = options?.ContentType ?? seal.ContentType,
             Metadata = options?.Metadata is { } metadata ? BlobSeal.Copy(metadata) : seal.Metadata
@@ -239,7 +240,8 @@ public sealed class EncryptedBlobContainer : IBlobContainer
             SourceVersionTag = options?.SourceVersionTag,
             SourceConditions = Pin(options?.SourceConditions, found.VersionTag),
             Conditions = options?.Conditions,
-            Metadata = Close(seal, destinationName)
+            ContentType = seal == null ? options?.ContentType : null,
+            Metadata = seal == null ? options?.Metadata : Close(seal, destinationName)
           }, cancellationToken).ConfigureAwait(false);
           return Reveal(copy, destinationName, seal);
         }).ConfigureAwait(false);
@@ -254,8 +256,8 @@ public sealed class EncryptedBlobContainer : IBlobContainer
     return ResealAsync(() => container.GetPropertiesAsync(from, cancellationToken), async found =>
     {
       var seal = Open(found.Metadata, name);
-      return Reveal(await container.RenameAsync(from, to, Pin(conditions, found.VersionTag), destinationConditions, Close(seal, newName), cancellationToken)
-          .ConfigureAwait(false), newName, seal);
+      return Reveal(await container.RenameAsync(from, to, Pin(conditions, found.VersionTag), destinationConditions,
+          seal == null ? null : Close(seal, newName), cancellationToken).ConfigureAwait(false), newName, seal);
     });
   }
 
@@ -266,10 +268,10 @@ public sealed class EncryptedBlobContainer : IBlobContainer
   /// </summary>
   /// <remarks>
   /// First give the new key to every application that writes here. Afterwards the older keys are needed only for backups made
-  /// before, for uploads in parts begun before, and for staged blobs that have not expired. A blob that fails does not stop
-  /// the others, and the first error comes at the end. It is safe to repeat.
+  /// before, for uploads in parts begun before, and for staged blobs that have not expired. Blobs that are not encrypted stay
+  /// so. A blob that fails does not stop the others, and the first error comes at the end. It is safe to repeat.
   /// </remarks>
-  /// <exception cref="BlobDecryptionException">A blob is not encrypted, or needs a key that was not given. The others were changed.</exception>
+  /// <exception cref="BlobDecryptionException">A blob needs a key that was not given, or is not the one that was encrypted under its name. The others were changed.</exception>
   public async Task<long> ChangeKeyAsync(CancellationToken cancellationToken = default)
   {
     var changed = 0L;
@@ -282,10 +284,11 @@ public sealed class EncryptedBlobContainer : IBlobContainer
           try
           {
             var found = await container.GetPropertiesAsync(item.Name, item.VersionTag, token).ConfigureAwait(false);
-            if (BlobSeal.KeyNameOf(found.Metadata) == options.Key.Name)
+            if (!found.Metadata.ContainsKey(BlobSeal.Entry) || BlobSeal.KeyNameOf(found.Metadata) == options.Key.Name)
               return;
             var name = Reveal(item.Name);
-            if (await container.SetMetadataAsync(item.Name, item.VersionTag, Close(Open(found.Metadata, name), name), token).ConfigureAwait(false))
+            if (Open(found.Metadata, name) is { } seal &&
+                await container.SetMetadataAsync(item.Name, item.VersionTag, Close(seal, name), token).ConfigureAwait(false))
               Interlocked.Increment(ref changed);
           }
           catch (BlobNotFoundException) { } // It was deleted or replaced since.
@@ -301,10 +304,12 @@ public sealed class EncryptedBlobContainer : IBlobContainer
 
   // Reads.
 
-  /// <summary>Opens the seal of a download and finds where its pieces are.</summary>
+  /// <summary>Opens the seal of a download and finds where its pieces are. Both are null for a blob that is not encrypted.</summary>
   (BlobSeal Seal, EncryptedLayout Layout) Read(BlobDownload download, string name)
   {
     var seal = Open(download.Properties.Metadata, name);
+    if (seal == null)
+      return default;
     if (!seal.InParts)
       return (seal, EncryptedLayout.OfWhole(download.Properties.Size));
     if (seal.PartsDigest == null)
@@ -315,13 +320,17 @@ public sealed class EncryptedBlobContainer : IBlobContainer
         : throw new BlobCorruptionException($"Parts of blob '{name}' of container '{Name}' are missing or were changed.");
   }
 
+  BlobDownload Plain(BlobDownload download, string name)
+      => new(Reveal(download.Properties, name, seal: null), download.Offset, download.Length, download.Content);
+
   BlobDownload Decrypt(BlobDownload download, string name, BlobSeal seal, EncryptedLayout layout, long offset, EncryptedRange range)
       => new(Reveal(download.Properties, name, seal), offset, range.PlainLength,
           new DecryptingStream(name == null ? $"a staged blob of container '{Name}'" : $"blob '{name}'", download.Content, seal.ContentKey, layout, range));
 
   /// <summary>
   /// Opens a download of a range. The first request asks for where the range is in most blobs. Its reply says where it is in
-  /// this one, and if that differs, as in a blob made of parts, a second one asks for the right place.
+  /// this one, and if that differs, as in a blob made of parts or one that is not encrypted, a second one asks for the right
+  /// place.
   /// </summary>
   async Task<BlobDownload> DownloadAsync(string name, BlobDownloadOptions options, Func<BlobDownloadOptions, Task<BlobDownload>> download)
   {
@@ -330,14 +339,16 @@ public sealed class EncryptedBlobContainer : IBlobContainer
     if (length < 0)
       throw new ArgumentOutOfRangeException(nameof(options), length, "A download reads a length of zero or more.");
     var key = (name, options?.VersionTag);
-    var layout = name != null && layouts.TryGetValue(key, out var known) ? known : null;
+    EncryptedLayout layout = null;
+    var plain = name != null && layouts.TryGetValue(key, out layout) && layout == null;
     // Each turn after the second one means that the blob was replaced in between.
     for (var attempt = 0; attempt < 20; ++attempt)
     {
       // A blob that is smaller now has no place where the last one had it.
       if (layout?.Size < offset)
         layout = null;
-      var (start, count) = layout?.Map(offset, length) is { } expected ? (expected.Offset, expected.Length) : EncryptedLayout.Guess(offset, length);
+      var (start, count) = plain ? (offset, length)
+          : layout?.Map(offset, length) is { } expected ? (expected.Offset, expected.Length) : EncryptedLayout.Guess(offset, length);
       BlobDownload opened;
       try
       {
@@ -349,6 +360,12 @@ public sealed class EncryptedBlobContainer : IBlobContainer
         layout = null;
         continue;
       }
+      catch (ArgumentOutOfRangeException) when (!plain && start > offset)
+      {
+        // It is past the end of a blob that is not encrypted, whose bytes are a little earlier.
+        plain = true;
+        continue;
+      }
       catch (ArgumentOutOfRangeException)
       {
         throw new ArgumentOutOfRangeException(nameof(options), offset, "The range starts past the end of the blob.");
@@ -356,11 +373,20 @@ public sealed class EncryptedBlobContainer : IBlobContainer
       try
       {
         (var seal, layout) = Read(opened, name);
-        if (name != null && seal.InParts)
+        plain = seal == null;
+        if (name != null && (plain || seal.InParts))
         {
           if (layouts.Count >= MostLayouts)
             layouts.Clear();
           layouts[key] = layout;
+        }
+        if (plain)
+        {
+          if (opened.Offset != offset || opened.Length != Math.Min(length ?? long.MaxValue, opened.Properties.Size - offset))
+            continue;
+          var result = Plain(opened, name);
+          opened = null;
+          return result;
         }
         var range = layout.Map(offset, length);
         if (range.Length == 0 || opened.Offset == range.Offset && opened.Length >= range.Length)
@@ -376,7 +402,7 @@ public sealed class EncryptedBlobContainer : IBlobContainer
   }
 
   /// <inheritdoc/>
-  /// <exception cref="BlobDecryptionException">The blob is not encrypted, or needs a key that was not given.</exception>
+  /// <exception cref="BlobDecryptionException">The blob needs a key that was not given, or is not the one that was encrypted under this name.</exception>
   public Task<BlobDownload> DownloadAsync(string name, BlobDownloadOptions options = null, CancellationToken cancellationToken = default)
   {
     var stored = Stored(name);
@@ -384,7 +410,7 @@ public sealed class EncryptedBlobContainer : IBlobContainer
   }
 
   /// <inheritdoc/>
-  /// <exception cref="BlobDecryptionException">A blob is not encrypted, or needs a key that was not given. It ends the enumeration.</exception>
+  /// <exception cref="BlobDecryptionException">A blob needs a key that was not given, or is not the one that was encrypted under its name. It ends the enumeration.</exception>
   public async IAsyncEnumerable<BlobDownloadItem> DownloadManyAsync(IEnumerable<string> names, [EnumeratorCancellation] CancellationToken cancellationToken = default)
   {
     ArgumentNullException.ThrowIfNull(names);
@@ -408,7 +434,7 @@ public sealed class EncryptedBlobContainer : IBlobContainer
       try
       {
         var (seal, layout) = Read(download, name);
-        result = Decrypt(download, name, seal, layout, 0, layout.MapAll());
+        result = seal == null ? Plain(download, name) : Decrypt(download, name, seal, layout, 0, layout.MapAll());
       }
       catch
       {
@@ -420,12 +446,12 @@ public sealed class EncryptedBlobContainer : IBlobContainer
   }
 
   /// <inheritdoc/>
-  /// <exception cref="BlobDecryptionException">The blob is not encrypted, or needs a key that was not given.</exception>
+  /// <exception cref="BlobDecryptionException">The blob needs a key that was not given, or is not the one that was encrypted under this name.</exception>
   public async Task<BlobProperties> GetPropertiesAsync(string name, CancellationToken cancellationToken = default)
       => Reveal(await container.GetPropertiesAsync(Stored(name), cancellationToken).ConfigureAwait(false), name);
 
   /// <inheritdoc/>
-  /// <exception cref="BlobDecryptionException">The version is not encrypted, or needs a key that was not given.</exception>
+  /// <exception cref="BlobDecryptionException">The version needs a key that was not given, or is not one that was encrypted under this name.</exception>
   public async Task<BlobProperties> GetPropertiesAsync(string name, string versionTag, CancellationToken cancellationToken = default)
       => Reveal(await container.GetPropertiesAsync(Stored(name), versionTag, cancellationToken).ConfigureAwait(false), name);
 
@@ -529,12 +555,12 @@ public sealed class EncryptedBlobContainer : IBlobContainer
   }
 
   /// <inheritdoc/>
-  /// <exception cref="BlobDecryptionException">The blob is not encrypted, or needs a key that was not given.</exception>
+  /// <exception cref="BlobDecryptionException">The blob needs a key that was not given, or is not the one that was encrypted under this name.</exception>
   public Task<BlobDownload> DownloadAsync(BlobReference reference, BlobDownloadOptions options = null, CancellationToken cancellationToken = default)
       => DownloadAsync(null, options, request => container.DownloadAsync(reference, request, cancellationToken));
 
   /// <inheritdoc/>
-  /// <exception cref="BlobDecryptionException">The blob is not encrypted, or needs a key that was not given.</exception>
+  /// <exception cref="BlobDecryptionException">The blob needs a key that was not given, or is not the one that was encrypted under this name.</exception>
   public async Task<BlobProperties> GetPropertiesAsync(BlobReference reference, CancellationToken cancellationToken = default)
       => Reveal(await container.GetPropertiesAsync(reference, cancellationToken).ConfigureAwait(false), null);
 }

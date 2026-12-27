@@ -124,11 +124,11 @@ Each column shows the **direct entry point**. A dash means that interface has no
 
 | Feature | Method or option | Access and behavior |
 | --- | --- | --- |
-| Encrypt a container | `WithEncryption`, `BlobEncryptionKey` | Encrypts contents, content types and metadata with AES-256-GCM in the application. The server never gets the key. |
+| Encrypt a container | `WithEncryption`, `BlobEncryptionKey` | Encrypts contents, content types and metadata with AES-256-GCM in the application. The server never gets the key. Blobs that are not encrypted are read as they are. |
 | Hide names | `BlobEncryptionOptions.NameKey` | Off by default. Encrypts each folder and name on its own. Prefixes are whole folders, and listings are not in name order. |
 | Partial downloads | `DownloadAsync`, `Offset`, `Length` | Gets and checks only the pieces of 64 KiB that the range needs. |
 | Change the key | `OlderKeys`, `ChangeKeyAsync` | Read and Write. Older keys still read. The change covers earlier versions and moves no contents. |
-| Detect tampering | `BlobDecryptionException`, `BlobCorruptionException` | Contents that were changed, cut off or swapped fail. The server can still delete a blob or give an earlier version. |
+| Detect tampering | `BlobDecryptionException`, `BlobCorruptionException` | Encrypted contents that were changed, cut off or swapped fail. The server can still delete a blob, give an earlier version or put an unencrypted one in its place. |
 | Limits | — | No appends. Copy and rename need Read too. A lost key loses the blobs. |
 
 ## Version history

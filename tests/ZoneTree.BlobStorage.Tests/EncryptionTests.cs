@@ -188,13 +188,10 @@ public sealed class EncryptionTests
     await Assert.ThrowsAsync<BlobDecryptionException>(() => files.GetPropertiesAsync("three"));
     await Assert.ThrowsAsync<BlobDecryptionException>(() => ReadAsync(files, "three"));
     await Assert.ThrowsAsync<BlobDecryptionException>(() => ReadAsync(others.WithEncryption(Key), "one"));
-    // Another key, one with the same name, and no encryption at all.
+    // Another key, and one with the same name.
     var missing = await Assert.ThrowsAsync<BlobDecryptionException>(() => ReadAsync(raw.WithEncryption(NewKey), "one"));
     Assert.That(missing.Message, Does.Contain("'2026'"));
     await Assert.ThrowsAsync<BlobDecryptionException>(() => ReadAsync(raw.WithEncryption(BlobEncryptionKey.Create("2026")), "one"));
-    await raw.UploadAsync("plain", "plain"u8.ToArray());
-    await Assert.ThrowsAsync<BlobDecryptionException>(() => ReadAsync(files, "plain"));
-    await Assert.ThrowsAsync<BlobDecryptionException>(() => files.CopyAsync("plain", "copy"));
     foreach (var seal in new[] { "", "1:", "1:2026:", "1:2026:AAAA", "1:2026:***", "2" + metadata[Entry][1..], metadata[Entry][..^1] + (metadata[Entry][^1] == 'A' ? 'B' : 'A'), metadata[Entry][..^8] })
     {
       await PutRawAsync("one", stored, new Dictionary<string, string> { [Entry] = seal });
@@ -202,6 +199,63 @@ public sealed class EncryptionTests
     }
     Assert.That(() => files.WithEncryption(Key), Throws.ArgumentException);
     Assert.That(() => files.AppendAsync("log", Bytes(1)), Throws.InstanceOf<NotSupportedException>());
+  }
+
+  [Test]
+  public async Task BlobsThatAreNotEncryptedReadAsTheyAre()
+  {
+    foreach (var size in new[] { 0, 1, Piece, Piece + 1, 3 * Piece + 7, 40 * Piece + 3 })
+    {
+      var content = Bytes(size, size);
+      await raw.UploadAsync("plain", content, new() { ContentType = "a/b", Metadata = Note("x") });
+      // A new container knows nothing of the blob, and the second read of a range does.
+      foreach (var offset in new[] { 0, 1, Piece - 1, Piece, Piece + 1, 2 * Piece, 40 * Piece, 40 * Piece + 2, size - 1, size }.Where(offset => offset >= 0 && offset <= size).Distinct())
+        foreach (var length in new long?[] { null, 0, 1, 100, Piece, Piece + 1, long.MaxValue })
+        {
+          var fresh = raw.WithEncryption(Key);
+          var expected = content.AsMemory(offset, (int)Math.Min(length ?? size, size - offset));
+          for (var turn = 0; turn < 2; ++turn)
+          {
+            await using var download = await fresh.DownloadAsync("plain", new() { Offset = offset, Length = length });
+            Assert.That((download.Offset, download.Properties.Name, download.Properties.Size, download.Properties.ContentType), Is.EqualTo(((long)offset, "plain", (long)size, "a/b")));
+            Assert.That((await ReadAsync(download)).AsSpan().SequenceEqual(expected.Span), $"{size} {offset} {length}");
+          }
+        }
+      await Assert.ThrowsAsync<ArgumentOutOfRangeException>(() => ReadAsync(raw.WithEncryption(Key), "plain", size + 1));
+      await Assert.ThrowsAsync<ArgumentOutOfRangeException>(() => ReadAsync(files, "plain", size + 1));
+    }
+
+    // Copies and renames leave it as it is.
+    var bytes = await ReadAsync(raw, "plain");
+    await files.CopyAsync("plain", "copy");
+    var changed = await files.CopyAsync("plain", "changed", new() { ContentType = "c/d", Metadata = Note("y") });
+    var renamed = await files.RenameAsync("copy", "renamed");
+    Assert.That((changed.ContentType, changed.Metadata["note"], renamed.Name, renamed.ContentType, renamed.Metadata["note"]), Is.EqualTo(("c/d", "y", "renamed", "a/b", "x")));
+    Assert.That((await ReadAsync(raw, "renamed")).AsSpan().SequenceEqual(bytes));
+    Assert.That((await files.GetPropertiesAsync("renamed")).Size, Is.EqualTo(bytes.Length));
+    var stage = await raw.StageAsync(Bytes(Piece + 9));
+    Assert.That((await ReadAsync(await files.DownloadAsync(stage.Reference, new() { Offset = Piece }))).AsSpan().SequenceEqual(Bytes(Piece + 9).AsSpan(Piece)));
+
+    // Both kinds are read together, and a new key passes over these.
+    await files.UploadAsync("secret", Bytes(50));
+    var found = new Dictionary<string, byte[]>();
+    await foreach (var (name, download) in files.DownloadManyAsync(["renamed", "secret", "none"]))
+      found[name] = download == null ? null : await ReadAsync(download);
+    Assert.That(found["renamed"].AsSpan().SequenceEqual(bytes) && found["secret"].AsSpan().SequenceEqual(Bytes(50)) && found["none"] == null);
+    Assert.That(await raw.WithEncryption(new BlobEncryptionOptions { Key = NewKey, OlderKeys = [Key] }).ChangeKeyAsync(), Is.EqualTo(1));
+
+    // A blob can change from one kind to the other between reads, and an upload always encrypts.
+    await files.UploadAsync("plain", bytes);
+    Assert.That((await raw.GetPropertiesAsync("plain")).Metadata, Does.ContainKey(Entry));
+    Assert.That((await ReadAsync(files, "plain", 2 * Piece + 5, 100)).AsSpan().SequenceEqual(bytes.AsSpan(2 * Piece + 5, 100)));
+    await Assert.ThrowsAsync<ArgumentOutOfRangeException>(() => ReadAsync(files, "plain", bytes.Length + 1));
+    var upload = await files.BeginUploadAsync("plain");
+    await upload.UploadPartAsync(1, bytes);
+    await upload.UploadPartAsync(2, bytes);
+    await upload.CompleteAsync();
+    Assert.That((await ReadAsync(files, "plain", bytes.Length + 5, 100)).AsSpan().SequenceEqual(bytes.AsSpan(5, 100)));
+    await raw.UploadAsync("plain", bytes);
+    Assert.That((await ReadAsync(files, "plain", bytes.Length - 5)).AsSpan().SequenceEqual(bytes.AsSpan(bytes.Length - 5)));
   }
 
   [Test]

@@ -41,7 +41,7 @@ public static class BlobEncryptionExtensions
 {
   /// <summary>
   /// Encrypts everything written to a container, in this process, before it goes to the server, and decrypts what is read.
-  /// The names of the blobs stay readable.
+  /// The names of the blobs stay readable. Blobs that are there already and are not encrypted can still be read.
   /// </summary>
   /// <param name="container">A container that a <see cref="ZoneTreeBlobClient"/> opened.</param>
   /// <param name="key">The key.</param>

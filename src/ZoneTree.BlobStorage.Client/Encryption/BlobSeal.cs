@@ -78,12 +78,14 @@ internal sealed record BlobSeal(byte[] ContentKey, string ContentType, IReadOnly
       => metadata != null && metadata.TryGetValue(Entry, out var text) && text.StartsWith(Format, StringComparison.Ordinal) &&
           text.IndexOf(':', Format.Length) is > 0 and var end ? text[Format.Length..end] : null;
 
-  /// <summary>Opens the seal of a blob, or of a staged one, which has no name.</summary>
-  /// <exception cref="BlobDecryptionException">The blob has no seal, needs another key, or its seal was changed or belongs to another blob.</exception>
+  /// <summary>Opens the seal of a blob, or of a staged one, which has no name; null if the blob is not encrypted.</summary>
+  /// <exception cref="BlobDecryptionException">The blob needs another key, or its seal was changed or belongs to another blob.</exception>
   internal static BlobSeal Open(IReadOnlyDictionary<string, string> metadata, Dictionary<string, BlobEncryptionKey> keys, string container, string name)
   {
+    if (metadata == null || !metadata.ContainsKey(Entry))
+      return null;
     var what = name == null ? $"The staged blob of container '{container}'" : $"Blob '{name}' of container '{container}'";
-    var keyName = KeyNameOf(metadata) ?? throw new BlobDecryptionException($"{what} is not encrypted.");
+    var keyName = KeyNameOf(metadata) ?? throw new BlobDecryptionException($"{what} has a damaged encryption entry.");
     if (!keys.TryGetValue(keyName, out var key))
       throw new BlobDecryptionException($"{what} needs the key '{keyName}'. Add it to the older keys.");
     try

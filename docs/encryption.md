@@ -49,6 +49,10 @@ await using var part = await files.DownloadAsync("report.pdf", new() { Offset = 
 the same client. A partial download gets only the pieces of 64 KiB that it
 needs.
 
+You can do this with a container that already has blobs. They can still be read
+through `files`, and they stay unencrypted until you upload them again through
+it. Copies and renames leave them as they are.
+
 ## Hide the names too
 
 Names stay readable unless you give a key for them:
@@ -71,7 +75,8 @@ effects:
   a folder, and about how long the names are.
 
 Decide this while the container is empty, and keep `NameKey` when you change
-`Key`. With another name key, or none, the blobs there are cannot be found.
+`Key`. With another name key, or none, the blobs there are cannot be found. A
+blob with a readable name cannot be found either, and makes listings fail.
 
 ## Change the key
 
@@ -92,8 +97,9 @@ Decide this while the container is empty, and keep `NameKey` when you change
    Console.WriteLine($"Changed {await changing.ChangeKeyAsync()} blobs.");
    ```
 
-This includes earlier versions. It moves no contents, so it is quick, and the
-next backup sends no contents again. It needs read and write access.
+This includes earlier versions, and leaves unencrypted blobs as they are. It
+moves no contents, so it is quick, and the next backup sends no contents again.
+It needs read and write access.
 
 Keep the old key as long as you have backups from before the change, or uploads
 in parts that began before it. Someone who has both the old key and a copy of the
@@ -109,18 +115,19 @@ old data can still read that data.
 | Copy and rename | Need read access to the blob too. |
 | Uploads in parts | Can be resumed by any client that has the key. |
 | Append | Not supported. |
-| Blobs that are not encrypted | Refused, so the server cannot pass off its own as yours. |
+| Blobs that are not encrypted | Read as they are. Uploads are always encrypted. |
 
 ## What is protected
 
 | Someone who has | Can | Cannot |
 | --- | --- | --- |
-| The disk, a backup or control of the server | See sizes, times, key names, and blob names unless they are encrypted. Delete blobs, or give an earlier version of one. | Read contents, content types or metadata. Change, cut off or swap them without an error at the reader. |
+| The disk, a backup or control of the server | See sizes, times, key names, and blob names unless they are encrypted. Delete blobs, give an earlier version of one, or put an unencrypted one in its place. | Read contents, content types or metadata. Change, cut off or swap encrypted contents without an error at the reader. |
 | The key and access to the server | Read and write everything | |
 
-A blob that needs another key, is not encrypted or was moved on the server fails
-with `BlobDecryptionException`. Contents that were changed or cut off fail with
-`BlobCorruptionException`. A partial download checks what it reads.
+An encrypted blob that needs another key, or was renamed or copied without the
+key, fails with `BlobDecryptionException`. Encrypted contents that were changed
+or cut off fail with `BlobCorruptionException`. A partial download checks what
+it reads.
 
 ## How it works
 

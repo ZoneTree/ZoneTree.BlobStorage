@@ -60,7 +60,7 @@ public sealed class BlobDeleteManyException : ZoneTreeException
 }
 
 /// <summary>
-/// An encrypted container cannot open a blob or read a name: it is not encrypted, needs a key that was not given, or was
-/// not written for this place.
+/// An encrypted container cannot open an encrypted blob or read a name: it needs a key that was not given, or was not
+/// written for this place.
 /// </summary>
 public sealed class BlobDecryptionException(string message = null) : ZoneTreeException(message);
