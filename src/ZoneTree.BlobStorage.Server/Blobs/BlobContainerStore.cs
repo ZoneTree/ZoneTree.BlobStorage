@@ -14,7 +14,7 @@ internal sealed class BlobContainerStore
     Quotas = new BlobQuotas(Core);
     Writes = new BlobWrites(Core, Versions);
     Uploads = new BlobUploads(Core, Versions);
-    Retention = new BlobRetention(Core, Versions, Uploads);
+    Retention = new BlobRetention(Core, Writes, Versions, Uploads);
     Downloads = new BlobDownloads(Core, Versions);
     Stages = new BlobStages(Core, Writes);
     Appends = new BlobAppends(Core);

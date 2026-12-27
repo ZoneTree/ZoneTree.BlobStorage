@@ -169,7 +169,7 @@ and then reads its data with `blob.extent.read`.
 | --- | --- |
 | `ztblob_blobs_uploaded_total`, `ztblob_uploaded_bytes_total` | Blobs and appends written, and their bytes. |
 | `ztblob_blobs_downloaded_total`, `ztblob_downloaded_bytes_total` | Blobs and ranges downloaded, and their bytes. |
-| `ztblob_blobs_deleted_total` | Blobs deleted, including staged blobs that expired. |
+| `ztblob_blobs_deleted_total` | Blobs deleted, including blobs and staged blobs that expired. |
 | `ztblob_volumes_written_bytes_total`, `ztblob_volumes_read_bytes_total` | Volume I/O, including that of compaction. |
 
 ### Storage
@@ -199,7 +199,7 @@ and then reads its data with `blob.extent.read`.
 | `ztblob_maintenance_rounds_total` | | Maintenance rounds completed: at least one per `CompactionInterval`, plus sweeps and manual volume compactions. |
 | `ztblob_maintenance_failures_total` | | Containers whose maintenance failed in a round. |
 | `ztblob_compaction_volumes_total`, `ztblob_compaction_moved_bytes_total` | | Volumes emptied for deletion, and the bytes copied to do so. |
-| `ztblob_expired_total` | `kind` | Deleted because of age or number: `stage`, `version` or `upload`. |
+| `ztblob_expired_total` | `kind` | Deleted because of age or number: `stage`, `blob`, `version` or `upload`. |
 | `ztblob_backups_total` | `result` | [Backups](backup.md): `ok` or `failed`. |
 | `ztblob_backup_sent_bytes_total` | | Bytes that backups sent to their location. |
 | `ztblob_backup_last_duration_seconds` | | How long the last completed backup took, in whole seconds. Absent until one completes. |
@@ -224,7 +224,7 @@ always include every container.
 | `ztblob_container_quota_blobs`, `ztblob_container_quota_size_bytes` | The quota. Absent without a limit. |
 | `ztblob_container_blobs_uploaded_total`, `ztblob_container_uploaded_bytes_total` | Blobs and appends written, and their bytes. |
 | `ztblob_container_blobs_downloaded_total`, `ztblob_container_downloaded_bytes_total` | Blobs and ranges downloaded, and their bytes. |
-| `ztblob_container_blobs_deleted_total` | Blobs deleted. |
+| `ztblob_container_blobs_deleted_total` | Blobs deleted, including those that expired. |
 
 ### Process
 

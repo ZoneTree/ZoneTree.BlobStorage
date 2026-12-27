@@ -215,7 +215,7 @@ users and grants. Applications use the same client in either deployment.
   passwords, mutual TLS or Linux peer credentials on a Unix socket. Anonymous
   access and unencrypted remote TCP are separate opt-ins.
 - **Containers.** Grant read, write and administration rights independently.
-  Set byte and object quotas, expire old versions and clean up idle uploads.
+  Set byte and object quotas, expire old blobs and versions, and clean up idle uploads.
 - **Client encryption.** Use `container.WithEncryption(key)` in C# or
   `ztblobd blob upload --key-file` from the CLI. The client encrypts contents,
   content types and metadata before upload. A separate option hides names.

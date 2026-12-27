@@ -152,7 +152,6 @@ Blobs are stored in no particular order, so use each name once per call. Keep
 the bytes unchanged until the call ends. Blobs over 256 KiB go in requests of
 their own, and those over 4 MiB one after another, each with several parts at
 once.
-The server must also support batch uploads, so upgrade it before its clients.
 
 ### Read many small blobs
 
@@ -173,7 +172,6 @@ Items arrive in the order of the names. Dispose each download after reading
 it. It stays readable after the loop moves on. The client reads a few batches
 ahead, so a blob may be read before the loop reaches it. Blobs over 256 KiB,
 multipart blobs and append blobs open one at a time as the loop reaches them.
-The server must also support batch downloads, so upgrade it before its clients.
 
 ### Delete many blobs
 
@@ -263,7 +261,7 @@ Use `EnumerateUploadsAsync` to find pending uploads and `AbortAsync` to
 discard one. Pending parts count against the byte quota. Interrupted
 ordinary stream uploads are cleaned up separately. A pending upload stays
 until it completes or is aborted, unless the container has a
-[retention rule](#delete-old-versions-and-idle-uploads) for idle uploads.
+[retention rule](#delete-old-data-automatically) for idle uploads.
 
 ## Append and stage
 
@@ -336,14 +334,19 @@ a delete marker. Select an earlier data version to restore it.
 `DeleteVersionAsync` permanently removes an earlier version or marker.
 `DeleteAsync` removes the current blob. Turning versioning off keeps existing history.
 
-## Delete old versions and idle uploads
+## Delete old data automatically
 
-By default a container keeps every earlier version and every pending
-multipart upload. Retention rules delete them automatically:
+By default a container keeps every blob, earlier version and pending
+multipart upload until you delete it. Retention rules delete old ones for you:
 
 ```csharp
 await client.SetContainerRetentionAsync("manual", new()
 {
+    Expiration =
+    [
+        new() { Prefix = "temp/", MaximumAge = TimeSpan.FromDays(30) },
+        new() { Prefix = "logs/", MaximumAge = TimeSpan.FromDays(90) }
+    ],
     MaximumVersions = 10,
     MaximumVersionAge = TimeSpan.FromDays(90),
     MaximumUploadIdleTime = TimeSpan.FromDays(7)
@@ -352,20 +355,42 @@ await client.SetContainerRetentionAsync("manual", new()
 
 | Rule | What it deletes |
 | --- | --- |
+| `Expiration` | Blobs whose name starts with `Prefix`, this long after their `LastModified`. |
 | `MaximumVersions` | Earlier versions of a blob beyond this number, oldest first. Zero keeps none. |
 | `MaximumVersionAge` | Earlier versions and delete markers this long after the overwrite or delete that created them. The upload time does not matter. |
 | `MaximumUploadIdleTime` | Multipart uploads that stored no new part for this long. Resuming an upload or sending an unfinished part does not count, so allow more time than your slowest part takes. |
 
 Rules you leave out do nothing. A version is deleted as soon as either version
-rule applies to it. The current version is never deleted. Delete markers do
-not count toward `MaximumVersions`, so with a limit of one or more you can
+rule applies to it. Only `Expiration` deletes current versions. Delete markers
+do not count toward `MaximumVersions`, so with a limit of one or more you can
 still restore a deleted blob until its versions reach the age limit.
 
 Each call replaces all the rules, and `null` removes them. You can also set
-`Retention` when you create the container. New rules apply to existing
-versions and uploads too, and what they delete cannot be restored. The server
-applies them in a [scheduled sweep](storage.md#storage-settings), hourly by
-default, so old data can stay a little longer than a rule says.
+`Retention` when you create the container. New rules apply to existing data
+too. The server applies them in a
+[scheduled sweep](storage.md#storage-settings), hourly by default, so old data
+can stay a little longer than a rule says.
+
+### Expire blobs
+
+Check the prefix with `EnumerateAsync` before you set a rule, because every
+blob it lists is deleted once it is old enough:
+
+- **Versioning.** With versioning, an expired blob becomes an earlier version,
+  as if you had deleted it. You can restore it until a version rule removes it.
+  Without versioning it is gone for good, like everything the other rules
+  delete.
+- **Prefix.** It matches as text. `temp/` covers a folder, while `temp` also
+  covers `template.txt`. An empty prefix, `""`, covers the whole container. A
+  rule without a prefix is refused.
+- **Age.** Uploads, copies and appends set `LastModified`. Renames and restores
+  keep it, so an old blob that you rename into `temp/` or restore there is
+  deleted by the next sweep. To keep it, copy it to a name that no rule covers.
+- **Several rules.** If more than one covers a blob, the shortest time counts.
+  A container can have 100 of them.
+
+Staged blobs and unfinished uploads have their own times and are not affected.
+A download that is already open can finish.
 
 ## Permissions and quotas
 

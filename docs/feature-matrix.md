@@ -75,7 +75,7 @@ Each column shows the **direct entry point**. A dash means that interface has no
 | Read or replace grants | `GetContainerPermissionsAsync`, `SetContainerPermissionsAsync` | Administer. Named grants add to `Everyone`. Replacement applies to subsequent requests on existing connections. |
 | Set quotas | `SetContainerQuotaAsync` | Administer. Set `MaximumBytes`, `MaximumBlobs` or both. Pass `null` to remove limits. Lowering a quota keeps existing data. |
 | Toggle versioning | `SetContainerVersioningAsync` | Administer. Turning it off preserves existing history. |
-| [Set retention rules](client.md#delete-old-versions-and-idle-uploads) | `SetContainerRetentionAsync`, `BlobContainerOptions.Retention` | Administer. Set `MaximumVersions`, `MaximumVersionAge`, `MaximumUploadIdleTime` or any combination. Pass `null` to remove the rules. |
+| [Set retention rules](client.md#delete-old-data-automatically) | `SetContainerRetentionAsync`, `BlobContainerOptions.Retention` | Administer. Set `Expiration`, `MaximumVersions`, `MaximumVersionAge`, `MaximumUploadIdleTime` or any combination. Pass `null` to remove the rules. |
 | Exclude payloads from backup | `BlobContainerOptions.ExcludedFromBackups` | Creation option. Restore recreates the empty container with its settings and grants. |
 | Delete | `DeleteContainerAsync` | Administer. Removes the container and its contents. Reusing the name creates a new identity. |
 
@@ -96,6 +96,7 @@ Each column shows the **direct entry point**. A dash means that interface has no
 | Rename | `RenameAsync` | Write. Changes the name within a container, keeps the version tag and avoids moving the bytes. Supports conditions on both names. |
 | Delete current blob | `DeleteAsync` | Write. Supports conditions. Returns false when absent without a conflicting condition. |
 | [Delete many blobs](client.md#delete-many-blobs) | `DeleteManyAsync` | Write. Deletes share requests. Each blob can have its own conditions and is deleted on its own. `BlobDeleteManyException` reports every outcome if some are refused. |
+| [Expire blobs automatically](client.md#expire-blobs) | `Expiration`, `BlobExpirationRule` | Off by default. Deletes blobs under a prefix once they reach an age. With versioning they become earlier versions. |
 | Browse one page | `ListAsync` | Read. Set `Prefix`, `Delimiter` and `PageSize` to group results. Resume with `ContinuationToken`. |
 | Enumerate all matches | `EnumerateAsync` | Read. Asynchronously traverses pages in name order with an optional prefix. |
 | Handle errors | [Exception types](../src/ZoneTree.BlobStorage/BlobExceptions.cs) | Distinguish missing containers, blobs and uploads, duplicate containers, failed conditions, quota violations and corruption. |
@@ -112,7 +113,7 @@ Each column shows the **direct entry point**. A dash means that interface has no
 | Inspect parts | `GetPartsAsync` | Write. Returns part numbers, sizes and checksums in number order. |
 | Publish selected parts | `CompleteAsync` | Write. Use all parts or specify an ascending subset. Completion discards omitted parts. |
 | Abandon an upload | `AbortAsync` | Write. Discards pending parts. Repeating an abort is safe. |
-| [Abort idle uploads automatically](client.md#delete-old-versions-and-idle-uploads) | `MaximumUploadIdleTime` | Off by default. Aborts an upload that stored no new part for this long. |
+| [Abort idle uploads automatically](client.md#delete-old-data-automatically) | `MaximumUploadIdleTime` | Off by default. Aborts an upload that stored no new part for this long. |
 | Append records | `AppendAsync`, `ExpectedSize` | Write. The first call creates an append blob. Appends serialize per blob. Adding bytes changes the version tag. Check the expected byte offset to detect competing writes. |
 | Append restrictions | `BlobProperties.IsAppendBlob` | Blobs created by ordinary uploads cannot be appended to. An upload can replace an append blob. Later appends keep the original content type and metadata. |
 | Stage unnamed content | `StageAsync` | Write. Accepts a stream or memory. Returns a reference, properties and expiry time. Staging takes no write conditions. |
@@ -142,7 +143,7 @@ Each column shows the **direct entry point**. A dash means that interface has no
 | Read a specific version | `GetPropertiesAsync(name, versionTag)`, `BlobDownloadOptions.VersionTag` | Read. Retrieve properties, full content or a range. Delete markers have no downloadable content. |
 | Restore a version | `RestoreVersionAsync` | Write. Makes an earlier version current, optionally checking conditions. A delete marker cannot be restored. |
 | Permanently remove history | `DeleteVersionAsync` | Write. Removes one earlier version or delete marker. For the current version use `DeleteAsync`. |
-| [Delete old history automatically](client.md#delete-old-versions-and-idle-uploads) | `MaximumVersions`, `MaximumVersionAge` | Off by default. Keeps the newest versions of each blob, or those replaced recently. Current versions always stay. |
+| [Delete old history automatically](client.md#delete-old-data-automatically) | `MaximumVersions`, `MaximumVersionAge` | Off by default. Keeps the newest versions of each blob, or those replaced recently. Current versions always stay. |
 | Rename with history | `RenameAsync` | Write. Earlier versions stay under the old name. With versioning enabled the old name receives a delete marker. |
 
 ## Accounts and sessions
@@ -212,7 +213,7 @@ Both `ZoneTreeBlobClient` and `ZoneTreeBlobServer` implement [`IBlobUserManageme
 | Manual compaction | `CompactAsync()` compacts volumes and metadata. `CompactVolumesAsync()` and `CompactMetadataAsync()` run either step separately. | Administrator or embedded host. Manual volume compaction ignores the automatic threshold and skips pending writes. |
 | Automatic space reclamation | Compact eligible sealed volumes, retire old volumes and clean orphaned parts. | `CompactionThreshold` defaults to 50% unused, `CompactionInterval` to one minute. |
 | Stage expiration | Background scans release expired stages. | `StageLifetime` defaults to one day, `StageSweepInterval` to one hour. |
-| Retention rules | Background scans delete old versions and abort idle uploads in containers that have rules. | `StageSweepInterval` defaults to one hour. |
+| Retention rules | Background scans delete expired blobs and old versions, and abort idle uploads, in containers that have rules. | `StageSweepInterval` defaults to one hour. |
 | Interrupted writes | Discard abandoned temporary transfers. Explicit multipart uploads remain resumable. | Disconnect and startup cleanup. |
 | Container reclamation | Retire the ID and reclaim records and volumes after operations using that container drain. | Background cleanup retries unfinished drops at startup. |
 

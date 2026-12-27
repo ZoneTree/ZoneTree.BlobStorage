@@ -3,7 +3,7 @@ using ZoneTree.BlobStorage.Protocol;
 namespace ZoneTree.BlobStorage.Server.Tests;
 
 /// <summary>
-/// What a container deletes by itself: earlier versions past a number or an age, and uploads that nobody goes on with.
+/// What a container deletes by itself: blobs past an age, earlier versions past a number or an age, and uploads that nobody goes on with.
 /// The tests sweep as if at a later time, so none waits for a rule's time to pass.
 /// </summary>
 [Parallelizable(ParallelScope.All)]
@@ -41,6 +41,29 @@ public sealed class BlobRetentionTests
     Retention = new() { MaximumVersions = versions, MaximumVersionAge = age, MaximumUploadIdleTime = idle }
   };
 
+  static BlobContainerOptions Expiring(bool versioning, params (string Prefix, TimeSpan Age)[] rules)
+      => new() { Versioning = versioning, Retention = Expiration(rules) };
+
+  static BlobContainerRetention Expiration(params (string Prefix, TimeSpan Age)[] rules)
+      => new() { Expiration = [.. rules.Select(rule => new BlobExpirationRule { Prefix = rule.Prefix, MaximumAge = rule.Age })] };
+
+  static async Task<string[]> NamesAsync(IBlobContainer container, string prefix = null)
+  {
+    var names = new List<string>();
+    await foreach (var blob in container.EnumerateAsync(prefix))
+      names.Add(blob.Name);
+    return [.. names];
+  }
+
+  /// <summary>Changes when a blob was last modified, as if that was some time ago.</summary>
+  static async Task AgeAsync(TestServer host, string container, string name, TimeSpan age)
+  {
+    var core = host.Store(container).Core;
+    var key = BlobKeys.OfBlob(name);
+    using (await core.Records.LockAsync(key, default))
+      core.Apply(new BlobChanges().Put(key, core.Find(key) with { ModifiedTicks = (DateTime.UtcNow - age).Ticks }));
+  }
+
   /// <summary>Sweeps a container as if some time had passed.</summary>
   static Task SweepAsync(TestServer host, string name, TimeSpan later = default)
       => host.Store(name).Retention.ApplyAsync((DateTime.UtcNow + later).Ticks, default);
@@ -75,7 +98,10 @@ public sealed class BlobRetentionTests
   [Test]
   public async Task TheRulesAreSettingsThatRestartsAndBackupsKeep()
   {
-    var rules = new BlobContainerRetention { MaximumVersions = 3, MaximumVersionAge = 30 * Day, MaximumUploadIdleTime = 7 * Day };
+    var rules = Expiration(("temp/", 30 * Day), ("", 900 * Day)) with
+    {
+      MaximumVersions = 3, MaximumVersionAge = 30 * Day, MaximumUploadIdleTime = 7 * Day
+    };
     var target = Path.Combine(root.FullName, "restored");
     await using (var host = await TestServer.StartAsync(Path.Combine(root.FullName, "source")))
     {
@@ -83,7 +109,8 @@ public sealed class BlobRetentionTests
       await host.Storage.CreateContainerAsync("made", new() { Quota = quota, Retention = rules });
       await host.Storage.GetOrCreateContainerAsync("found", new() { Retention = new() { MaximumVersions = 0 } });
       await host.Storage.CreateContainerAsync("later");
-      await host.Storage.CreateContainerAsync("empty", new() { Retention = new() });
+      await host.Storage.CreateContainerAsync("empty", new() { Retention = new() { Expiration = null } });
+      await host.Storage.CreateContainerAsync("expiring", Expiring(false, ("ä/", Day)));
       Assert.That((await host.Storage.GetContainerPropertiesAsync("later")).Retention, Is.Null);
       await host.Storage.SetContainerRetentionAsync("later", rules);
       await host.Storage.SetContainerRetentionAsync("later", new() { MaximumVersionAge = Day });
@@ -91,6 +118,7 @@ public sealed class BlobRetentionTests
 
       Assert.That((await host.Storage.GetContainerPropertiesAsync("made")).Retention, Is.EqualTo(rules));
       Assert.That((await host.Storage.GetContainerPropertiesAsync("found")).Retention, Is.EqualTo(new BlobContainerRetention { MaximumVersions = 0 }));
+      Assert.That((await host.Storage.GetContainerPropertiesAsync("expiring")).Retention, Is.EqualTo(Expiration(("ä/", Day))));
       // New rules replace the ones before them, and rules that are all unset are none.
       Assert.That((await host.Storage.GetContainerPropertiesAsync("later")).Retention, Is.EqualTo(new BlobContainerRetention { MaximumVersionAge = Day }));
       Assert.That((await host.Storage.GetContainerPropertiesAsync("empty")).Retention, Is.Null);
@@ -117,7 +145,9 @@ public sealed class BlobRetentionTests
       new() { MaximumVersionAge = TimeSpan.Zero },
       new() { MaximumVersionAge = -Day },
       new() { MaximumUploadIdleTime = TimeSpan.Zero },
-      new() { MaximumVersions = 1, MaximumUploadIdleTime = TimeSpan.FromTicks(-2) }
+      new() { MaximumVersions = 1, MaximumUploadIdleTime = TimeSpan.FromTicks(-2) },
+      Expiration(("temp/", TimeSpan.Zero)),
+      Expiration(("temp/", Day), ("other/", -Day))
     ];
     foreach (var rules in wrong)
     {
@@ -125,19 +155,44 @@ public sealed class BlobRetentionTests
       await Assert.ThrowsAsync<ArgumentOutOfRangeException>(() => host.Storage.CreateContainerAsync("new", new() { Retention = rules }));
       await Assert.ThrowsAsync<ArgumentOutOfRangeException>(() => host.Store("files").Retention.SetAsync(rules, default));
     }
+    // A prefix is never left out by accident, and one that no name can have is a mistake.
+    BlobContainerRetention[] unusable =
+    [
+      new() { Expiration = [new() { MaximumAge = Day }] },
+      new() { Expiration = [null] },
+      Expiration((new string('a', 1025), Day)),
+      Expiration(("\ud800", Day)),
+      Expiration([.. Enumerable.Range(0, 101).Select(index => ($"{index}/", Day))])
+    ];
+    foreach (var rules in unusable)
+    {
+      await Assert.ThrowsAsync<ArgumentException>(() => host.Storage.SetContainerRetentionAsync("files", rules));
+      await Assert.ThrowsAsync<ArgumentException>(() => host.Storage.CreateContainerAsync("new", new() { Retention = rules }));
+      await Assert.ThrowsAsync<ArgumentException>(() => host.Store("files").Retention.SetAsync(rules, default));
+    }
     // A client that sends one unchecked.
-    var sent = FormatBytes.Of(0, static (writer, _) =>
+    static BlobContainerRetention Receive(long versions, params (string Prefix, long Ticks)[] expiration)
     {
-      writer.WriteBool(true);
-      writer.WriteLong(-2);
-      writer.WriteLong(-1);
-      writer.WriteLong(-1);
-    });
-    Assert.Throws<ArgumentOutOfRangeException>(() =>
-    {
-      var reader = new FormatReader(sent);
-      WireBlobs.ReadRetention(ref reader);
-    });
+      var reader = new FormatReader(FormatBytes.Of((versions, expiration), static (writer, sent) =>
+      {
+        writer.WriteBool(true);
+        writer.WriteLong(sent.versions);
+        writer.WriteLong(-1);
+        writer.WriteLong(-1);
+        writer.WriteVarUInt((ulong)sent.expiration.Length);
+        foreach (var (prefix, ticks) in sent.expiration)
+        {
+          writer.WriteString(prefix);
+          writer.WriteLong(ticks);
+        }
+      }));
+      return WireBlobs.ReadRetention(ref reader);
+    }
+    Assert.That(Receive(-1, ("a", Day.Ticks)), Is.EqualTo(Expiration(("a", Day))));
+    Assert.Throws<ArgumentOutOfRangeException>(() => Receive(-2));
+    Assert.Throws<ArgumentOutOfRangeException>(() => Receive(-1, ("a", 0)));
+    Assert.Throws<ArgumentException>(() => Receive(-1, (null, Day.Ticks)));
+    Assert.Throws<InvalidDataException>(() => Receive(-1, [.. Enumerable.Repeat(("a", Day.Ticks), 101)]));
     await Assert.ThrowsAsync<BlobContainerNotFoundException>(() => host.Storage.SetContainerRetentionAsync("none", null));
     Assert.That((await host.Storage.GetContainerPropertiesAsync("files")).Retention, Is.Null);
     Assert.That(await host.Storage.GetContainerNamesAsync(), Is.EqualTo(new[] { "files" }));
@@ -231,7 +286,7 @@ public sealed class BlobRetentionTests
     Assert.That(await EarlierAsync(files), Has.Count.EqualTo(5));
     await SweepAsync(host, "files", 30 * Day + TimeSpan.FromHours(1));
     Assert.That(await EarlierAsync(files), Is.Empty);
-    // However old, a current version stays.
+    // However old, a current version stays without a rule for it.
     await SweepAsync(host, "files", 9000 * Day);
     Assert.That((await files.ListAsync()).Blobs.Select(blob => blob.Name), Is.EqualTo(new[] { "a", "single" }));
   }
@@ -253,11 +308,19 @@ public sealed class BlobRetentionTests
   {
     await using var host = await TestServer.StartAsync(root.FullName);
     var files = await host.Storage.CreateContainerAsync("files",
-        Versioned(versions: long.MaxValue, age: TimeSpan.MaxValue, idle: TimeSpan.MaxValue));
+        new()
+        {
+          Versioning = true,
+          Retention = Expiration(("", TimeSpan.MaxValue)) with
+          {
+            MaximumVersions = long.MaxValue, MaximumVersionAge = TimeSpan.MaxValue, MaximumUploadIdleTime = TimeSpan.MaxValue
+          }
+        });
     await UploadVersionsAsync(files, "a", 3);
     var upload = await files.BeginUploadAsync("b");
     await SweepAsync(host, "files", 9000 * Day);
     Assert.That(await EarlierAsync(files), Has.Count.EqualTo(2));
+    Assert.That(await NamesAsync(files), Is.EqualTo(new[] { "a" }));
     Assert.That(await UploadsAsync(files), Is.EqualTo(new[] { upload.Id }));
   }
 
@@ -370,6 +433,198 @@ public sealed class BlobRetentionTests
     upload = await files.ResumeUploadAsync(upload.Id);
     await upload.CompleteAsync();
     Assert.That(await ReadAsync(await files.DownloadAsync("a")), Is.EqualTo(Bytes(KiB, 1).Concat(Bytes(KiB, 2))));
+  }
+
+  [Test]
+  public async Task BlobsGoAtTheAgeTheirPrefixHas([Values] bool versioning)
+  {
+    await using var host = await TestServer.StartAsync(root.FullName);
+    var files = await host.Storage.CreateContainerAsync("files",
+        Expiring(versioning, ("temp/", 7 * Day), ("temp/long/", 30 * Day), ("logs", 30 * Day), ("ü", Day)));
+    var other = await host.Storage.CreateContainerAsync("other");
+    // An empty blob, one in its record, one in a volume, one in parts and one of appends.
+    await files.UploadAsync("temp/empty", Array.Empty<byte>());
+    await files.UploadAsync("temp/small", Bytes(100, 1));
+    await files.UploadAsync("temp/large", Bytes(300 * KiB, 2));
+    var parts = await files.BeginUploadAsync("temp/parts");
+    await parts.UploadPartAsync(1, Bytes(KiB, 3));
+    await parts.CompleteAsync();
+    await files.AppendAsync("temp/appends", Bytes(KiB, 4));
+    foreach (var name in new[] { "temp/long/a", "temp", "temq", "Temp/a", "a/temp/b", "logs/a", "logs.txt", "log", "über", "u" })
+      await files.UploadAsync(name, Bytes(10, 5));
+    await other.UploadAsync("temp/a", Bytes(10, 6));
+    var pending = await files.BeginUploadAsync("temp/pending");
+    var staged = await files.StageAsync(new MemoryStream(Bytes(10, 7)));
+
+    await SweepAsync(host, "files", Day - TimeSpan.FromHours(1));
+    Assert.That(await NamesAsync(files), Has.Length.EqualTo(15));
+    await SweepAsync(host, "files", 7 * Day - TimeSpan.FromHours(1));
+    Assert.That(await NamesAsync(files), Has.Length.EqualTo(14).And.No.Member("über"));
+    // The shorter time of the two that cover temp/long/ counts.
+    await SweepAsync(host, "files", 7 * Day + TimeSpan.FromHours(1));
+    Assert.That(await NamesAsync(files), Is.EqualTo(new[] { "Temp/a", "a/temp/b", "log", "logs.txt", "logs/a", "temp", "temq", "u" }));
+    await SweepAsync(host, "files", 31 * Day);
+    await SweepAsync(host, "other", 9000 * Day);
+    Assert.That(await NamesAsync(files), Is.EqualTo(new[] { "Temp/a", "a/temp/b", "log", "temp", "temq", "u" }));
+    Assert.That(await NamesAsync(other), Is.EqualTo(new[] { "temp/a" }));
+    Assert.That(await UploadsAsync(files), Is.EqualTo(new[] { pending.Id }));
+    Assert.That((await files.GetPropertiesAsync(staged.Reference)).Size, Is.EqualTo(10));
+
+    Assert.That(Interlocked.Read(ref host.Database.Work.ExpiredBlobs), Is.EqualTo(9));
+    Assert.That((await files.GetStatisticsAsync()).Versions, Is.EqualTo(versioning ? 18 : 0));
+    if (!versioning)
+      return;
+    // What expired can be restored, with the bytes it had.
+    var large = (await EarlierAsync(files, "temp/large")).Single(version => !version.IsDeleteMarker);
+    await files.RestoreVersionAsync("temp/large", large.VersionTag);
+    Assert.That(await ReadAsync(await files.DownloadAsync("temp/large")), Is.EqualTo(Bytes(300 * KiB, 2)));
+  }
+
+  [Test]
+  public async Task AnEmptyPrefixCoversTheWholeContainer()
+  {
+    await using var host = await TestServer.StartAsync(root.FullName);
+    // The rules for versions apply in the same sweep to what the expiration left.
+    var files = await host.Storage.CreateContainerAsync("files",
+        new() { Versioning = true, Retention = Expiration(("", Day)) with { MaximumVersions = 0 } });
+    // More than a page of the scan, with a few that stay in between.
+    var names = Enumerable.Range(0, 1000).Select(index => $"n/{index:D4}").ToArray();
+    await files.UploadManyAsync(names.Select(name => new BlobUploadContent(name, Bytes(50, 1))));
+    var kept = names.Where((_, index) => index % 256 is 0 or 255).ToArray();
+    foreach (var name in kept)
+      await AgeAsync(host, "files", name, -5 * Day);
+    await SweepAsync(host, "files", 2 * Day);
+    Assert.That(await NamesAsync(files), Is.EqualTo(kept));
+    var statistics = await files.GetStatisticsAsync();
+    Assert.That((statistics.Blobs, statistics.Versions, statistics.Bytes), Is.EqualTo(((long)kept.Length, 0L, 50L * kept.Length)));
+    await SweepAsync(host, "files", 9 * Day);
+    Assert.That(await NamesAsync(files), Is.Empty);
+  }
+
+  [Test]
+  public async Task TheAgeCountsFromTheLastChangeOfTheContents()
+  {
+    await using var host = await TestServer.StartAsync(root.FullName);
+    var files = await host.Storage.CreateContainerAsync("files", Expiring(true, ("temp/", 7 * Day)));
+    foreach (var name in new[] { "temp/overwritten", "temp/described", "temp/copied", "moved", "temp/restored" })
+      await files.UploadAsync(name, Bytes(100, 1));
+    await files.AppendAsync("temp/appended", Bytes(100, 1));
+    foreach (var name in await NamesAsync(files))
+      await AgeAsync(host, "files", name, 40 * Day);
+
+    await files.UploadAsync("temp/overwritten", Bytes(100, 2));
+    await files.AppendAsync("temp/appended", Bytes(100, 2));
+    await files.CopyAsync("temp/copied", "temp/copy");
+    await files.RenameAsync("moved", "temp/moved");
+    var described = await files.GetPropertiesAsync("temp/described");
+    // As a change of the encryption key does.
+    await host.Store("files").Versions.SetMetadataAsync("temp/described", described.VersionTag, new Dictionary<string, string> { ["a"] = "b" }, default);
+    await files.DeleteAsync("temp/restored");
+    var restored = (await EarlierAsync(files, "temp/restored")).Single(version => !version.IsDeleteMarker);
+    await files.RestoreVersionAsync("temp/restored", restored.VersionTag);
+
+    await SweepAsync(host, "files");
+    Assert.That(await NamesAsync(files), Is.EqualTo(new[] { "temp/appended", "temp/copy", "temp/overwritten" }));
+  }
+
+  [Test]
+  public async Task ExpiredBlobsFreeTheQuotaAndOpenDownloadsGoOn()
+  {
+    await using var host = await TestServer.StartAsync(root.FullName);
+    const int Large = 3 * 1024 * KiB;
+    var files = await host.Storage.CreateContainerAsync("files",
+        new() { Retention = Expiration(("", Day)), Quota = new() { MaximumBytes = Large, MaximumBlobs = 1 } });
+    await files.UploadAsync("a", Bytes(Large, 1));
+    await Assert.ThrowsAsync<BlobQuotaExceededException>(async () => await files.UploadAsync("b", Bytes(Large, 2)));
+    var opened = await files.DownloadAsync("a");
+    await SweepAsync(host, "files", 2 * Day);
+    await files.UploadAsync("b", Bytes(Large, 2));
+    Assert.That(await ReadAsync(opened), Is.EqualTo(Bytes(Large, 1)));
+    Assert.That(await NamesAsync(files), Is.EqualTo(new[] { "b" }));
+  }
+
+  [Test]
+  public async Task ADamagedBlobStaysAndHoldsUpNoOther()
+  {
+    await using var host = await TestServer.StartAsync(root.FullName);
+    host.DamagesRecords = true;
+    var files = await host.Storage.CreateContainerAsync("files", Expiring(false, ("", Day)));
+    await files.UploadManyAsync(Enumerable.Range(0, 300).Select(index => new BlobUploadContent($"{index:D3}", Bytes(50, index))));
+    var core = host.Store("files").Core;
+    // One that cannot be read at all, and one whose end alone is missing, which the scan does not see.
+    core.Records.Upsert(BlobKeys.OfBlob("100"), [250, 1, 2, 3]);
+    Assert.That(core.Records.TryGet(BlobKeys.OfBlob("255"), out var value), Is.True);
+    core.Records.Upsert(BlobKeys.OfBlob("255"), value[..^5]);
+    await SweepAsync(host, "files", 2 * Day);
+    Assert.That((await files.GetStatisticsAsync()).Blobs, Is.EqualTo(2));
+    Assert.That(Interlocked.Read(ref host.Database.Work.ExpiredBlobs), Is.EqualTo(298));
+    Assert.That(await files.DeleteAsync("100"), Is.True);
+    Assert.That(await files.DeleteAsync("255"), Is.True);
+  }
+
+  [Test]
+  public async Task WhatChangesAfterTheScanStays([Values("written", "deleted", "rules", "age")] string change)
+  {
+    await using var host = await TestServer.StartAsync(root.FullName);
+    var files = await host.Storage.CreateContainerAsync("files", Expiring(false, ("temp/", Day)));
+    await files.UploadAsync("temp/a", Bytes(100, 1));
+    await files.UploadAsync("temp/b", Bytes(100, 1));
+    await AgeAsync(host, "files", "temp/a", 2 * Day);
+    await AgeAsync(host, "files", "temp/b", 2 * Day);
+    var core = host.Store("files").Core;
+    var key = BlobKeys.OfBlob("temp/a");
+    Task sweep;
+    using (await core.Records.LockAsync(key, default))
+    {
+      // The sweep has found both blobs, and waits for the lock of the first.
+      sweep = SweepAsync(host, "files");
+      Assert.That(sweep.IsCompleted, Is.False);
+      if (change == "written")
+        core.Apply(new BlobChanges().Put(key, core.Find(key) with { ModifiedTicks = DateTime.UtcNow.Ticks }));
+      else if (change == "deleted")
+        core.Apply(new BlobChanges().Delete(key));
+      else
+        await host.Storage.SetContainerRetentionAsync("files", change == "rules" ? null : Expiration(("temp/", 3 * Day)));
+    }
+    await sweep;
+    string[] left = change switch { "written" => ["temp/a"], "deleted" => [], _ => ["temp/a", "temp/b"] };
+    Assert.That(await NamesAsync(files), Is.EqualTo(left));
+    Assert.That(Interlocked.Read(ref host.Database.Work.ExpiredBlobs), Is.EqualTo(change is "written" or "deleted" ? 1 : 0));
+  }
+
+  [Test]
+  public async Task ABlobWrittenDuringASweepStays()
+  {
+    await using var host = await TestServer.StartAsync(root.FullName);
+    var files = await host.Storage.CreateContainerAsync("files", Expiring(false, ("temp/", Day)));
+    var names = Enumerable.Range(0, 20).Select(index => $"temp/{index:D2}").ToArray();
+    var writing = true;
+    var sweeper = Task.Run(async () =>
+    {
+      while (Volatile.Read(ref writing))
+        await SweepAsync(host, "files");
+    });
+    try
+    {
+      for (var round = 0; round < 40; ++round)
+      {
+        // Each blob is old enough to go until it is written again; what is acknowledged as written stays.
+        foreach (var name in names)
+        {
+          await files.UploadAsync(name, Bytes(100, round));
+          await AgeAsync(host, "files", name, 2 * Day);
+        }
+        await Task.WhenAll(names.Select(name => files.UploadAsync(name, Bytes(200, round))));
+        foreach (var name in names)
+          Assert.That(await ReadAsync(await files.DownloadAsync(name)), Is.EqualTo(Bytes(200, round)));
+      }
+    }
+    finally
+    {
+      Volatile.Write(ref writing, false);
+      await sweeper;
+    }
+    Assert.That(Interlocked.Read(ref host.Database.Work.ExpiredBlobs), Is.Positive);
   }
 
   [Test]

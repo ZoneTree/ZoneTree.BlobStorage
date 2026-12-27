@@ -129,6 +129,7 @@ old data can still read that data.
 | Copy and rename | Need read access to the blob too. |
 | Uploads in parts | Can be resumed by any client that has the key. |
 | Append | Not supported. |
+| [Expiration rules](client.md#expire-blobs) | Work as usual. With encrypted names, use only an empty prefix, because the server compares it with the encrypted names. |
 | Blobs that are not encrypted | Read as they are. Uploads are always encrypted. |
 
 ## What is protected

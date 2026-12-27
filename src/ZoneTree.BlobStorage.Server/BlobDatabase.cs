@@ -14,6 +14,8 @@ internal sealed record ContainerRecord(long Id, string Name, bool Excluded, Blob
 
 internal sealed partial class BlobDatabase : IAsyncDisposable
 {
+  const byte CatalogFormat = 1;
+
   internal sealed record Entry(ContainerRecord Item, BlobContainerStore Store);
 
   // Publish both indexes together after the catalog write is durable. Ordinary
@@ -108,7 +110,7 @@ internal sealed partial class BlobDatabase : IAsyncDisposable
     var output = new ArrayBufferWriter<byte>();
     CheckedRecords.Write(output, (last, records: items.ToArray()), static (writer, data) =>
     {
-      writer.WriteByte(3);
+      writer.WriteByte(CatalogFormat);
       writer.WriteLong(data.last);
       writer.WriteVarUInt((ulong)data.records.Length);
       foreach (var item in data.records)
@@ -127,8 +129,8 @@ internal sealed partial class BlobDatabase : IAsyncDisposable
     if (!CheckedRecords.TryRead(bytes, ref position, out var payload) || position != bytes.Length)
       throw new InvalidDataException("Damaged container catalog.");
     var reader = new FormatReader(payload);
-    if (reader.ReadByte() != 3)
-      throw new InvalidDataException("Unknown catalog version.");
+    if (reader.ReadByte() != CatalogFormat)
+      throw new InvalidDataException("Unknown catalog format.");
     var nextId = reader.ReadLong();
     if (nextId < 0)
       throw new InvalidDataException("Invalid container sequence.");

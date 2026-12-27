@@ -151,7 +151,7 @@ ztblobd container delete media --recursive
 
 `grant` replaces what the user or everyone had before. `none` takes it all back.
 Set [quotas](client.md#permissions-and-quotas) and
-[retention rules](client.md#delete-old-versions-and-idle-uploads) with the .NET
+[retention rules](client.md#delete-old-data-automatically) with the .NET
 client.
 
 ## Exit codes

@@ -121,7 +121,7 @@ internal sealed class BlobMetrics : IDisposable
 
     Counter("ztblob.blobs.uploaded", "{blob}", "Blobs and appends written.", static read => read.Traffic.Uploads);
     Counter("ztblob.blobs.downloaded", "{blob}", "Blobs and ranges downloaded.", static read => read.Traffic.Downloads);
-    Counter("ztblob.blobs.deleted", "{blob}", "Blobs deleted, including staged blobs that expired.", static read => read.Traffic.Deletes);
+    Counter("ztblob.blobs.deleted", "{blob}", "Blobs deleted, including blobs and staged blobs that expired.", static read => read.Traffic.Deletes);
     Counter("ztblob.uploaded", "By", "Bytes of the blobs and appends written.", static read => read.Traffic.BytesWritten);
     Counter("ztblob.downloaded", "By", "Bytes of the blobs and ranges downloaded.", static read => read.Traffic.BytesRead);
     Counter("ztblob.volumes.written", "By", "Bytes written to volumes, including those that compaction moved.", _ => database.Volumes.BytesWritten);
@@ -173,9 +173,10 @@ internal sealed class BlobMetrics : IDisposable
         _ => Interlocked.Read(ref work.FailedContainers));
     Counter("ztblob.compaction.volumes", "{volume}", "Volumes emptied for deletion.", _ => Interlocked.Read(ref work.CompactedVolumes));
     Counter("ztblob.compaction.moved", "By", "Bytes copied out of volumes to empty them.", _ => Interlocked.Read(ref work.MovedBytes));
-    Counter("ztblob.expired", "{item}", "Staged blobs, earlier versions and idle uploads deleted because of their age or number.", _ =>
+    Counter("ztblob.expired", "{item}", "Staged blobs, blobs, earlier versions and idle uploads deleted because of their age or number.", _ =>
     [
       new(Interlocked.Read(ref work.ExpiredStages), Tag("kind", "stage")),
+      new(Interlocked.Read(ref work.ExpiredBlobs), Tag("kind", "blob")),
       new(Interlocked.Read(ref work.ExpiredVersions), Tag("kind", "version")),
       new(Interlocked.Read(ref work.ExpiredUploads), Tag("kind", "upload"))
     ]);

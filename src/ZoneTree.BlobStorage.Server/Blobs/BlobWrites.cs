@@ -1,5 +1,6 @@
 using System.IO.Hashing;
 using ZoneTree.BlobStorage.Protocol;
+using ZoneTree.Logging;
 using ZoneTree.Threading;
 
 namespace ZoneTree.BlobStorage.Server;
@@ -304,8 +305,12 @@ internal sealed class BlobWrites(BlobStoreCore core, BlobVersions versions) : Bl
   {
     var existing = Core.FindReplaced(key, out var exists);
     BlobStoreCore.Check(conditions, existing, key);
-    if (!exists)
-      return null;
+    return exists ? PlanDelete(key, existing) : null;
+  }
+
+  /// <summary>The change that deletes a blob, under its lock, from its record; null for one that cannot be read.</summary>
+  BlobChanges PlanDelete(byte[] key, BlobRecord existing)
+  {
     var now = DateTime.UtcNow.Ticks;
     var changes = new BlobChanges();
     var kept = versions.Keep(changes, key, existing, now);
@@ -355,6 +360,41 @@ internal sealed class BlobWrites(BlobStoreCore core, BlobVersions versions) : Bl
     }, cancellationToken).ConfigureAwait(false);
     await SyncIfFullAsync().ConfigureAwait(false);
     return outcomes;
+  }
+
+  /// <summary>
+  /// Deletes the blobs under many keys that a test still lets go under their locks, in groups as
+  /// <see cref="DeleteManyAsync"/> does, and returns how many. Those whose records cannot be read stay. The caller syncs
+  /// the WAL.
+  /// </summary>
+  internal async Task<int> DeleteWhereAsync(List<byte[]> keys, Func<byte[], BlobRecord, bool> test, CancellationToken cancellationToken)
+  {
+    Core.ThrowUnlessWritable();
+    var total = 0;
+    await CommitManyAsync([.. Enumerable.Range(0, keys.Count)], index => keys[index], group =>
+    {
+      var deleted = new bool[group.Count];
+      Core.ApplyMany(group.Count, i =>
+      {
+        var key = keys[group[i]];
+        if (Core.FindReplaced(key, out _) is not { } existing || !test(key, existing))
+          return null;
+        deleted[i] = true;
+        return PlanDelete(key, existing);
+      }, (i, error) =>
+      {
+        deleted[i] = false;
+        Blobs.Logger.LogWarning($"Could not delete the {BlobKeys.Describe(keys[group[i]])} of container '{Name}': {error.Message}");
+      });
+      foreach (var gone in deleted)
+      {
+        if (!gone)
+          continue;
+        Counts.Deleted();
+        ++total;
+      }
+    }, cancellationToken).ConfigureAwait(false);
+    return total;
   }
 
   /// <summary>

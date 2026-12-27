@@ -269,7 +269,8 @@ internal sealed class BlobVersions(BlobStoreCore core) : BlobStorePart(core)
     }
   }
 
-  static bool IsPast(TimeSpan? age, long archivedTicks, long now) => age is { } limit && now - limit.Ticks >= archivedTicks;
+  /// <summary>Whether something reached an age by a time, counted from when it was made or archived; false without an age.</summary>
+  internal static bool IsPast(TimeSpan? age, long ticks, long now) => age is { } limit && now - limit.Ticks >= ticks;
 
   /// <summary>
   /// A page of the versions of the blobs whose names start with a prefix, in name order: each name's current version

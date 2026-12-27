@@ -127,7 +127,12 @@ internal static class EndToEnd
       throw new InvalidDataException($"The metrics report {listened} blobs.");
   }
 
-  static readonly BlobContainerRetention Rules = new() { MaximumVersions = 5, MaximumUploadIdleTime = TimeSpan.FromDays(1) };
+  static readonly BlobContainerRetention Rules = new()
+  {
+    MaximumVersions = 5,
+    MaximumUploadIdleTime = TimeSpan.FromDays(1),
+    Expiration = [new() { Prefix = "temp/", MaximumAge = TimeSpan.FromDays(30) }]
+  };
 
   static ValueTask<ZoneTreeBlobClient> ConnectAsync(ZoneTreeBlobServer server) => ZoneTreeBlobClient.ConnectAsync(new()
   {

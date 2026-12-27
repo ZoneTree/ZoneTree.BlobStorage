@@ -12,7 +12,7 @@ namespace ZoneTree.BlobStorage.Server;
 /// <remarks>The layout: byte format, string name or null for a stage, upload options, long ticks started, bool ephemeral, long ticks active.</remarks>
 internal sealed record BlobUploadRecord(string Name, BlobUploadOptions Options, long StartedTicks, bool Ephemeral, long ActiveTicks)
 {
-  const byte Format = 2;
+  const byte Format = 1;
 
   /// <summary>
   /// How far <see cref="ActiveTicks"/> may lag behind the last part, so that parts which follow each other closely do

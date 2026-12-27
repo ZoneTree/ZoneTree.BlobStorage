@@ -21,6 +21,7 @@ internal sealed class WorkCounts
   internal long CompactedVolumes;
   internal long MovedBytes;
   internal long ExpiredStages;
+  internal long ExpiredBlobs;
   internal long ExpiredVersions;
   internal long ExpiredUploads;
   internal long Backups;

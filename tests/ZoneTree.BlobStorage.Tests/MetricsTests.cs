@@ -237,7 +237,7 @@ public sealed class MetricsTests
     };
     await using var host = await TestServer.StartAsync(root.FullName, settings);
     var files = await host.Storage.CreateContainerAsync("files",
-        new() { Versioning = true, Retention = new() { MaximumVersions = 0 } });
+        new() { Versioning = true, Retention = new() { MaximumVersions = 0, Expiration = [new() { Prefix = "temp/", MaximumAge = TimeSpan.FromTicks(1) }] } });
     await files.UploadAsync("kept", Bytes(MiB, 1));
     await files.UploadAsync("kept", Bytes(2 * MiB, 2));
     var upload = await files.BeginUploadAsync("pending");
@@ -258,6 +258,7 @@ public sealed class MetricsTests
     await host.RunRoundsAsync();
     samples = Collect(host.Server);
     Assert.That(samples["""ztblob_expired_total{kind="version"}"""], Is.EqualTo(1));
+    Assert.That(samples["""ztblob_expired_total{kind="blob"}"""], Is.Zero);
     Assert.That(samples["ztblob_versions"], Is.Zero);
     Assert.That(samples["ztblob_storage_reclaimable_bytes"], Is.GreaterThanOrEqualTo(MiB));
     Assert.That(samples["ztblob_maintenance_rounds_total"], Is.EqualTo(1));

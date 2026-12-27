@@ -95,12 +95,21 @@ public sealed record BlobContainerQuota
 }
 
 /// <summary>
-/// What a container deletes by itself: the earlier versions of its blobs past a number or an age, and the uploads in
-/// parts that nobody goes on with. The server applies the rules in its scheduled sweeps, so what a rule lets go can
-/// stay until the next one. No rule deletes a blob's current version.
+/// What a container deletes by itself: blobs past an age, their earlier versions past a number or an age, and the
+/// uploads in parts that nobody goes on with. The server applies the rules in its scheduled sweeps, so what a rule lets
+/// go can stay until the next one.
 /// </summary>
 public sealed record BlobContainerRetention
 {
+  internal const int MaximumExpirationRules = 100;
+
+  /// <summary>
+  /// Which blobs are deleted at which age; empty for none, and null sets none. A blob goes as soon as any of the rules
+  /// lets it go, as a delete by name removes it: with versioning, it becomes an earlier version that can be restored.
+  /// Staged blobs are not affected.
+  /// </summary>
+  public IReadOnlyList<BlobExpirationRule> Expiration { get; init => field = [.. value ?? []]; } = [];
+
   /// <summary>
   /// The most earlier versions each blob keeps, the newest ones; zero keeps none, and null sets no such rule. Delete
   /// markers do not count, so a deleted blob keeps as many versions to restore. A marker goes once that many versions
@@ -120,16 +129,65 @@ public sealed record BlobContainerRetention
   /// </summary>
   public TimeSpan? MaximumUploadIdleTime { get; init; }
 
+  /// <summary>Whether no rule is set.</summary>
+  internal bool IsEmpty => MaximumVersions == null && MaximumVersionAge == null && MaximumUploadIdleTime == null && Expiration.Count == 0;
+
   /// <summary>Checks the rules.</summary>
   /// <exception cref="ArgumentOutOfRangeException">The number of versions is negative, or a time is not positive.</exception>
+  /// <exception cref="ArgumentException">There are more than 100 expiration rules, or one has no prefix or one that no blob name can have.</exception>
   public void Validate()
   {
+    if (Expiration.Count > MaximumExpirationRules)
+      throw new ArgumentException($"A container has at most {MaximumExpirationRules} expiration rules.", nameof(Expiration));
+    foreach (var rule in Expiration)
+    {
+      if (rule == null)
+        throw new ArgumentException("An expiration rule is null.", nameof(Expiration));
+      rule.Validate();
+    }
     if (MaximumVersions is < 0)
       throw new ArgumentOutOfRangeException(nameof(MaximumVersions), MaximumVersions, "A blob keeps zero earlier versions or more.");
     if (MaximumVersionAge <= TimeSpan.Zero)
       throw new ArgumentOutOfRangeException(nameof(MaximumVersionAge), MaximumVersionAge, "Earlier versions stay for a positive time.");
     if (MaximumUploadIdleTime <= TimeSpan.Zero)
       throw new ArgumentOutOfRangeException(nameof(MaximumUploadIdleTime), MaximumUploadIdleTime, "Idle uploads stay for a positive time.");
+  }
+
+  /// <summary>Whether another retention has the same rules, with the expiration rules in the same order.</summary>
+  public bool Equals(BlobContainerRetention other)
+      => other is not null && MaximumVersions == other.MaximumVersions && MaximumVersionAge == other.MaximumVersionAge &&
+          MaximumUploadIdleTime == other.MaximumUploadIdleTime && Expiration.SequenceEqual(other.Expiration);
+
+  /// <inheritdoc/>
+  public override int GetHashCode() => HashCode.Combine(MaximumVersions, MaximumVersionAge, MaximumUploadIdleTime, Expiration.Count);
+}
+
+/// <summary>Deletes the blobs whose names start with a prefix once they reach an age.</summary>
+public sealed record BlobExpirationRule
+{
+  /// <summary>
+  /// What the names of the blobs start with, such as <c>temp/</c>. It matches as text, so <c>temp</c> covers
+  /// <c>template.txt</c> too. It must be set; an empty prefix covers every blob of the container.
+  /// </summary>
+  public string Prefix { get; init; }
+
+  /// <summary>
+  /// How long a blob stays after its <see cref="BlobProperties.LastModified"/>, which an upload, a copy or an append
+  /// sets. A rename or a restore keeps it, so the next sweep can delete the blob again.
+  /// </summary>
+  public TimeSpan MaximumAge { get; init; }
+
+  /// <summary>Checks the rule.</summary>
+  /// <exception cref="ArgumentOutOfRangeException">The age is not positive.</exception>
+  /// <exception cref="ArgumentException">The prefix is null, or no blob name can start with it.</exception>
+  public void Validate()
+  {
+    if (Prefix == null)
+      throw new ArgumentException("An expiration rule needs a prefix. An empty one covers every blob of the container.", nameof(Prefix));
+    if (Prefix.Length != 0 && !BlobNames.IsBlob(Prefix))
+      throw new ArgumentException($"An expiration prefix must be well-formed text of at most {BlobNames.MaximumBlobLength} characters.", nameof(Prefix));
+    if (MaximumAge <= TimeSpan.Zero)
+      throw new ArgumentOutOfRangeException(nameof(MaximumAge), MaximumAge, "Blobs stay for a positive time.");
   }
 }
 

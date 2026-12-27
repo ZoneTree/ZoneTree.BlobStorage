@@ -56,7 +56,7 @@ ID sequence is missing, or if ZoneTree cannot open its own files.
 
 | Damaged record | Effect | How to clear it |
 | --- | --- | --- |
-| Blob or older version | Reading it fails with `BlobCorruptionException`. Listings leave it out. Older versions of the blob stay readable. | Delete or overwrite the blob, or delete the version. |
+| Blob or older version | Reading it fails with `BlobCorruptionException`. Listings leave it out and it does not expire. Older versions of the blob stay readable. | Delete or overwrite the blob, or delete the version. |
 | Part of an unfinished upload | The upload does not list the part and cannot complete. | Upload the part again. |
 | Part of a completed or append blob | Reading that part fails. | Delete or overwrite the blob. |
 | Staged blob | Reading it fails. | It expires one `StageLifetime` after startup finds the damage. |
@@ -179,7 +179,7 @@ The embedded server uses [BlobStorageOptions](../src/ZoneTree.BlobStorage.Server
 | `CompactionInterval` | 1 minute | Delay between compaction and orphan-part cleanup rounds. |
 | `DownloadLease` | 1 minute | Renewable protection for an active reader's volumes and parts. Minimum 1 second. |
 | `StageLifetime` | 1 day | Time from staging to eligibility for expiry. Minimum 1 second. |
-| `StageSweepInterval` | 1 hour | Delay between sweeps that delete expired stages and apply the containers' [retention rules](client.md#delete-old-versions-and-idle-uploads). |
+| `StageSweepInterval` | 1 hour | Delay between sweeps that delete expired stages and apply the containers' [retention rules](client.md#delete-old-data-automatically). |
 
 A sweep reads the keys of all earlier versions and the records of all pending
 uploads in containers that have a rule for them. It reads nothing in other

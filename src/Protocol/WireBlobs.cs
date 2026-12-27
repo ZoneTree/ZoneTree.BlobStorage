@@ -386,16 +386,22 @@ internal static class WireBlobs
   /// <remarks>A retention without a rule is written as none.</remarks>
   internal static void WriteRetention(FormatWriter writer, BlobContainerRetention retention)
   {
-    var rules = retention is not (null or { MaximumVersions: null, MaximumVersionAge: null, MaximumUploadIdleTime: null });
+    var rules = retention is { IsEmpty: false };
     writer.WriteBool(rules);
     if (!rules)
       return;
     writer.WriteLong(retention.MaximumVersions ?? -1);
     writer.WriteLong(retention.MaximumVersionAge?.Ticks ?? -1);
     writer.WriteLong(retention.MaximumUploadIdleTime?.Ticks ?? -1);
+    writer.WriteVarUInt((ulong)retention.Expiration.Count);
+    foreach (var rule in retention.Expiration)
+    {
+      writer.WriteString(rule.Prefix);
+      writer.WriteLong(rule.MaximumAge.Ticks);
+    }
   }
 
-  /// <exception cref="ArgumentOutOfRangeException">A rule is out of its range and not -1.</exception>
+  /// <exception cref="ArgumentException">A rule is out of its range and not -1, or an expiration rule is not valid.</exception>
   internal static BlobContainerRetention ReadRetention(ref FormatReader reader)
   {
     if (!reader.ReadBool())
@@ -406,6 +412,10 @@ internal static class WireBlobs
       MaximumVersionAge = Time(Bound(reader.ReadLong())),
       MaximumUploadIdleTime = Time(Bound(reader.ReadLong()))
     };
+    var expiration = new BlobExpirationRule[reader.ReadCount(BlobContainerRetention.MaximumExpirationRules)];
+    for (var index = 0; index < expiration.Length; ++index)
+      expiration[index] = new() { Prefix = reader.ReadString(), MaximumAge = new TimeSpan(reader.ReadLong()) };
+    retention = retention with { Expiration = expiration };
     retention.Validate();
     return retention;
   }
