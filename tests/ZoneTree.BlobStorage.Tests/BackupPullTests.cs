@@ -353,9 +353,10 @@ public sealed class BackupPullTests
     Task<TestServer> StartHomeAsync(TimeSpan interval) => TestServer.StartAsync(Path.Combine(root.FullName, "home"), Settings(),
         pulls: [new(Login(), new() { Location = location, Interval = interval, KeepLast = 2 })]);
     static double Metric(TestServer server, string name) => MetricsTests.Collect(server.Server).GetValueOrDefault(name, double.NaN);
-    var ok = $$"""ztblob_pulls_total{location="{{Pulled}}",result="ok"}""";
-    var last = $$"""ztblob_pull_last_success_timestamp_seconds{location="{{Pulled}}"}""";
-    var failed = $$"""ztblob_pulls_total{location="{{Pulled}}",result="failed"}""";
+    var label = Pulled.Replace(@"\", @"\\");
+    var ok = $$"""ztblob_pulls_total{location="{{label}}",result="ok"}""";
+    var last = $$"""ztblob_pull_last_success_timestamp_seconds{location="{{label}}"}""";
+    var failed = $$"""ztblob_pulls_total{location="{{label}}",result="failed"}""";
 
     Assert.That(Metric(host, "ztblob_backup_last_pulled_timestamp_seconds"), Is.NaN);
     await using (var home = await StartHomeAsync(TimeSpan.FromSeconds(1)))

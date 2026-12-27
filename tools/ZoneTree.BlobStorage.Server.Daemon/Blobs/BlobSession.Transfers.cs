@@ -123,7 +123,7 @@ internal sealed partial class BlobSession
     {
       if (!several)
       {
-        yield return (sources[0], target.For(sources[0]).Name);
+        yield return (sources[0], target.For(Path.GetFileName(sources[0])).Name);
         yield break;
       }
       // Two sources can have files with the same name, and one would silently replace the other.

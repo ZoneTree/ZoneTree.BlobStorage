@@ -27,7 +27,7 @@ if [[ $rid == win-* ]]; then
   file "$daemon" | grep 'PE32+'
   # The parents of a service directory must belong to administrators, so preview the default one.
   preview=(--name preview)
-  data="$(cygpath -m "$PROGRAMDATA")/ZoneTree.BlobStorage/preview"
+  data="$(cygpath -m "$ALLUSERSPROFILE")/ZoneTree.BlobStorage/preview"
 else
   daemon="$out/installed/ztblobd"
   file -L "$daemon" | grep 'ELF'

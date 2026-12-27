@@ -9,7 +9,8 @@ internal sealed class BlobDownloadLease
   readonly BlobLayout Layout;
   readonly HashSet<long> Volumes;
   readonly Lock VolumesGate = new();
-  // The renewal of the lease, which ends as the download is disposed.
+  // The renewal of the lease, which ends as the download is disposed. A call that takes the lease is never cut off: the
+  // server could still run it after the release, and the lease would come back.
   readonly BackgroundWork Work;
 
   internal BlobDownloadLease(RemoteBlobContainer container, Guid id, string name, BlobLayout layout)
@@ -25,7 +26,8 @@ internal sealed class BlobDownloadLease
   internal async Task<(BlobExtentLocation[] Extents, IReadOnlyList<long> Volumes)> PartAsync(int number,
       CancellationToken cancellationToken)
   {
-    var part = await Container.CallAsync(WireBlobCalls.DownloadPart, (Id, Layout.WriteId, number), cancellationToken).ConfigureAwait(false);
+    cancellationToken.ThrowIfCancellationRequested();
+    var part = await Container.CallAsync(WireBlobCalls.DownloadPart, (Id, Layout.WriteId, number), CancellationToken.None).ConfigureAwait(false);
     lock (VolumesGate)
       Volumes.UnionWith(part.Volumes);
     return part;
@@ -44,7 +46,7 @@ internal sealed class BlobDownloadLease
           volumes = [.. Volumes];
         try
         {
-          await Container.CallAsync(WireBlobCalls.LeaseDownload, (Id, Layout.Parts != null ? [Layout.WriteId] : [], volumes), cancellationToken)
+          await Container.CallAsync(WireBlobCalls.LeaseDownload, (Id, Layout.Parts != null ? [Layout.WriteId] : [], volumes), CancellationToken.None)
               .ConfigureAwait(false);
         }
         catch (Exception error) when (error is IOException or TimeoutException)

@@ -43,6 +43,23 @@ public sealed class TransportTests
     Assert.That(core.Leases.Count, Is.Zero);
   }
 
+  [Test]
+  public async Task ALeaseStaysReleasedWhenTheDownloadClosesDuringItsRenewal()
+  {
+    await using var host = await TestServer.StartAsync(root.FullName);
+    var files = await host.Storage.CreateContainerAsync("files");
+    await files.UploadAsync("source", new byte[WireBlobs.MaximumReplyBytes + 1]);
+    // A client renews four times per lease. The downloads close around the moment of a renewal.
+    await Task.WhenAll(Enumerable.Range(0, 400).Select(async i =>
+    {
+      await using var download = await files.DownloadAsync("source");
+      await Task.Delay(host.Lease / 4 + TimeSpan.FromMilliseconds(i % 20 - 10));
+    }));
+    // Nothing expires a lease here, so one that came back would stay.
+    var leases = host.Store("files").Core.Leases;
+    await TestServer.WaitUntilAsync(() => leases.Count == 0, () => $"{leases.Count} leases are left.").WaitAsync(Timeout);
+  }
+
   [TestCase(6)]
   [TestCase(1048579)]
   public async Task CancellingAPutReleasesTheHandlerAndLeavesTheConnectionUsable(int size)
