@@ -45,12 +45,10 @@ Make the password file with [`ztblobd protect-password`](ztblobd.md#password-fil
 ztblobd blob upload a.jpg b.jpg media/photos/
 ztblobd blob upload ./photos media/photos/
 ztblobd blob upload report.pdf media/reports/2026.pdf --content-type application/pdf
-pg_dump shop | ztblobd blob upload - media/dumps/shop.sql
 ```
 
 What is in a directory goes directly into the folder. A single file can get
-another name. `-` stands for standard input. Give the password with a file or a
-variable then.
+another name.
 
 Blobs with the same name are replaced. With `--skip-existing` they stay, which
 also lets you go on after an interrupted upload of a directory. It compares names
@@ -66,16 +64,50 @@ only through the blobs in them.
 ztblobd blob download media/reports/2026.pdf
 ztblobd blob download media/reports/2026.pdf copy.pdf
 ztblobd blob download media/photos/ ./photos
-ztblobd blob download media/dumps/shop.sql - | psql shop
 ```
 
 A file appears once it is complete and its checksums are right, so an error or
-Ctrl+C keeps the file that was there. Into a pipe, the bytes go as they come. Check
-the exit code there, as with `set -o pipefail`.
+Ctrl+C keeps the file that was there.
 
 Files with the same name are replaced, unless you add `--skip-existing`. In a
 folder, a blob whose name cannot be a file, such as `a/../b`, is reported and left
 out.
+
+## Use pipes
+
+`-` stands for standard input or output, so a backup goes straight into a blob
+and back, without a temporary file.
+
+A directory as one archive, with `tar`:
+
+```sh
+tar cz ./photos | ztblobd blob upload - media/photos.tar.gz
+mkdir restored
+ztblobd blob download media/photos.tar.gz - | tar xz -C ./restored
+```
+
+A ZoneTree.Sql database, with its `ztsql` client:
+
+```sh
+ztsql ./shop -c .dump | ztblobd blob upload - media/dumps/shop.sql
+ztblobd blob download media/dumps/shop.sql - | ztsql ./shop-copy -f -
+```
+
+For a database on a server, use its address, such as
+`zt://admin@db.example.com/shop`, in place of `./shop`, and set
+`ZTSQL_PASSWORD`.
+
+A PostgreSQL database, with its own tools:
+
+```sh
+pg_dump shop | ztblobd blob upload - media/dumps/shop-pg.sql
+createdb shop_copy
+ztblobd blob download media/dumps/shop-pg.sql - | psql shop_copy
+```
+
+Give the password for an upload with a file or a variable, as standard input has
+the content. In a script, use `set -o pipefail` to notice an error on either
+side. If the first program fails, the upload still stores what it received.
 
 ## List, copy, rename and delete
 
