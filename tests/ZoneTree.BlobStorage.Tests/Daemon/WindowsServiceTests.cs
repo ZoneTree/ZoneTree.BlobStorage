@@ -201,7 +201,7 @@ public sealed class WindowsServiceTests
         await CheckAsync(client);
       await Server.Tests.TestServer.WaitUntilAsync(() => Directory.Exists(Path.Combine(vault, "points")) && Directory.GetFiles(Path.Combine(vault, "points")).Length != 0);
       await Run("stop");
-      Assert.That(await Run("logs"), Does.Contain("listening on").And.Contain("stopped"));
+      Assert.That(await Run("logs"), Does.Contain("listening on").And.Contain("Closing storage"));
 
       // Someone took the permissions of the service away. Another install gives them back.
       var broken = new DirectorySecurity();
