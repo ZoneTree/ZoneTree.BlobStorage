@@ -2,6 +2,8 @@
 
 # ZoneTree.BlobStorage
 
+[![NuGet Server](https://img.shields.io/nuget/v/ZoneTree.BlobStorage.Server.svg?label=ZoneTree.BlobStorage.Server)](https://www.nuget.org/packages/ZoneTree.BlobStorage.Server/)
+[![NuGet Client](https://img.shields.io/nuget/v/ZoneTree.BlobStorage.Client.svg?label=ZoneTree.BlobStorage.Client)](https://www.nuget.org/packages/ZoneTree.BlobStorage.Client/)
 [![Linux Native AOT](https://github.com/ZoneTree/ZoneTree.BlobStorage/actions/workflows/dotnet.yml/badge.svg)](https://github.com/ZoneTree/ZoneTree.BlobStorage/actions/workflows/dotnet.yml)
 [![License](https://img.shields.io/badge/license-MIT-blue.svg)](https://github.com/ZoneTree/ZoneTree.BlobStorage/blob/main/LICENSE)
 ![.NET](https://img.shields.io/badge/.NET-11-512BD4.svg)
@@ -266,10 +268,10 @@ from the daemon or collect them through OpenTelemetry in an embedded host.
 
 | Package | Use it to |
 | --- | --- |
-| `ZoneTree.BlobStorage.Server.Daemon` | Install the native `ztblobd` command for Linux x64 or Arm64. |
-| `ZoneTree.BlobStorage.Client` | Connect to a server from a .NET application. |
-| `ZoneTree.BlobStorage.Server` | Host the storage engine and its listeners in your process. |
-| `ZoneTree.BlobStorage` | Reference shared interfaces, options and result types. Both libraries include this dependency. |
+| [`ZoneTree.BlobStorage.Server.Daemon`](https://www.nuget.org/packages/ZoneTree.BlobStorage.Server.Daemon/) | Install the native `ztblobd` command for Linux x64 or Arm64. |
+| [`ZoneTree.BlobStorage.Client`](https://www.nuget.org/packages/ZoneTree.BlobStorage.Client/) | Connect to a server from a .NET application. |
+| [`ZoneTree.BlobStorage.Server`](https://www.nuget.org/packages/ZoneTree.BlobStorage.Server/) | Host the storage engine and its listeners in your process. |
+| [`ZoneTree.BlobStorage`](https://www.nuget.org/packages/ZoneTree.BlobStorage/) | Reference shared interfaces, options and result types. Both libraries include this dependency. |
 
 ## Building from source
 

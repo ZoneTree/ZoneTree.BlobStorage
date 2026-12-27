@@ -40,7 +40,9 @@ Keep `ZTBLOBD_TEST_LINUX_SERVICE` unset on development and production hosts.
 ## Publish from GitHub Actions
 
 The [Publish NuGet Packages workflow](../.github/workflows/publish-nuget.yml)
-runs manually. Pushing a commit starts ordinary CI only.
+runs manually. CI skips pushes to `main` and pull requests that change only
+files under `docs/` or Markdown files (`.md`). The release workflow always
+runs verification on both architectures.
 
 1. Set a new stable `major.minor.patch` version in
    [Directory.Build.props](../Directory.Build.props). All packages use that
